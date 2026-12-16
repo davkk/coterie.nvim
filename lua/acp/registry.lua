@@ -1,0 +1,870 @@
+local config = require "acp.config"
+local session_mod = require "acp.session"
+
+local M = {}
+local sessions = {}
+local named_sessions = {}
+local harness_options_cache = {}
+local session_list_cache = {}
+local last
+
+local function notify_sidebar()
+    local ok, sidebar = pcall(require, "acp_sidebar")
+    if ok and sidebar and sidebar.schedule_refresh then pcall(sidebar.schedule_refresh) end
+end
+
+local function configured_harnesses() return config.configured_harnesses() end
+local function harness_command(name) return config.harness_command(name) end
+local function normalize_cwd(path) return config.normalize_cwd(path) end
+
+local function session_at(buf)
+    for _, session in ipairs(sessions) do
+        if session.buffer() == buf then return session end
+    end
+end
+
+local function make_session()
+    return session_mod.new_session(function(closed)
+        for i, candidate in ipairs(sessions) do
+            if candidate == closed then
+                table.remove(sessions, i)
+                break
+            end
+        end
+        if last == closed then last = sessions[#sessions] end
+        for name, candidate in pairs(named_sessions) do
+            if candidate == closed then named_sessions[name] = nil end
+        end
+        pcall(require("acp.events").emit, "state_changed")
+        notify_sidebar()
+    end, function(items) session_list_cache = items or {} end)
+end
+
+local function add_session()
+    local session = make_session()
+    sessions[#sessions + 1] = session
+    return session
+end
+
+function M.create_child_session(parent, ctx, info)
+    if not ctx or not ctx.connection then return nil end
+    local child = add_session()
+    local ok, attached = pcall(child._attach_child, ctx, info)
+    if not ok or not attached then
+        for i, candidate in ipairs(sessions) do
+            if candidate == child then
+                table.remove(sessions, i)
+                break
+            end
+        end
+        pcall(child.stop)
+        vim.notify("ACP: could not create child session: " .. tostring(attached or ok), vim.log.levels.WARN)
+        return nil
+    end
+    notify_sidebar()
+    return child
+end
+
+local function remove_session(target)
+    for i, candidate in ipairs(sessions) do
+        if candidate == target then
+            table.remove(sessions, i)
+            break
+        end
+    end
+    if last == target then last = sessions[#sessions] end
+    for name, candidate in pairs(named_sessions) do
+        if candidate == target then named_sessions[name] = nil end
+    end
+end
+
+local function session_info(session)
+    local ok, info = pcall(session.info)
+    if not ok or type(info) ~= "table" then return nil end
+    if info.status == "dead" or info.status == "error" then return nil end
+    return info
+end
+
+local function session_address(info)
+    return info and (info.name or info.session_id or info.token) or nil
+end
+
+local function remember_harness_options(controller, harness)
+    if type(harness) ~= "string" or harness == "" then return end
+    local ok, choices = pcall(controller.config_choices)
+    if ok and type(choices) == "table" and (choices.model or choices.effort) then
+        harness_options_cache[harness] = choices
+    end
+end
+
+local function session_by_address(address)
+    if type(address) ~= "string" or address == "" then return nil end
+    local by_name = named_sessions[address]
+    if by_name then
+        local info = session_info(by_name)
+        if info then return by_name, info end
+        named_sessions[address] = nil
+    end
+    for _, session in ipairs(sessions) do
+        local info = session_info(session)
+        if
+            info
+            and (info.name == address or info.session_id == address or info.token == address)
+        then
+            return session, info
+        end
+    end
+    return nil
+end
+
+local function session_from_context(ctx)
+    if type(ctx) ~= "table" then return nil end
+    if type(ctx.session_token) == "string" and ctx.session_token ~= "" then
+        for _, session in ipairs(sessions) do
+            local info = session_info(session)
+            if info and info.token == ctx.session_token then return session, info end
+        end
+    end
+    if type(ctx.session_id) == "string" and ctx.session_id ~= "" then
+        for _, session in ipairs(sessions) do
+            local info = session_info(session)
+            if info and info.session_id == ctx.session_id then return session, info end
+        end
+    end
+    return nil
+end
+
+local function spawn_worker(name, harness, opts)
+    opts = type(opts) == "table" and opts or {}
+    if type(name) ~= "string" or not name:match "^[A-Za-z0-9_.-]+$" then
+        return nil, "Worker name must contain only letters, digits, underscores, dots, or hyphens."
+    end
+    local hcmd = harness_command(harness)
+    if not hcmd then return nil, "Unknown agent harness." end
+    if session_by_address(name) then return nil, name .. " is already running." end
+    local target_cwd = opts.cwd and opts.cwd ~= "" and normalize_cwd(opts.cwd) or vim.fn.getcwd()
+    local controller = add_session()
+    named_sessions[name] = controller
+    local ok = controller.start {
+        cmd = hcmd,
+        cwd = target_cwd,
+        name = name,
+        harness = harness,
+        model = opts.model,
+        effort = opts.effort,
+        parent_address = opts.caller_address,
+        show = false,
+        focus = false,
+        on_ready = function() remember_harness_options(controller, harness) end,
+    }
+    if not ok then
+        named_sessions[name] = nil
+        remove_session(controller)
+        return nil, "Could not start the ACP worker."
+    end
+    if #vim.api.nvim_list_uis() > 0 then
+        controller.open_split { focus = false }
+    else
+        controller.buffer()
+    end
+    local prompt = opts.prompt
+    if type(prompt) == "string" and prompt ~= "" then
+        if type(opts.caller_address) == "string" and opts.caller_address ~= "" then
+            prompt = ("[from %s]\n%s"):format(opts.caller_address, prompt)
+        end
+        controller.ask(prompt)
+    end
+    notify_sidebar()
+    return controller
+end
+
+local function selected()
+    last = session_at(vim.api.nvim_get_current_buf()) or last or add_session()
+    return last
+end
+
+local function split_for_new_session(show)
+    if show == false or #vim.api.nvim_list_uis() == 0 then return end
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if session_at(vim.api.nvim_win_get_buf(win)) then
+            if not pcall(vim.cmd, "belowright vsplit") then vim.cmd "tab split" end
+            break
+        end
+    end
+end
+
+local function format_session_item(item, current_id)
+    local title = type(item.title) == "string" and item.title:gsub("%s+", " "):match "^%s*(.-)%s*$" or ""
+    if title == "" then title = "(untitled)" end
+    if #title > 60 then title = title:sub(1, 57) .. "..." end
+    local id = tostring(item.sessionId or "")
+    local short_id = #id > 12 and id:sub(1, 12) or id
+    local when
+    if type(item.updatedAt) == "string" then
+        local y, mo, d, h, mi = item.updatedAt:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)"
+        if y then when = ("%s-%s-%s %s:%s"):format(y, mo, d, h, mi) end
+    end
+    local label = when and (when .. " · " .. title) or title
+    label = label .. " (" .. short_id .. ")"
+    if current_id and id == current_id then label = label .. " (current)" end
+    return label
+end
+
+for _, method in ipairs {
+    "start",
+    "ask",
+    "prompt",
+    "cancel",
+    "stop",
+    "close",
+    "buffer",
+    "info",
+    "render",
+    "schedule_render",
+    "attach_image_data",
+    "attach_image_file",
+    "paste_image",
+    "clear_attachments",
+    "preview_under_cursor",
+    "set_model",
+    "set_reasoning",
+    "cycle_reasoning",
+    "set_config_option",
+    "edit_turn",
+    "rewind_from",
+    "show",
+    "focus",
+    "is_empty",
+    "list_sessions",
+    "attach_session",
+    "last_reply",
+    "transcript_text",
+    "edit_at_cursor",
+    "rewind_at_cursor",
+    "cancel_edit",
+} do
+    M[method] = function(...) return selected()[method](...) end
+end
+
+function M.sidebar_sessions()
+    local out = {}
+    for _, session in ipairs(sessions) do
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" then
+            out[#out + 1] = {
+                token = info.token,
+                session_id = info.session_id,
+                title = info.title or info.name,
+                name = info.name,
+                harness = info.harness,
+                root = info.root or (info.cwd and normalize_cwd(info.cwd)) or "",
+                cwd = info.cwd,
+                status = info.status,
+                working = info.working == true,
+                phase = info.phase,
+                background = info.background or 0,
+                children = info.children or 0,
+                queue = info.queue or 0,
+                depth = info.depth or 0,
+                parent_token = info.parent_token,
+                parent_key = info.parent_token,
+                requires_action = info.requires_action == true,
+                failed = info.failed == true,
+                read_only = info.read_only == true,
+                buf = info.buf,
+                usage = info.usage,
+                started_at = info.started_at,
+                updated_at = info.updated_at,
+            }
+        end
+    end
+    return out
+end
+
+function M.current_session_token()
+    local cur = session_at(vim.api.nvim_get_current_buf())
+    if cur then
+        local ok, info = pcall(cur.info)
+        if ok and type(info) == "table" then return info.token end
+    end
+    if last then
+        local ok, info = pcall(last.info)
+        if ok and type(info) == "table" then return info.token end
+    end
+    return nil
+end
+
+function M.focus_session(token)
+    if token == nil then return false end
+    token = tostring(token)
+    for _, session in ipairs(sessions) do
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" and (tostring(info.token) == token or tostring(info.session_id) == token) then
+            return session.focus(true)
+        end
+    end
+    return false
+end
+
+function M.pick_harness(on_choice)
+    local installed, missing = {}, {}
+    for _, harness in ipairs(configured_harnesses()) do
+        local available = vim.fn.executable(harness.cmd[1]) == 1
+        local item = {
+            value = harness.name,
+            name = harness.name,
+            cmd = harness.cmd,
+            installed = available,
+        }
+        if available then
+            installed[#installed + 1] = item
+        else
+            missing[#missing + 1] = item
+        end
+    end
+    local choices = {}
+    for _, item in ipairs(installed) do
+        choices[#choices + 1] = item
+    end
+    for _, item in ipairs(missing) do
+        choices[#choices + 1] = item
+    end
+    if #choices == 0 then
+        vim.notify("ACP: no harnesses configured; set vim.g.coterie in init.lua", vim.log.levels.WARN)
+        return false
+    end
+    vim.ui.select(choices, {
+        prompt = "Start ACP harness",
+        format_item = function(item)
+            local suffix = item.installed and "" or " (not installed)"
+            return item.name .. suffix
+        end,
+    }, function(choice)
+        if on_choice then on_choice(choice) end
+    end)
+    return true
+end
+
+function M.new_thread(opts)
+    opts = opts or {}
+    local open_opts = {
+        cwd = opts.cwd,
+        harness = opts.harness,
+        cmd = opts.cmd,
+        focus = true,
+    }
+    if open_opts.cmd == nil and open_opts.harness then open_opts.cmd = harness_command(open_opts.harness) end
+    return M.open(open_opts)
+end
+
+function M.open(opts)
+    opts = opts or {}
+    if opts.cmd == nil and opts.harness == nil and not vim.g.acp_cmd then
+        return M.pick_harness(function(choice)
+            if not choice then return end
+            local next_opts = vim.tbl_extend("force", {}, opts)
+            next_opts.cmd = choice.cmd
+            next_opts.harness = choice.value
+            M.open(next_opts)
+        end)
+    end
+    if opts.cmd == nil and opts.harness then
+        opts.cmd = harness_command(opts.harness)
+        if not opts.cmd then
+            vim.notify("ACP: unknown harness: " .. tostring(opts.harness), vim.log.levels.WARN)
+            return false
+        end
+    end
+    split_for_new_session(opts.show)
+    last = add_session()
+    if opts.name then named_sessions[opts.name] = last end
+    return last.start(opts)
+end
+
+local function mcp_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end
+
+local function format_choice_values(list)
+    if not list or #list == 0 then return "none" end
+    local out = {}
+    for _, item in ipairs(list) do
+        local value = tostring(item.value)
+        local name = item.name and tostring(item.name) or ""
+        if name ~= "" and name ~= value then
+            out[#out + 1] = value .. " (" .. name .. ")"
+        else
+            out[#out + 1] = value
+        end
+    end
+    return table.concat(out, ", ")
+end
+
+local function status_line(info)
+    local state = info.status
+    if info.busy then state = "working" end
+    if info.failed then state = "failed" end
+    local parts = {
+        ("%s [%s] %s"):format(
+            tostring(session_address(info) or "?"),
+            tostring(info.harness or "agent"),
+            tostring(state)
+        ),
+    }
+    if info.session_id then parts[#parts + 1] = "session=" .. tostring(info.session_id) end
+    if info.model_label or info.model then
+        parts[#parts + 1] = "model=" .. tostring(info.model_label or info.model)
+    end
+    if info.effort_label or info.effort then
+        parts[#parts + 1] = "effort=" .. tostring(info.effort_label or info.effort)
+    end
+    if info.parent_address then parts[#parts + 1] = "parent=" .. tostring(info.parent_address) end
+    if (info.background or 0) > 0 then parts[#parts + 1] = ("background=%d"):format(info.background) end
+    if (info.queue or 0) > 0 then parts[#parts + 1] = ("queued=%d"):format(info.queue) end
+    if (info.children or 0) > 0 then parts[#parts + 1] = ("children=%d"):format(info.children) end
+    if info.working and not info.busy then parts[#parts + 1] = "active" end
+    return table.concat(parts, " · ")
+end
+
+local function worker_busy(info)
+    return info.status == "starting"
+        or info.status == "loading"
+        or info.status == "busy"
+        or info.busy == true
+        or (info.queue or 0) > 0
+end
+
+local function agent_message_text(caller_info, target_info, message)
+    local caller_address = session_address(caller_info)
+    local target_address = session_address(target_info)
+    if caller_address and caller_address ~= target_address then
+        return ("[from %s]\n%s"):format(caller_address, message)
+    end
+    return message
+end
+
+local events = require "acp.events"
+local uv = vim.uv or vim.loop
+
+local function wait_until(predicate, timeout, callback)
+    local finished = false
+    local unsubscribe
+    local timer
+
+    local function cleanup()
+        if unsubscribe then
+            unsubscribe()
+            unsubscribe = nil
+        end
+        if timer then
+            pcall(timer.stop, timer)
+            pcall(timer.close, timer)
+            timer = nil
+        end
+    end
+
+    local function finish(ok)
+        if finished then return end
+        finished = true
+        cleanup()
+        local called, err = pcall(callback, ok)
+        if not called then
+            vim.schedule(function()
+                vim.notify("ACP waiter error: " .. tostring(err), vim.log.levels.ERROR)
+            end)
+        end
+    end
+
+    local function check()
+        if finished then return end
+        local ok, ready = pcall(predicate)
+        if ok and ready then finish(true) end
+    end
+
+    timer = uv.new_timer()
+    if not timer then
+        finish(false)
+        return
+    end
+    timer:start(
+        math.max(0, math.floor(timeout * 1000)),
+        0,
+        vim.schedule_wrap(function()
+            if finished then return end
+            finish(false)
+        end)
+    )
+    unsubscribe = events.on("state_changed", check)
+    check()
+end
+
+local function wait_result(respond, timeout, predicate, on_done)
+    if not respond then
+        return mcp_result("MCP transport does not support async tools.", true)
+    end
+    wait_until(predicate, timeout, function(ok)
+        respond(on_done(ok))
+    end)
+    return nil, true
+end
+
+local function ask_agent_reply(respond, controller, before_turn, timeout)
+    local function predicate()
+        local info = session_info(controller)
+        if not info then return true end
+        local turn = tonumber(info.turn_seq) or 0
+        return turn > before_turn and not worker_busy(info)
+    end
+    local function on_done(ok)
+        local info = session_info(controller)
+        if not info then return mcp_result("Agent exited before replying.", true) end
+        if not ok then return mcp_result("Timed out waiting for agent:\n" .. status_line(info), true) end
+        local text = controller.transcript_text(false)
+        if text == "" then text = "(no reply)" end
+        return mcp_result(text, false)
+    end
+    return wait_result(respond, timeout, predicate, on_done)
+end
+
+function M.mcp_tool(name, args, ctx, respond)
+    args = type(args) == "table" and args or {}
+    local caller_session, caller_info = session_from_context(ctx)
+    if name == "launch_agent_ui" then
+        local wname = args.name
+        local harness = args.harness
+        local controller, err = spawn_worker(wname, harness, {
+            cwd = args.cwd,
+            prompt = args.prompt,
+            model = args.model,
+            effort = args.effort,
+            caller_address = session_address(caller_info),
+        })
+        if not controller then return mcp_result(err or "Could not launch agent.", true) end
+        local info = session_info(controller) or {}
+        local text = ("Opened %s (%s) in a Neovim split."):format(tostring(wname), tostring(harness))
+        if type(args.model) == "string" and args.model ~= "" then
+            text = text .. " Model requested: " .. args.model .. "."
+        end
+        if type(args.effort) == "string" and args.effort ~= "" then
+            text = text .. " Effort requested: " .. args.effort .. "."
+        end
+        if info.session_id then text = text .. " Session " .. tostring(info.session_id) .. "." end
+        return mcp_result(text, false)
+    elseif name == "list_harnesses" then
+        local lines = {}
+        for _, harness in ipairs(configured_harnesses()) do
+            for _, session in ipairs(sessions) do
+                local info = session_info(session)
+                if info and info.harness == harness.name then
+                    remember_harness_options(session, harness.name)
+                end
+            end
+            local installed = vim.fn.executable(harness.cmd[1]) == 1
+            local choices = harness_options_cache[harness.name]
+            local line = ("- %s (%s)"):format(harness.name, installed and "installed" or "not installed")
+            if choices then
+                line = line
+                    .. ("\n  models: %s\n  efforts: %s"):format(
+                        format_choice_values(choices.model),
+                        format_choice_values(choices.effort)
+                    )
+            else
+                line = line .. " — models/effort unknown until a session starts"
+            end
+            lines[#lines + 1] = line
+        end
+        if #lines == 0 then return mcp_result("No harnesses configured in vim.g.coterie.", true) end
+        return mcp_result(table.concat(lines, "\n"), false)
+    elseif name == "send_agent" then
+        local controller, target_info = session_by_address(args.name)
+        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if type(args.message) ~= "string" or args.message == "" then
+            return mcp_result("message must be a non-empty string.", true)
+        end
+        local message = agent_message_text(caller_info, target_info, args.message)
+        if not controller.ask(message) then
+            return mcp_result("Could not queue the message for " .. tostring(args.name) .. ".", true)
+        end
+        return mcp_result("Queued message for " .. tostring(args.name) .. ".", false)
+    elseif name == "ask_agent" then
+        local controller, target_info = session_by_address(args.name)
+        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if type(args.message) ~= "string" or args.message == "" then
+            return mcp_result("message must be a non-empty string.", true)
+        end
+        local before_turn = tonumber(target_info and target_info.turn_seq) or 0
+        local message = agent_message_text(caller_info, target_info, args.message)
+        if not controller.ask(message) then
+            return mcp_result("Could not queue the message for " .. tostring(args.name) .. ".", true)
+        end
+        local timeout = tonumber(args.timeout_seconds) or 600
+        timeout = math.max(1, math.min(timeout, 3600))
+        local result, pending = ask_agent_reply(respond, controller, before_turn, timeout)
+        if pending then return nil, true end
+        return result
+    elseif name == "wait_agent" then
+        local names = args.names
+        local targets = {}
+        if type(names) == "table" and #names > 0 then
+            for _, wname in ipairs(names) do
+                local controller, info = session_by_address(wname)
+                if not controller then
+                    return mcp_result("No running agent named " .. tostring(wname) .. ".", true)
+                end
+                if controller == caller_session then
+                    return mcp_result("Cannot wait on the calling session itself.", true)
+                end
+                targets[#targets + 1] = {
+                    name = session_address(info) or tostring(wname),
+                    controller = controller,
+                }
+            end
+        else
+            local seen = {}
+            for wname, controller in pairs(named_sessions) do
+                if controller ~= caller_session and not seen[controller] then
+                    seen[controller] = true
+                    local info = session_info(controller)
+                    if info then
+                        targets[#targets + 1] = {
+                            name = session_address(info) or wname,
+                            controller = controller,
+                        }
+                    end
+                end
+            end
+            table.sort(targets, function(a, b) return a.name < b.name end)
+        end
+        if #targets == 0 then return mcp_result("No other named agents are running.", false) end
+        local timeout = tonumber(args.timeout_seconds) or 600
+        timeout = math.max(1, math.min(timeout, 3600))
+        local any = args.any == true
+        local function is_idle(target)
+            local info = session_info(target.controller)
+            if not info then return true end
+            return not worker_busy(info)
+        end
+        local function settled()
+            if any then
+                for _, target in ipairs(targets) do
+                    if is_idle(target) then return true end
+                end
+                return false
+            end
+            for _, target in ipairs(targets) do
+                if not is_idle(target) then return false end
+            end
+            return true
+        end
+        local function on_done(ok)
+            local lines = {}
+            for _, target in ipairs(targets) do
+                local info = session_info(target.controller)
+                if info then lines[#lines + 1] = "- " .. target.name .. ": " .. status_line(info) end
+            end
+            if not ok then
+                return mcp_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true)
+            end
+            return mcp_result(table.concat(lines, "\n"), false)
+        end
+        local result, pending = wait_result(respond, timeout, settled, on_done)
+        if pending then return nil, true end
+        return result
+    elseif name == "read_agent" then
+        local controller = session_by_address(args.name)
+        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        local text = controller.transcript_text(args.all == true)
+        if text == "" then text = "(no transcript yet)" end
+        return mcp_result(text, false)
+    elseif name == "list_agents" then
+        local lines = {}
+        for _, session in ipairs(sessions) do
+            local info = session_info(session)
+            if info then
+                remember_harness_options(session, info.harness)
+                local prefix = (caller_session == session) and "- (you) " or "- "
+                lines[#lines + 1] = prefix .. status_line(info)
+            end
+        end
+        if #lines == 0 then return mcp_result("No agents are running.", false) end
+        return mcp_result(table.concat(lines, "\n"), false)
+    elseif name == "stop_agent" then
+        local controller = session_by_address(args.name)
+        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        for alias, candidate in pairs(named_sessions) do
+            if candidate == controller then named_sessions[alias] = nil end
+        end
+        controller.close()
+        notify_sidebar()
+        return mcp_result("Stopped " .. tostring(args.name) .. ".", false)
+    end
+    return mcp_result("Unknown tool: " .. tostring(name), true)
+end
+
+function M.complete_session(arglead)
+    local query = vim.trim(arglead or "")
+    local entries = {}
+    for _, item in ipairs(session_list_cache) do
+        local id = tostring(item.sessionId or "")
+        if id ~= "" then
+            local title = type(item.title) == "string" and item.title:gsub("%s+", " ") or ""
+            local when = nil
+            if type(item.updatedAt) == "string" then
+                local y, mo, d, h, mi = item.updatedAt:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)"
+                if y then when = ("%s-%s-%s %s:%s"):format(y, mo, d, h, mi) end
+            end
+            entries[#entries + 1] = {
+                id = id,
+                title = title,
+                when = when,
+                text = title ~= "" and (title .. " " .. id) or id,
+            }
+        end
+    end
+    local matched = query == "" and entries or vim.fn.matchfuzzy(entries, query, { key = "text" })
+    local out = {}
+    for _, entry in ipairs(matched) do
+        local menu = entry.title
+        if entry.when then menu = menu ~= "" and (menu .. " · " .. entry.when) or entry.when end
+        out[#out + 1] = {
+            word = entry.id,
+            menu = menu,
+            info = (entry.title ~= "" and (entry.title .. "\n") or "") .. entry.id,
+        }
+    end
+    return out
+end
+
+function M.resume(session_id, opts)
+    opts = opts or {}
+    local cur = session_at(vim.api.nvim_get_current_buf())
+
+    local function attach_target(target, reuse_probe)
+        local target_cwd = type(target) == "table" and target.cwd or opts.cwd
+        if reuse_probe then
+            split_for_new_session(opts.show)
+            sessions[#sessions + 1] = reuse_probe
+            last = reuse_probe
+            if opts.show ~= false then reuse_probe.show(false) end
+            return reuse_probe.attach_session(target, { focus = opts.focus ~= false })
+        end
+        if cur then
+            local info = cur.info()
+            if info.status == "ready" and cur.is_empty() then
+                return cur.attach_session(target, { focus = opts.focus ~= false })
+            elseif info.status == "dead" or info.status == "error" then
+                return cur.start {
+                    cmd = opts.cmd,
+                    cwd = target_cwd,
+                    resume = target,
+                    show = opts.show,
+                    focus = opts.focus ~= false,
+                }
+            end
+        end
+        return M.open {
+            cmd = opts.cmd,
+            cwd = target_cwd,
+            resume = target,
+            show = opts.show,
+            focus = opts.focus ~= false,
+        }
+    end
+
+    if session_id and session_id ~= "" then
+        local target = { sessionId = session_id }
+        for _, item in ipairs(session_list_cache) do
+            if item.sessionId == session_id then
+                target = item
+                break
+            end
+        end
+        return attach_target(target)
+    end
+
+    local function pick_from(items, reuse_probe)
+        if not items or #items == 0 then
+            if reuse_probe then reuse_probe.stop() end
+            vim.notify("ACP: no resumable sessions found for this directory", vim.log.levels.INFO)
+            return
+        end
+        local current_id = cur and cur.info().session_id or nil
+        vim.ui.select(items, {
+            prompt = "Resume ACP session",
+            format_item = function(item) return format_session_item(item, current_id) end,
+        }, function(chosen)
+            if not chosen then
+                if reuse_probe then reuse_probe.stop() end
+                return
+            end
+            attach_target(chosen, reuse_probe)
+        end)
+    end
+
+    local active = (cur and cur.info().status == "ready" and cur) or (last and last.info().status == "ready" and last)
+    if active and not opts.cmd then
+        return active.list_sessions(function(items, err)
+            if err then
+                vim.notify("ACP: " .. err, vim.log.levels.WARN)
+                return
+            end
+            pick_from(items)
+        end)
+    end
+
+    local function start_probe(cmd)
+        local probe = make_session()
+        return probe.start {
+            cmd = cmd,
+            cwd = opts.cwd,
+            show = false,
+            on_error = function(err)
+                probe.stop()
+                vim.notify("ACP: " .. err, vim.log.levels.WARN)
+            end,
+            on_init = function()
+                probe.list_sessions(function(items, err)
+                    if err then
+                        probe.stop()
+                        vim.notify("ACP: " .. err, vim.log.levels.WARN)
+                        return
+                    end
+                    pick_from(items, probe)
+                end)
+            end,
+        }
+    end
+    if opts.cmd or vim.g.acp_cmd then return start_probe(opts.cmd or vim.g.acp_cmd) end
+    return M.pick_harness(function(choice)
+        if choice then start_probe(choice.cmd) end
+    end)
+end
+
+for _, method in ipairs { "complete_model", "complete_reasoning" } do
+    M[method] = function(arglead)
+        local session = session_at(vim.api.nvim_get_current_buf()) or last
+        return session and session[method](arglead) or {}
+    end
+end
+
+vim.api.nvim_set_hl(0, "AcpRule", { link = "NonText", default = true })
+vim.api.nvim_set_hl(0, "AcpHint", { link = "Comment", default = true })
+vim.api.nvim_set_hl(0, "AcpUser", { link = "CursorLine", default = true })
+vim.api.nvim_set_hl(0, "AcpAttachment", { link = "Title", default = true })
+vim.api.nvim_set_hl(0, "AcpActivity", { link = "AcpRule", default = true })
+vim.api.nvim_create_autocmd("BufEnter", {
+    group = vim.api.nvim_create_augroup("acp_sessions", { clear = true }),
+    callback = function(ev) last = session_at(ev.buf) or last end,
+})
+
+
+function M.all_sessions() return sessions end
+
+function M.rerender()
+    for _, session in ipairs(sessions) do
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" and info.buf and vim.api.nvim_buf_is_valid(info.buf) then
+            pcall(session.render)
+        end
+    end
+end
+
+return M

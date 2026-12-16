@@ -129,6 +129,21 @@ M.tools = {
     },
 }
 
+local function normalize_tool_response(response)
+    if type(response) == "table" and response.content then
+        return response
+    elseif type(response) == "table" and (response.text or response.isError) then
+        return {
+            content = { { type = "text", text = tostring(response.text or "") } },
+            isError = response.isError == true,
+        }
+    end
+    return {
+        content = { { type = "text", text = tostring(response or "") } },
+        isError = false,
+    }
+end
+
 local function jsonrpc_response(msg, ctx)
     local method = msg.method
     if type(method) ~= "string" then
@@ -174,18 +189,8 @@ local function jsonrpc_response(msg, ctx)
             local called, response = pcall(acp.mcp_tool, name, arguments, ctx)
             if not called then
                 err = { code = -32603, message = tostring(response) }
-            elseif type(response) == "table" and response.content then
-                result = response
-            elseif type(response) == "table" and (response.text or response.isError) then
-                result = {
-                    content = { { type = "text", text = tostring(response.text or "") } },
-                    isError = response.isError == true,
-                }
             else
-                result = {
-                    content = { { type = "text", text = tostring(response or "") } },
-                    isError = false,
-                }
+                result = normalize_tool_response(response)
             end
         end
     else
@@ -193,6 +198,62 @@ local function jsonrpc_response(msg, ctx)
     end
     if err then return { jsonrpc = "2.0", id = msg.id, error = err } end
     return { jsonrpc = "2.0", id = msg.id, result = result }
+end
+
+local function call_tool_async(params, ctx, respond)
+    local name = params.name
+    local arguments = type(params.arguments) == "table" and params.arguments or {}
+    local ok, acp = pcall(require, "acp")
+    if not ok or type(acp.mcp_tool) ~= "function" then
+        respond(nil, { code = -32603, message = "ACP MCP bridge is not ready" })
+        return
+    end
+    local answered = false
+    local function deliver(response)
+        if answered then return end
+        answered = true
+        respond(normalize_tool_response(response), nil)
+    end
+    local called, response, pending = pcall(acp.mcp_tool, name, arguments, ctx, function(resp)
+        deliver(resp)
+    end)
+    if not called then
+        if answered then return end
+        answered = true
+        respond(nil, { code = -32603, message = tostring(response) })
+        return
+    end
+    if not pending then deliver(response) end
+end
+
+local function jsonrpc_async(msg, ctx, respond)
+    if type(msg) ~= "table" then
+        respond { jsonrpc = "2.0", id = vim.NIL, error = { code = -32600, message = "Invalid request" } }
+        return
+    end
+    local method = msg.method
+    if type(method) ~= "string" then
+        if msg.id ~= nil then
+            respond { jsonrpc = "2.0", id = msg.id, error = { code = -32600, message = "Invalid request" } }
+        end
+        return
+    end
+    if msg.id == nil then
+        respond(nil)
+        return
+    end
+    if method == "tools/call" then
+        local params = type(msg.params) == "table" and msg.params or {}
+        call_tool_async(params, ctx, function(result, err)
+            if err then
+                respond { jsonrpc = "2.0", id = msg.id, error = err }
+            else
+                respond { jsonrpc = "2.0", id = msg.id, result = result }
+            end
+        end)
+    else
+        respond(jsonrpc_response(msg, ctx))
+    end
 end
 
 local function handle_message(msg, ctx)
@@ -218,6 +279,51 @@ local function handle_payload(text, ctx)
     return handle_message(decoded, ctx)
 end
 
+local function handle_message_async(msg, ctx, respond)
+    if type(msg) ~= "table" then
+        respond { jsonrpc = "2.0", id = vim.NIL, error = { code = -32600, message = "Invalid request" } }
+        return
+    end
+    if msg.method then
+        jsonrpc_async(msg, ctx, respond)
+    else
+        respond(nil)
+    end
+end
+
+local function handle_payload_async(text, ctx, respond)
+    local ok, decoded = pcall(vim.json.decode, text)
+    if not ok then
+        respond { jsonrpc = "2.0", id = vim.NIL, error = { code = -32700, message = "Parse error" } }
+        return
+    end
+    if type(decoded) == "table" and vim.islist(decoded) then
+        if #decoded == 0 then
+            respond(nil)
+            return
+        end
+        local responses, done = {}, {}
+        local remaining = #decoded
+        for i, item in ipairs(decoded) do
+            handle_message_async(item, ctx, function(response)
+                if done[i] then return end
+                done[i] = true
+                responses[i] = response
+                remaining = remaining - 1
+                if remaining == 0 then
+                    local out = {}
+                    for j = 1, #decoded do
+                        if responses[j] then out[#out + 1] = responses[j] end
+                    end
+                    respond(#out == 0 and nil or out)
+                end
+            end)
+        end
+    else
+        handle_message_async(decoded, ctx, respond)
+    end
+end
+
 local function encode_response(response)
     if response == nil then return nil end
     local ok, encoded = pcall(vim.json.encode, response)
@@ -234,7 +340,22 @@ function M.handle_rpc_line(line, session_token)
     return encode_response(response)
 end
 
-function M.handle_acp_message(method, params, ctx)
+function M.handle_acp_message(method, params, ctx, respond)
+    if respond then
+        if method == "initialize" then
+            respond(jsonrpc_response({ id = 0, method = "initialize", params = params }, ctx).result, nil)
+        elseif method == "tools/list" then
+            respond({ tools = M.tools }, nil)
+        elseif method == "tools/call" then
+            local p = type(params) == "table" and params or {}
+            call_tool_async(p, ctx, respond)
+        elseif method == "ping" then
+            respond(vim.empty_dict(), nil)
+        else
+            respond(nil, { code = -32601, message = "Method not found: " .. tostring(method) })
+        end
+        return
+    end
     if method == "initialize" then
         return jsonrpc_response({ id = 0, method = "initialize", params = params }, ctx).result
     elseif method == "tools/list" then
@@ -381,16 +502,28 @@ local function handle_http_connection(client)
             if request.method == "POST" then
                 vim.schedule(function()
                     local ctx = request.session and { session_token = request.session } or nil
-                    local response = handle_payload(request.body or "", ctx)
-                    if response == nil then
-                        http_send(client, 202, "", nil)
-                    else
-                        local encoded = encode_response(response)
-                        if not encoded then
-                            http_send(client, 400, "Could not encode response", "text/plain")
+                    local answered = false
+                    local function respond(response)
+                        if answered then return end
+                        answered = true
+                        if response == nil then
+                            http_send(client, 202, "", nil)
                         else
-                            http_send(client, 200, encoded, "application/json")
+                            local encoded = encode_response(response)
+                            if not encoded then
+                                http_send(client, 400, "Could not encode response", "text/plain")
+                            else
+                                http_send(client, 200, encoded, "application/json")
+                            end
                         end
+                    end
+                    local ok, err = pcall(handle_payload_async, request.body or "", ctx, respond)
+                    if not ok then
+                        if not answered then
+                            answered = true
+                            http_send(client, 500, "MCP handler error", "text/plain")
+                        end
+                        vim.notify("ACP MCP handler error: " .. tostring(err), vim.log.levels.ERROR)
                     end
                 end)
             elseif request.method == "GET" then
@@ -482,6 +615,8 @@ function M.stdio_server(session_token)
     local env = {
         { name = "NVIM", value = vim.v.servername },
     }
+    local url = M.http_url_for(session_token)
+    if url then env[#env + 1] = { name = "COTERIE_MCP_URL", value = url } end
     if type(session_token) == "string" and session_token ~= "" then
         env[#env + 1] = { name = "COTERIE_SESSION_TOKEN", value = session_token }
     end

@@ -4,6 +4,7 @@ local SUBCOMMANDS = {
     "model",
     "effort",
     "reasoning",
+    "reload",
     "help",
 }
 
@@ -73,6 +74,7 @@ local function show_help()
             ":Acp resume [session]    resume a session",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
+            ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
     )
@@ -109,6 +111,8 @@ local function run(line)
         acp.set_model(rest ~= "" and rest or nil)
     elseif sub == "effort" or sub == "reasoning" then
         acp.set_reasoning(rest ~= "" and rest or nil)
+    elseif sub == "reload" then
+        acp.reload()
     elseif sub == "help" then
         show_help()
     else
