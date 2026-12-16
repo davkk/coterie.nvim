@@ -2384,7 +2384,7 @@ local function new_session(on_wipe, on_sessions)
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
-        local win = vim.api.nvim_get_current_win()
+        local win = fallback_main_window()
         vim.api.nvim_win_set_buf(win, buf)
         vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = win })
         vim.api.nvim_set_option_value("number", false, { scope = "local", win = win })

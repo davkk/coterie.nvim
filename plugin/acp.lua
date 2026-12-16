@@ -70,7 +70,7 @@ local function show_help()
             "ACP commands:",
             ":Acp                     start a session (harness picker)",
             ":Acp <harness>           start a named harness",
-            ":Acp new [harness|cmd]   new thread, replacing the current session",
+            ":Acp new [harness|cmd]   new thread in the current window",
             ":Acp resume [session]    resume a session",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",

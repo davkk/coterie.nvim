@@ -184,16 +184,6 @@ local function selected()
     return last
 end
 
-local function split_for_new_session(show)
-    if show == false or #vim.api.nvim_list_uis() == 0 then return end
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-        if session_at(vim.api.nvim_win_get_buf(win)) then
-            if not pcall(vim.cmd, "belowright vsplit") then vim.cmd "tab split" end
-            break
-        end
-    end
-end
-
 -- Items come in two shapes: history records (updatedAt is epoch seconds,
 -- harness/cwd present) and raw session/list items (updatedAt is an ISO
 -- string, no harness). Handles both.
@@ -368,7 +358,6 @@ function M.new_thread(opts)
         harness = opts.harness,
         cmd = opts.cmd,
         focus = true,
-        replace = session_at(vim.api.nvim_get_current_buf()),
     }
     if open_opts.cmd == nil and open_opts.harness then open_opts.cmd = harness_command(open_opts.harness) end
     return M.open(open_opts)
@@ -392,14 +381,10 @@ function M.open(opts)
             return false
         end
     end
-    local replace = opts.replace
-    if not replace then split_for_new_session(opts.show) end
     local session = add_session()
     last = session
     if opts.name then named_sessions[opts.name] = session end
-    local started = session.start(opts)
-    if started and replace and replace ~= session then pcall(replace.close) end
-    return started
+    return session.start(opts)
 end
 
 local function mcp_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end
@@ -793,7 +778,6 @@ function M.resume(session_id, opts)
         local target_cwd = type(target) == "table" and target.cwd or opts.cwd
         local cmd, harness = resolve_launch(target)
         if reuse_probe then
-            split_for_new_session(opts.show)
             sessions[#sessions + 1] = reuse_probe
             last = reuse_probe
             if opts.show ~= false then reuse_probe.show(false) end
