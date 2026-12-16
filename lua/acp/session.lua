@@ -3453,7 +3453,7 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "When delegating work to subagents, use the nvim_agent_ui MCP tools",
+            "When delegating work to subagents, use the nvim_agent MCP tools",
             "(launch_agent_ui, list_harnesses, send_agent, ask_agent, wait_agent, read_agent, list_agents, stop_agent)",
             "instead of built-in subagent or task tools. Workers run as native ACP",
             "sessions in Neovim splits.",
@@ -3481,8 +3481,8 @@ local function new_session(on_wipe, on_sessions)
             return {
                 {
                     type = "acp",
-                    name = "nvim_agent_ui",
-                    serverId = mcp.server_id or "nvim-agent-ui",
+                    name = "nvim_agent",
+                    serverId = mcp.server_id or "nvim-agent",
                 },
             }
         end
@@ -3492,7 +3492,7 @@ local function new_session(on_wipe, on_sessions)
                 return {
                     {
                         type = "http",
-                        name = "nvim_agent_ui",
+                        name = "nvim_agent",
                         url = url,
                         headers = {},
                     },

@@ -4,7 +4,7 @@ local M = {}
 
 local VERSIONS = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" }
 local MAX_BODY = 8 * 1024 * 1024
-local SERVER_ID = "nvim-agent-ui"
+local SERVER_ID = "nvim-agent"
 
 local function configured_harness_names()
     local raw = vim.g.coterie
@@ -167,7 +167,7 @@ local function jsonrpc_response(msg, ctx)
             capabilities = { tools = vim.empty_dict() },
             serverInfo = { name = SERVER_ID, version = "0.2.0" },
             instructions = table.concat({
-                "Use the nvim_agent_ui MCP tools to delegate and communicate with other ACP agents.",
+                "Use the nvim_agent MCP tools to delegate and communicate with other ACP agents.",
                 "Prefer these tools over built-in subagent or task tools.",
                 "Use list_harnesses to inspect configured harnesses and known model/effort choices;",
                 "launch_agent_ui spawns a named worker with optional model and effort;",
@@ -621,7 +621,7 @@ function M.stdio_server(session_token)
         env[#env + 1] = { name = "COTERIE_SESSION_TOKEN", value = session_token }
     end
     return {
-        name = "nvim_agent_ui",
+        name = "nvim_agent",
         command = vim.v.progpath ~= "" and vim.v.progpath or vim.fn.exepath "nvim",
         args = { "--headless", "-u", "NONE", "-n", "-l", bridge },
         env = env,
