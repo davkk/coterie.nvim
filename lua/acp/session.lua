@@ -3,6 +3,7 @@ local rewind = require "acp_rewind"
 local config = require "acp.config"
 local history = require "acp.history"
 local scheduler = require "acp.scheduler"
+local function winbar() return require "acp.winbar" end
 
 local function notify_sidebar()
     local ok, sidebar = pcall(require, "acp_sidebar")
@@ -35,7 +36,6 @@ local function new_session(on_wipe, on_sessions)
     local NS_USER = vim.api.nvim_create_namespace "acp_user"
     local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
     local NS_REGION = vim.api.nvim_create_namespace "acp_region"
-    local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
     local ensure_buffer
     local submit_prompt
@@ -47,6 +47,7 @@ local function new_session(on_wipe, on_sessions)
     local refresh_inline_images
     local schedule_inline_refresh
     local setup_buffer_events
+    local sync_winbar
     local record_history
     local sync_rule
     local flush_prompts
@@ -83,15 +84,18 @@ local function new_session(on_wipe, on_sessions)
                 local uv = vim.uv or vim.loop
                 state.activity_timer = uv.new_timer()
                 state.activity_timer:start(
-                    120,
-                    120,
+                    200,
+                    200,
                     vim.schedule_wrap(function()
                         if not state.activity then
                             stop_activity_timer()
                             return
                         end
                         state.activity_frame = state.activity_frame + 1
-                        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+                        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+                            sync_winbar(state.buf)
+                            if state.activity == "thinking" and not state.loading then M.schedule_render() end
+                        end
                     end)
                 )
             end
@@ -1387,7 +1391,7 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "config_option_update" then
             if type(update.configOptions) == "table" then
                 state.config_options = update.configOptions
-                if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+                if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
                 M.schedule_render()
             end
         elseif kind == "current_mode_update" then
@@ -1407,7 +1411,7 @@ local function new_session(on_wipe, on_sessions)
             end
             state.usage = usage
             state.updated_at = os.time()
-            if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+            if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             M.schedule_render()
             notify_sidebar()
         elseif kind == "notice" then
@@ -2568,94 +2572,46 @@ local function new_session(on_wipe, on_sessions)
         return table.concat(lines, "\n"), entries
     end
 
-    local function separator_chunks(width)
-        local active = state.status == "starting"
-            or state.status == "loading"
-            or state.status == "ready"
-            or state.status == "busy"
-        local queued = active and #state.prompt_queue or 0
-        local edit = state.queue_edit and "editing queued message"
-            or state.inline_edit and state.inline_edit.queued_rewind and "edit queued · rewind when idle"
-            or state.inline_edit and "editing message · Esc cancel"
-        local queue = queued > 0 and ("%d queued"):format(queued) or ""
-        if vim.api.nvim_strwidth(queue) > width then queue = ("%dq"):format(queued) end
-        if vim.api.nvim_strwidth(queue) > width then queue = "" end
-        local qwidth = vim.api.nvim_strwidth(queue)
+    local git_cache = {}
 
-        local activity = ""
-        if state.activity then
-            local spinner = SPINNER[state.activity_frame % #SPINNER + 1]
-            local available = queue == "" and width or width - qwidth - 3
-            activity = spinner .. " " .. state.activity
-            if vim.api.nvim_strwidth(activity) > available then
-                activity = vim.api.nvim_strwidth(spinner) <= available and spinner or ""
-            end
-        end
-        if queue ~= "" then activity = activity ~= "" and (activity .. " · " .. queue) or queue end
+    local function git_branch(cwd)
+        if git_cache[cwd] ~= nil then return git_cache[cwd] end
+        local branch = vim.fn.systemlist({ "git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD" })[1]
+        if not branch or branch == "" or branch == "HEAD" then branch = nil end
+        git_cache[cwd] = branch or false
+        return branch
+    end
 
-        local model = active and option_label(model_option()) or nil
-        local effort_label = active and reasoning_label() or nil
-        local reasoning = effort_label and effort_label ~= "" and effort_label or nil
-        local right = ""
-        local hint = ""
-        local available = width - vim.api.nvim_strwidth(activity) - (activity ~= "" and 1 or 0)
-        if edit then
-            if vim.api.nvim_strwidth(edit) <= available then
-                right = edit
-                hint = edit
-            elseif available >= 4 then
-                right = "edit"
-                hint = "edit"
-            end
+    local function winbar_info(width)
+        local queued = #state.prompt_queue
+        local kind = "idle"
+        if state.loading or state.status == "loading" or state.status == "starting" then
+            kind = "loading"
+        elseif state.activity == "thinking" then
+            kind = "thinking"
+        elseif state.activity then
+            kind = "working"
         end
-        local tags = ""
-        local function prepend_tag(tag)
-            if tag and tag ~= "" then
-                local candidate = right ~= "" and (tag .. " · " .. right) or tag
-                if vim.api.nvim_strwidth(candidate) <= available then
-                    right = candidate
-                    tags = tags ~= "" and (tag .. " · " .. tags) or tag
-                    return true
-                end
-            end
+        local status_text = nil
+        if state.queue_edit or state.inline_edit then
+            status_text = "editing"
+        elseif queued > 0 then
+            status_text = ("%d queued"):format(queued)
         end
-        local both = model and model ~= "" and reasoning and reasoning ~= "" and (model .. " · " .. reasoning)
-        local short_model = model and (model:match ".*/%s*(.+)$" or model)
-        local short_both = short_model
-            and short_model ~= model
-            and reasoning
-            and reasoning ~= ""
-            and (short_model .. " · " .. reasoning)
-        if
-            not (both and prepend_tag(both))
-            and not (short_both and prepend_tag(short_both))
-            and not prepend_tag(model)
-        then
-            prepend_tag(reasoning)
-        end
-
-        local chunks = {}
-        local rest = width - vim.api.nvim_strwidth(activity) - vim.api.nvim_strwidth(right)
-        if activity ~= "" then
-            if rest > 0 then
-                activity, rest = activity .. " ", rest - 1
-            end
-            chunks[#chunks + 1] = { activity, "AcpActivity" }
-        end
-        local lead = ""
-        if right ~= "" and rest > 0 then
-            lead, rest = " ", rest - 1
-        end
-        if rest > 0 then chunks[#chunks + 1] = { string.rep("─", rest), "AcpRule" } end
-        if right ~= "" then
-            if tags ~= "" then
-                chunks[#chunks + 1] = { lead .. tags, "AcpActivity" }
-                if hint ~= "" then chunks[#chunks + 1] = { " · " .. hint, "AcpHint" } end
-            else
-                chunks[#chunks + 1] = { lead .. hint, "AcpHint" }
-            end
-        end
-        return chunks
+        local model = option_label(model_option())
+        local branch = state.cwd and git_branch(state.cwd) or nil
+        return {
+            activity = kind,
+            status = status_text,
+            queued = queued,
+            harness = harness_name(),
+            model = model,
+            model_short = model and (model:match ".*/%s*(.+)$" or model),
+            effort = reasoning_label(),
+            cwd = state.cwd,
+            branch = branch or nil,
+            width = width,
+        }
     end
 
     local function render_lines()
@@ -2688,9 +2644,22 @@ local function new_session(on_wipe, on_sessions)
         local start = state.queue_start or draft_range(buf)
         if start >= vim.api.nvim_buf_line_count(buf) then return end
         vim.api.nvim_buf_set_extmark(buf, NS_RULE, start, 0, {
-            virt_lines = { {}, separator_chunks(rule_width()) },
+            virt_lines = { {} },
             virt_lines_above = true,
         })
+    end
+
+    sync_winbar = function(buf)
+        if state.winbar_last == nil then state.winbar_last = {} end
+        for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+            if vim.api.nvim_win_is_valid(win) then
+                local rendered = winbar().render(winbar_info(vim.api.nvim_win_get_width(win)), state.activity_frame)
+                if state.winbar_last[win] ~= rendered then
+                    state.winbar_last[win] = rendered
+                    vim.wo[win].winbar = rendered
+                end
+            end
+        end
     end
 
     local function render_transcript(buf, parts, before_write)
@@ -2851,6 +2820,23 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function apply_tool_folds(buf, ranges)
+        if #ranges == 0 and #(state.tool_fold_ranges or {}) == 0 then return end
+        if vim.api.nvim_get_mode().mode:match "^[iR]" then
+            state.fold_pending = true
+            state.tool_fold_ranges = ranges
+            if not state.fold_leave_watch then
+                state.fold_leave_watch = true
+                vim.api.nvim_create_autocmd("InsertLeave", {
+                    once = true,
+                    callback = function()
+                        state.fold_leave_watch = false
+                        state.fold_pending = false
+                        if not closed then M.schedule_render() end
+                    end,
+                })
+            end
+            return
+        end
         local wins = {}
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             if vim.api.nvim_win_is_valid(win) then wins[#wins + 1] = win end
@@ -2860,6 +2846,8 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         for _, win in ipairs(wins) do
+            local saved_cursor = vim.api.nvim_win_get_cursor(win)
+            local saved_view = vim.api.nvim_win_call(win, function() return vim.fn.winsaveview() end)
             vim.api.nvim_win_call(win, function()
                 vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
                 vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = win })
@@ -2878,6 +2866,12 @@ local function new_session(on_wipe, on_sessions)
                     end
                 end
             end)
+            if vim.api.nvim_win_is_valid(win) then
+                pcall(vim.api.nvim_win_call, win, function()
+                    vim.fn.winrestview(saved_view)
+                    vim.api.nvim_win_set_cursor(0, saved_cursor)
+                end)
+            end
         end
         state.tool_fold_ranges = ranges
     end
@@ -2933,6 +2927,7 @@ local function new_session(on_wipe, on_sessions)
         end
         sync_image_rows(buf)
         sync_rule(buf)
+        sync_winbar(buf)
         sync_editability(buf)
         update_input_decorations()
         refresh_inline_images()
@@ -3158,20 +3153,27 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function register_preview(win, buf, src_win)
+        state.preview = { win = win, buf = buf, source_win = src_win }
+        local popts = { buffer = buf, nowait = true, silent = true }
+        vim.keymap.set("n", "q", function() close_preview() end, popts)
+        vim.keymap.set("n", "<Esc>", function() close_preview() end, popts)
+        vim.keymap.set("n", "K", function() close_preview() end, popts)
+    end
+
     local function open_preview(lines, opts)
         opts = opts or {}
         if #lines == 0 then lines = { "" } end
         local src_win = vim.api.nvim_get_current_win()
         local buf, win = vim.lsp.util.open_floating_preview(lines, opts.filetype, {
             wrap = opts.wrap == true,
+            title = opts.title,
+            width = opts.width,
+            height = opts.height,
         })
         if not buf or not win then return false end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
-        state.preview = { win = win, buf = buf, source_win = src_win }
-        local popts = { buffer = buf, nowait = true, silent = true }
-        vim.keymap.set("n", "q", function() close_preview() end, popts)
-        vim.keymap.set("n", "<Esc>", function() close_preview() end, popts)
-        vim.keymap.set("n", "K", function() close_preview() end, popts)
+        register_preview(win, buf, src_win)
         return true
     end
 
@@ -3337,48 +3339,40 @@ local function new_session(on_wipe, on_sessions)
             cw = math.max(1, math.floor(ch * 2 * (w / h) + 0.5))
         end
         ch = math.max(1, math.min(ch, max_h))
-        local buf = vim.api.nvim_create_buf(false, true)
-        vim.bo[buf].buftype = "nofile"
-        vim.bo[buf].bufhidden = "wipe"
-        vim.bo[buf].swapfile = false
         local rows = {}
         for i = 1, ch do
             rows[i] = ""
         end
-        vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
-        local total_w, total_h = cw + 2, ch + 2
         local src_win = vim.api.nvim_get_current_win()
-        local wpos = vim.api.nvim_win_get_position(src_win)
-        local cursor_row0 = wpos[1] + vim.fn.winline() - 1
-        local cursor_col0 = wpos[2] + vim.fn.wincol() - 1
-        local row = cursor_row0 - total_h
-        if row < 0 then row = cursor_row0 + 1 end
-        row = math.max(0, math.min(row, math.max(0, vim.o.lines - total_h)))
-        local col = math.max(0, math.min(cursor_col0, math.max(0, vim.o.columns - total_w)))
-        local win = vim.api.nvim_open_win(buf, false, {
-            relative = "editor",
-            row = row,
-            col = col,
+        local buf, win = vim.lsp.util.open_floating_preview(rows, nil, {
             width = cw,
             height = ch,
-            border = "single",
+            wrap = false,
             title = " image ",
-            style = "minimal",
-            zindex = 60,
         })
+        if not buf or not win then
+            add_system "image preview could not open"
+            return false
+        end
+        vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
+        vim.bo[buf].modifiable = true
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
+        vim.bo[buf].modifiable = false
         local sp = vim.fn.screenpos(win, 1, 1)
         local img_row, img_col
         if sp and sp.row and sp.row > 0 then
             img_row, img_col = sp.row, sp.col
         else
-            img_row, img_col = row + 2, col + 2
+            local wpos = vim.api.nvim_win_get_position(win)
+            img_row, img_col = wpos[1] + 2, wpos[2] + 2
         end
+        local win_zindex = vim.api.nvim_win_get_config(win).zindex or 50
         local ok, img_id = pcall(vim.ui.img.set, raw, {
             row = img_row,
             col = img_col,
             width = cw,
             height = ch,
-            zindex = 50,
+            zindex = win_zindex + 1,
         })
         if not ok then
             pcall(vim.api.nvim_win_close, win, true)
@@ -3386,16 +3380,8 @@ local function new_session(on_wipe, on_sessions)
             add_system("image preview failed: " .. tostring(img_id))
             return false
         end
-        state.preview = {
-            win = win,
-            buf = buf,
-            img_id = img_id,
-            source_win = src_win,
-        }
-        local popts = { buffer = buf, nowait = true, silent = true }
-        vim.keymap.set("n", "q", function() close_preview() end, popts)
-        vim.keymap.set("n", "<Esc>", function() close_preview() end, popts)
-        vim.keymap.set("n", "K", function() close_preview() end, popts)
+        register_preview(win, buf, src_win)
+        state.preview.img_id = img_id
         return true
     end
 
@@ -3412,23 +3398,37 @@ local function new_session(on_wipe, on_sessions)
         if state.status ~= "ready" or state.prompt_in_flight then return end
         if execute_queued_rewind() then return end
         if #state.prompt_queue == 0 then return end
-        if state.queue_edit and state.queue_edit.item == state.prompt_queue[1] then return end
-        local item = table.remove(state.prompt_queue, 1)
-        local text = type(item) == "table" and item.text or item
-        local attachments = type(item) == "table" and item.attachments or nil
+        local take = #state.prompt_queue
+        if state.queue_edit then
+            for i, queued_item in ipairs(state.prompt_queue) do
+                if queued_item == state.queue_edit.item then
+                    take = i - 1
+                    break
+                end
+            end
+        end
+        if take == 0 then return end
+        local items = {}
+        for _ = 1, take do
+            items[#items + 1] = table.remove(state.prompt_queue, 1)
+        end
         machine().dispatch(state, "prompt_start")
         state.turn_seq = state.turn_seq + 1
         state.tools = {}
         state.plan_block = nil
         set_activity "thinking"
         emit_turn_config_separators()
-        table.insert(state.blocks, { kind = "user", text = text, attachments = attachments, local_prompt = true })
-        M.schedule_render()
         local prompt = {}
-        if text ~= "" then table.insert(prompt, { type = "text", text = text }) end
-        for _, att in ipairs(attachments or {}) do
-            table.insert(prompt, { type = "image", mimeType = att.mime, data = att.data })
+        for _, item in ipairs(items) do
+            local text = type(item) == "table" and item.text or item
+            local attachments = type(item) == "table" and item.attachments or nil
+            table.insert(state.blocks, { kind = "user", text = text, attachments = attachments, local_prompt = true })
+            if text ~= "" then table.insert(prompt, { type = "text", text = text }) end
+            for _, att in ipairs(attachments or {}) do
+                table.insert(prompt, { type = "image", mimeType = att.mime, data = att.data })
+            end
         end
+        M.schedule_render()
         request("session/prompt", {
             sessionId = state.session_id,
             prompt = prompt,
@@ -4298,7 +4298,7 @@ local function new_session(on_wipe, on_sessions)
         local session_id = state.session_id
         if opt then
             opt.currentValue = value
-            if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+            if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             M.schedule_render()
         end
         local params = {
@@ -4312,7 +4312,7 @@ local function new_session(on_wipe, on_sessions)
             if err then
                 if seq == state.config_seq and opt and opt.currentValue == value then
                     opt.currentValue = prev_value
-                    if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+                    if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
                 end
                 add_system("set_config_option error: " .. json_text(err))
                 M.schedule_render()
@@ -4320,7 +4320,7 @@ local function new_session(on_wipe, on_sessions)
             end
             if seq == state.config_seq and result and type(result.configOptions) == "table" then
                 state.config_options = result.configOptions
-                if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
+                if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             end
             M.schedule_render()
         end)
@@ -4579,6 +4579,7 @@ local function new_session(on_wipe, on_sessions)
             token = state.token,
             name = state.name,
             harness = state.harness,
+            cmd = state.cmd,
             title = state.session_title,
             session_title = state.session_title,
             cwd = state.cwd,
@@ -4652,7 +4653,12 @@ local function new_session(on_wipe, on_sessions)
             buffer = buf,
             callback = function()
                 sync_editability(buf)
-                if state.render_dirty then M.schedule_render() end
+                sync_rule(buf)
+                sync_winbar(buf)
+                if state.render_dirty or state.fold_pending then
+                    state.fold_pending = false
+                    M.schedule_render()
+                end
             end,
         })
         vim.api.nvim_create_autocmd("CursorMovedI", {
@@ -4740,6 +4746,7 @@ local function new_session(on_wipe, on_sessions)
                             state.transcript = expected
                             edit.render_count = #edit.lines
                             sync_rule(buf)
+                            sync_winbar(buf)
                             sync_editability(buf)
                             update_input_decorations()
                             sync_image_rows(buf)
@@ -4751,6 +4758,7 @@ local function new_session(on_wipe, on_sessions)
                     return
                 end
                 sync_rule(buf)
+                sync_winbar(buf)
                 sync_editability(buf)
                 update_input_decorations()
                 sync_image_rows(buf)

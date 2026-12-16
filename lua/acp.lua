@@ -11,6 +11,7 @@ local RELOADABLE = {
     "acp.render",
     "acp.view",
     "acp.transport",
+    "acp.winbar",
 }
 
 function M.reload()

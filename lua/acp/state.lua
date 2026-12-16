@@ -37,6 +37,8 @@ function M.new()
         prompt_in_flight = false,
         render_pending = false,
         render_dirty = false,
+        fold_pending = false,
+        fold_leave_watch = false,
         stderr = {},
         attachments = {},
         agent_capabilities = nil,

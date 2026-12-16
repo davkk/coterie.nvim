@@ -201,14 +201,8 @@ update { sessionUpdate = "tool_call_update", toolCallId = "test-edit", content =
 acp.render()
 expect(with_diff, lines())
 
-local function divider()
-    local ns = api.nvim_get_namespaces().acp_rule
-    local rule = api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })[1]
-    return rule[4].virt_lines[2]
-end
 local function queued_count()
-    local chunks = divider()
-    return tonumber(chunks[1][1]:match "(%d+) queued%s*$") or 0
+    return tonumber(vim.wo.winbar:match "(%d+) queued") or 0
 end
 
 expect(0, queued_count())
@@ -219,9 +213,8 @@ assert(vim.wait(1000, function() return queued_count() == 2 end))
 expect(2, #prompts)
 assert(not user_row "Steer first" and not user_row "Steer second")
 assert(row "Steer first" and row "full detail" and row "Steer second")
+assert(vim.wo.winbar:find("2 queued", 1, true), vim.wo.winbar)
 local namespaces = api.nvim_get_namespaces()
-local rule = api.nvim_buf_get_extmarks(0, namespaces.acp_rule, 0, -1, {})[1]
-expect(row "Steer first" - 1, rule[2])
 local queue_mark = api.nvim_buf_get_extmarks(0, namespaces.acp_queue, 0, -1, { details = true })[1]
 expect("AcpHint", queue_mark[4].hl_group)
 

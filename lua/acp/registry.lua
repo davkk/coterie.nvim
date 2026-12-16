@@ -368,6 +368,7 @@ function M.new_thread(opts)
         harness = opts.harness,
         cmd = opts.cmd,
         focus = true,
+        replace = session_at(vim.api.nvim_get_current_buf()),
     }
     if open_opts.cmd == nil and open_opts.harness then open_opts.cmd = harness_command(open_opts.harness) end
     return M.open(open_opts)
@@ -391,10 +392,14 @@ function M.open(opts)
             return false
         end
     end
-    split_for_new_session(opts.show)
-    last = add_session()
-    if opts.name then named_sessions[opts.name] = last end
-    return last.start(opts)
+    local replace = opts.replace
+    if not replace then split_for_new_session(opts.show) end
+    local session = add_session()
+    last = session
+    if opts.name then named_sessions[opts.name] = session end
+    local started = session.start(opts)
+    if started and replace and replace ~= session then pcall(replace.close) end
+    return started
 end
 
 local function mcp_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end

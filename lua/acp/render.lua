@@ -196,13 +196,6 @@ function M.render_lines(env)
     local max_card_w, max_card_h = 5, 2
     local agent_card_w = math.max(5, math.min(28, max_total_w - 2))
     local agent_card_h = 10
-    local harness = state.agent_info and state.agent_info.name
-    if not harness or harness == "" then harness = state.cmd and state.cmd[1] and vim.fs.basename(state.cmd[1]) end
-    local heading = "# " .. (harness and (harness .. " · ") or "") .. (state.session_id or state.status)
-    if state.session_title and state.session_title ~= "" then
-        heading = heading .. " · " .. tostring(state.session_title):gsub("[%c]+", " ")
-    end
-    add_part("heading", heading, nil, false)
 
     local tool_count_at = {}
     local tool_run = {}
@@ -379,6 +372,10 @@ function M.render_lines(env)
             add_part(block, line, nil, not prev_tool)
             prev_tool = true
         end
+    end
+    if state.activity == "thinking" and not state.loading then
+        local dots = string.rep(".", (state.activity_frame or 0) % 3 + 1)
+        add_part("thinking", "<!-- thinking" .. dots .. string.rep(" ", 3 - #dots) .. " -->")
     end
     local pending_lines = {}
     local pending_entries = {}

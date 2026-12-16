@@ -70,7 +70,7 @@ local function show_help()
             "ACP commands:",
             ":Acp                     start a session (harness picker)",
             ":Acp <harness>           start a named harness",
-            ":Acp new [harness|cmd]   new thread in a split",
+            ":Acp new [harness|cmd]   new thread, replacing the current session",
             ":Acp resume [session]    resume a session",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
@@ -121,6 +121,23 @@ local function run(line)
 end
 
 vim.api.nvim_create_user_command("Acp", function(args) run(args.args) end, { nargs = "*", complete = complete })
+
+local function configure_treesitter_context()
+    local ok, tsc = pcall(require, "treesitter-context")
+    if not ok or type(tsc) ~= "table" or type(tsc.setup) ~= "function" then return end
+    local prev = type(tsc.config) == "table" and tsc.config.on_attach or nil
+    tsc.setup {
+        on_attach = function(buf)
+            if vim.b[buf].acp_session == true then return false end
+            if vim.api.nvim_buf_get_name(buf):match "^acp://" then return false end
+            if prev then return prev(buf) end
+            return true
+        end,
+    }
+end
+
+configure_treesitter_context()
+
 local restore_group = vim.api.nvim_create_augroup("acp_restore", { clear = true })
 vim.api.nvim_create_autocmd("SessionWritePre", {
     group = restore_group,
