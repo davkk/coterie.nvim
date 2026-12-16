@@ -650,24 +650,10 @@ local function new_session(on_wipe, on_sessions)
         return text
     end
 
-    local function add_change_separator(change_label, previous_value, previous_label, next_value, next_label)
-        if
-            previous_value == nil
-            or previous_value == vim.NIL
-            or next_value == nil
-            or next_value == vim.NIL
-            or previous_value == next_value
-        then
-            return false
-        end
-        local from = one_line(previous_label or previous_value, 160)
-        local to = one_line(next_label or next_value, 160)
-        if from == to then
-            from = tostring(previous_value)
-            to = tostring(next_value)
-        end
-        if from == "" or to == "" then return false end
-        local text = ("%s: %s to %s"):format(change_label, from, to)
+    local function add_switch_separator(label)
+        label = one_line(label or "", 240)
+        if label == "" then return false end
+        local text = "Switched to " .. label
         local last = state.blocks[#state.blocks]
         if last and last.kind == "separator" and last.text == text then return false end
         table.insert(state.blocks, { kind = "separator", text = text })
@@ -676,12 +662,13 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
-    local function add_model_separator(previous_value, previous_label, next_value, next_label)
-        return add_change_separator("model", previous_value, previous_label, next_value, next_label)
-    end
-
-    local function add_effort_separator(previous_value, previous_label, next_value, next_label)
-        return add_change_separator("effort", previous_value, previous_label, next_value, next_label)
+    local function format_config_label(cfg)
+        local parts = {}
+        local model = one_line(cfg.model_label or cfg.model_value or "", 160)
+        local effort = one_line(cfg.effort_label or cfg.effort_value or "", 160)
+        if model ~= "" then parts[#parts + 1] = model end
+        if effort ~= "" then parts[#parts + 1] = effort end
+        return table.concat(parts, " · ")
     end
 
     local function current_turn_config()
@@ -706,11 +693,14 @@ local function new_session(on_wipe, on_sessions)
     local function emit_turn_config_separators()
         local cfg = current_turn_config()
         if state.turn_seq > 1 then
-            if state.turn_model_value ~= nil and cfg.model_value ~= nil then
-                add_model_separator(state.turn_model_value, state.turn_model_label, cfg.model_value, cfg.model_label)
-            end
-            if state.turn_effort_value ~= nil and cfg.effort_value ~= nil then
-                add_effort_separator(state.turn_effort_value, state.turn_effort_label, cfg.effort_value, cfg.effort_label)
+            local model_changed = state.turn_model_value ~= nil
+                and cfg.model_value ~= nil
+                and state.turn_model_value ~= cfg.model_value
+            local effort_changed = state.turn_effort_value ~= nil
+                and cfg.effort_value ~= nil
+                and state.turn_effort_value ~= cfg.effort_value
+            if model_changed or effort_changed then
+                add_switch_separator(format_config_label(cfg))
             end
         end
         state.turn_model_value = cfg.model_value
@@ -2655,8 +2645,18 @@ local function new_session(on_wipe, on_sessions)
                     finish = start + 1 + hidden,
                 }
             elseif type(part.key) == "table" and part.key.kind == "separator" then
+                local label = one_line(part.key.text or "", 240)
+                local inner = " " .. label .. " "
+                local line_text = part.text or ""
+                local byte_start = line_text:find(inner, 1, true)
+                local span
+                if byte_start then
+                    span = { start_col = byte_start - 1, end_col = byte_start - 1 + #inner }
+                else
+                    span = { start_col = 0, end_col = #line_text }
+                end
                 for row = start + 1, #lines do
-                    separator_rows[row] = true
+                    separator_rows[row] = span
                 end
             end
             for _, card in ipairs(part.cards or {}) do
@@ -2707,13 +2707,35 @@ local function new_session(on_wipe, on_sessions)
             vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
-        for row in pairs(separator_rows) do
-            vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, 0, {
-                end_row = row,
-                end_col = 0,
-                hl_group = "AcpHint",
-                priority = 200,
-            })
+        for row, span in pairs(separator_rows) do
+            local line = lines[row] or ""
+            local line_len = #line
+            local s = math.max(0, math.min(span.start_col or 0, line_len))
+            local e = math.max(s, math.min(span.end_col or line_len, line_len))
+            if s > 0 then
+                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, 0, {
+                    end_row = row - 1,
+                    end_col = s,
+                    hl_group = "AcpRule",
+                    priority = 200,
+                })
+            end
+            if e > s then
+                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, s, {
+                    end_row = row - 1,
+                    end_col = e,
+                    hl_group = "AcpHint",
+                    priority = 200,
+                })
+            end
+            if e < line_len then
+                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, e, {
+                    end_row = row - 1,
+                    end_col = line_len,
+                    hl_group = "AcpRule",
+                    priority = 200,
+                })
+            end
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
         for row in pairs(queue_rows) do
