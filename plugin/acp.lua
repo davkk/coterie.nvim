@@ -121,3 +121,21 @@ local function run(line)
 end
 
 vim.api.nvim_create_user_command("Acp", function(args) run(args.args) end, { nargs = "*", complete = complete })
+local restore_group = vim.api.nvim_create_augroup("acp_restore", { clear = true })
+vim.api.nvim_create_autocmd("SessionWritePre", {
+    group = restore_group,
+    callback = function()
+        local ok, restore = pcall(require, "acp.restore")
+        if ok then pcall(restore.refresh_history) end
+    end,
+})
+vim.api.nvim_create_autocmd("SessionLoadPost", {
+    group = restore_group,
+    callback = function()
+        if vim.v.startreason ~= "restart" then return end
+        local ok, restore = pcall(require, "acp.restore")
+        if ok then
+            vim.schedule(function() pcall(restore.restore) end)
+        end
+    end,
+})

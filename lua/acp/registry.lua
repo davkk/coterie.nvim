@@ -914,6 +914,36 @@ vim.api.nvim_create_autocmd("BufEnter", {
 
 function M.all_sessions() return sessions end
 
+function M.restore_buffer(buf, entry)
+    if type(buf) ~= "number" or not vim.api.nvim_buf_is_valid(buf) then return nil end
+    if type(entry) ~= "table" or type(entry.sessionId) ~= "string" or entry.sessionId == "" then return nil end
+    local cmd = entry.cmd
+    if type(cmd) ~= "table" or #cmd == 0 then cmd = harness_command(entry.harness) end
+    if type(cmd) ~= "table" or #cmd == 0 then return nil end
+    local session = add_session()
+    last = session
+    if type(entry.name) == "string" and entry.name ~= "" then named_sessions[entry.name] = session end
+    local ok = session.start {
+        buffer = buf,
+        cmd = cmd,
+        cwd = entry.cwd,
+        harness = entry.harness,
+        name = entry.name,
+        model = entry.model,
+        effort = entry.effort,
+        parent_address = entry.parentAddress,
+        show = #vim.fn.win_findbuf(buf) > 0,
+        focus = false,
+        resume = { sessionId = entry.sessionId },
+    }
+    if not ok then
+        pcall(session.stop)
+        remove_session(session)
+        return nil
+    end
+    return session
+end
+
 function M.rerender()
     for _, session in ipairs(sessions) do
         local ok, info = pcall(session.info)

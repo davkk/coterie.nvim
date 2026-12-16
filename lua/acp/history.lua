@@ -1,7 +1,8 @@
 -- Session history shared across harnesses and cwds.
 -- One JSON file under stdpath("state"):
--- an array of { sessionId, title, cwd, harness, cmd, updatedAt } records,
--- most recently updated first. updatedAt is epoch seconds.
+-- an array of { sessionId, title, cwd, harness, cmd, buffer, name, model,
+-- effort, parentAddress, updatedAt } records, most recently updated first.
+-- updatedAt is epoch seconds.
 -- The file is re-read before every write and replaced atomically, so
 -- concurrent Neovim instances merge instead of clobbering each other
 -- (last writer still wins within the read-write window).
@@ -55,12 +56,20 @@ local function normalize(entry)
             cmd[#cmd + 1] = part
         end
     end
+    local function text(value)
+        return type(value) == "string" and value ~= "" and value or nil
+    end
     return {
         sessionId = id,
         title = title,
-        cwd = type(entry.cwd) == "string" and entry.cwd ~= "" and entry.cwd or nil,
-        harness = type(entry.harness) == "string" and entry.harness ~= "" and entry.harness or nil,
+        cwd = text(entry.cwd),
+        harness = text(entry.harness),
         cmd = cmd,
+        buffer = text(entry.buffer),
+        name = text(entry.name),
+        model = text(entry.model),
+        effort = text(entry.effort),
+        parentAddress = text(entry.parentAddress),
         updatedAt = parse_time(entry.updatedAt),
     }
 end
@@ -118,6 +127,11 @@ local function merge_into(list, entry)
                 cwd = entry.cwd or existing.cwd,
                 harness = entry.harness or existing.harness,
                 cmd = entry.cmd or existing.cmd,
+                buffer = entry.buffer or existing.buffer,
+                name = entry.name or existing.name,
+                model = entry.model or existing.model,
+                effort = entry.effort or existing.effort,
+                parentAddress = entry.parentAddress or existing.parentAddress,
                 updatedAt = math.max(entry.updatedAt or 0, existing.updatedAt or 0),
             }
             return

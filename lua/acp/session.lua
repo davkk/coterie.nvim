@@ -2043,23 +2043,47 @@ local function new_session(on_wipe, on_sessions)
         vim.notify("ACP: could not name buffer near " .. desired, vim.log.levels.WARN)
     end
 
+    local function option_text(opt)
+        local value = opt and opt.currentValue
+        if type(value) == "string" then return value end
+        if type(value) == "number" or type(value) == "boolean" then return tostring(value) end
+    end
+
     record_history = function()
         if state.read_only or (state.depth or 0) > 0 then return end
         if not state.session_id then return end
+        local buf = state.buf
+        local buf_name = type(buf) == "number"
+                and vim.api.nvim_buf_is_valid(buf)
+                and vim.api.nvim_buf_get_name(buf)
+            or nil
+        if buf_name == "" then buf_name = nil end
         history.record {
             sessionId = state.session_id,
             title = state.session_title,
             cwd = state.cwd,
             harness = harness_name(),
             cmd = state.cmd,
+            buffer = buf_name,
+            name = state.name,
+            model = option_text(model_option()),
+            effort = option_text(reasoning_option()),
+            parentAddress = state.parent_address,
             updatedAt = os.time(),
         }
     end
 
     ensure_buffer = function()
         if closed then return state.buf end
-        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then return state.buf end
-        local buf = vim.api.nvim_create_buf(true, true)
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf_ready == state.buf then
+            return state.buf
+        end
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) then
+            buf = vim.api.nvim_create_buf(true, true)
+        end
+        local keep_name = state.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
+        vim.b[buf].acp_session = true
         vim.bo[buf].buftype = "nofile"
         vim.bo[buf].bufhidden = "hide"
         vim.bo[buf].swapfile = false
@@ -2316,9 +2340,11 @@ local function new_session(on_wipe, on_sessions)
             end, expr)
         end
         state.buf = buf
-        name_buffer()
+        state.buf_ready = buf
+        if not keep_name then name_buffer() end
         mark_composer(buf, 0)
         setup_buffer_events(buf)
+        if state.session_id then record_history() end
         return buf
     end
 
@@ -3857,19 +3883,26 @@ local function new_session(on_wipe, on_sessions)
             if type(result.availableCommands) == "table" then
                 state.slash_items = slash_completion_items(result.availableCommands)
             end
-            capture_turn_config_baseline()
-            if method == "session/resume" and #state.blocks == 0 then
-                add_system "resumed session (agent does not replay history)"
+            local function finish_attach()
+                capture_turn_config_baseline()
+                if method == "session/resume" and #state.blocks == 0 then
+                    add_system "resumed session (agent does not replay history)"
+                end
+                local buf = ensure_buffer()
+                local undolevels = vim.bo[buf].undolevels
+                vim.bo[buf].undolevels = -1
+                M.render()
+                vim.bo[buf].undolevels = undolevels
+                state.undo_floor = undo_sequence(buf)
+                state.render_undo = {}
+                if opts.focus then focus_prompt(false) end
+                flush_prompts()
             end
-            local buf = ensure_buffer()
-            local undolevels = vim.bo[buf].undolevels
-            vim.bo[buf].undolevels = -1
-            M.render()
-            vim.bo[buf].undolevels = undolevels
-            state.undo_floor = undo_sequence(buf)
-            state.render_undo = {}
-            if opts.focus then focus_prompt(false) end
-            flush_prompts()
+            if type(opts.model) == "string" or type(opts.effort) == "string" then
+                apply_start_config(opts, finish_attach)
+            else
+                finish_attach()
+            end
         end)
         return true
     end
@@ -3878,6 +3911,14 @@ local function new_session(on_wipe, on_sessions)
         if closed then return false end
         opts = opts or {}
         if state.job then return true end
+        if opts.buffer ~= nil then
+            if type(opts.buffer) ~= "number" or not vim.api.nvim_buf_is_valid(opts.buffer) then return false end
+            if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf ~= opts.buffer then return false end
+            state.buf = opts.buffer
+            state.adopt_existing_buf = true
+        else
+            state.adopt_existing_buf = false
+        end
         local cmd = opts.cmd or vim.g.acp_cmd
         if not cmd and opts.harness then cmd = harness_command(opts.harness) end
         if type(cmd) == "string" then cmd = vim.fn.split(cmd) end
@@ -4068,7 +4109,11 @@ local function new_session(on_wipe, on_sessions)
                 return
             end
             if opts.resume then
-                M.attach_session(opts.resume, { focus = opts.focus })
+                M.attach_session(opts.resume, {
+                    focus = opts.focus,
+                    model = opts.model,
+                    effort = opts.effort,
+                })
                 return
             end
             request("session/new", {
@@ -4418,6 +4463,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.buffer() return state.buf end
+
+    function M.record_history() record_history() end
 
     function M._remove_child(id)
         if id and state.children then
