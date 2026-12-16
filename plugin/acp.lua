@@ -1,0 +1,119 @@
+local SUBCOMMANDS = {
+    "new",
+    "resume",
+    "model",
+    "effort",
+    "reasoning",
+    "help",
+}
+
+local function harness_names()
+    local raw = vim.g.coterie
+    local names = {}
+    if type(raw) ~= "table" then return names end
+    for name, cmd in pairs(raw) do
+        if type(name) == "string" and (type(cmd) == "table" or type(cmd) == "string") then names[#names + 1] = name end
+    end
+    table.sort(names)
+    return names
+end
+
+local function in_list(list, value)
+    for _, item in ipairs(list) do
+        if item == value then return true end
+    end
+    return false
+end
+
+local function complete(arglead, cmdline, _)
+    local lead = arglead or ""
+    local words = vim.split(vim.trim(cmdline), "%s+")
+    local tokens = {}
+    for i = 2, #words do
+        tokens[#tokens + 1] = words[i]
+    end
+    local ends_space = cmdline:match "%s$" ~= nil
+    if #tokens == 0 or (not ends_space and #tokens == 1) then
+        local out = {}
+        for _, name in ipairs(SUBCOMMANDS) do
+            if vim.startswith(name, lead) then out[#out + 1] = name end
+        end
+        for _, name in ipairs(harness_names()) do
+            if vim.startswith(name, lead) then out[#out + 1] = name end
+        end
+        return out
+    end
+    local sub = tokens[1]
+    if sub == "model" then
+        local acp = package.loaded.acp
+        return acp and acp.complete_model(lead) or {}
+    elseif sub == "effort" or sub == "reasoning" then
+        local acp = package.loaded.acp
+        return acp and acp.complete_reasoning(lead) or {}
+    elseif sub == "resume" then
+        local acp = package.loaded.acp
+        return acp and acp.complete_session(lead) or {}
+    elseif sub == "new" then
+        local out = {}
+        for _, name in ipairs(harness_names()) do
+            if vim.startswith(name, lead) then out[#out + 1] = name end
+        end
+        return out
+    end
+    return {}
+end
+
+local function show_help()
+    vim.notify(
+        table.concat({
+            "ACP commands:",
+            ":Acp                     start a session (harness picker)",
+            ":Acp <harness>           start a named harness",
+            ":Acp new [harness|cmd]   new thread in a split",
+            ":Acp resume [session]    resume a session",
+            ":Acp model [model]       pick or set model",
+            ":Acp effort [level]      pick or set effort",
+        }, "\n"),
+        vim.log.levels.INFO
+    )
+end
+
+local function run(line)
+    local acp = require "acp"
+    local trimmed = vim.trim(line or "")
+    if trimmed == "" then
+        acp.open { focus = true }
+        return
+    end
+    local sub, rest = trimmed:match "^(%S+)%s*(.*)$"
+    rest = rest or ""
+    local names = harness_names()
+    if in_list(names, sub) then
+        acp.open { harness = sub, focus = true }
+        return
+    end
+    if sub == "new" then
+        local opts = { focus = true }
+        if rest ~= "" then
+            local first = rest:match "^(%S+)"
+            if in_list(names, first) then
+                opts.harness = first
+            else
+                opts.cmd = vim.fn.split(rest)
+            end
+        end
+        acp.new_thread(opts)
+    elseif sub == "resume" then
+        acp.resume(rest ~= "" and rest or nil)
+    elseif sub == "model" then
+        acp.set_model(rest ~= "" and rest or nil)
+    elseif sub == "effort" or sub == "reasoning" then
+        acp.set_reasoning(rest ~= "" and rest or nil)
+    elseif sub == "help" then
+        show_help()
+    else
+        vim.notify("ACP: unknown subcommand: " .. tostring(sub), vim.log.levels.WARN)
+    end
+end
+
+vim.api.nvim_create_user_command("Acp", function(args) run(args.args) end, { nargs = "*", complete = complete })
