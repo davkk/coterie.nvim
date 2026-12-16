@@ -1,0 +1,197 @@
+-- Session history shared across harnesses and cwds.
+-- One JSON file under stdpath("state"):
+-- an array of { sessionId, title, cwd, harness, cmd, updatedAt } records,
+-- most recently updated first. updatedAt is epoch seconds.
+-- The file is re-read before every write and replaced atomically, so
+-- concurrent Neovim instances merge instead of clobbering each other
+-- (last writer still wins within the read-write window).
+
+local M = {}
+
+local MAX_ENTRIES = 500
+
+local warned = false
+
+function M.path()
+    local override = vim.g.acp_history_file
+    if type(override) == "string" and override ~= "" then return override end
+    return vim.fs.joinpath(vim.fn.stdpath "state", "acp-sessions.json")
+end
+
+local function parse_time(value)
+    if type(value) == "number" then return math.floor(value) end
+    if type(value) ~= "string" then return nil end
+    local y, mo, d, h, mi, s = value:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)"
+    if not y then return nil end
+    local ok, epoch = pcall(os.time, {
+        year = tonumber(y),
+        month = tonumber(mo),
+        day = tonumber(d),
+        hour = tonumber(h),
+        min = tonumber(mi),
+        sec = tonumber(s),
+    })
+    if not ok or type(epoch) ~= "number" then return nil end
+    return epoch
+end
+
+local function normalize(entry)
+    if type(entry) ~= "table" then return nil end
+    local id = entry.sessionId
+    if type(id) ~= "string" or id == "" then return nil end
+    local title = nil
+    if type(entry.title) == "string" then
+        title = entry.title:gsub("%s+", " "):match "^%s*(.-)%s*$"
+        if title == "" then title = nil end
+    end
+    local cmd = nil
+    if type(entry.cmd) == "table" and #entry.cmd > 0 then
+        cmd = {}
+        for _, part in ipairs(entry.cmd) do
+            if type(part) ~= "string" then
+                cmd = nil
+                break
+            end
+            cmd[#cmd + 1] = part
+        end
+    end
+    return {
+        sessionId = id,
+        title = title,
+        cwd = type(entry.cwd) == "string" and entry.cwd ~= "" and entry.cwd or nil,
+        harness = type(entry.harness) == "string" and entry.harness ~= "" and entry.harness or nil,
+        cmd = cmd,
+        updatedAt = parse_time(entry.updatedAt),
+    }
+end
+
+local function key_of(entry)
+    return (entry.harness or "") .. "\0" .. entry.sessionId
+end
+
+local function sort_entries(list)
+    table.sort(list, function(a, b)
+        local au, bu = a.updatedAt or 0, b.updatedAt or 0
+        if au ~= bu then return au > bu end
+        return a.sessionId < b.sessionId
+    end)
+end
+
+local function load()
+    local file = io.open(M.path(), "r")
+    if not file then return {}, false end
+    local content = file:read "*a"
+    file:close()
+    if not content or content == "" then return {}, false end
+    local ok, decoded = pcall(vim.json.decode, content)
+    if not ok or type(decoded) ~= "table" then return {}, true end
+    local out = {}
+    for _, raw in ipairs(decoded) do
+        local entry = normalize(raw)
+        if entry then out[#out + 1] = entry end
+    end
+    sort_entries(out)
+    return out, false
+end
+
+local function write_all(path, list)
+    local dir = vim.fs.dirname(path)
+    if dir and dir ~= "" then vim.fn.mkdir(dir, "p") end
+    local tmp = path .. ".tmp"
+    local file = assert(io.open(tmp, "w"))
+    file:write(vim.json.encode(list))
+    file:close()
+    local ok, err = os.rename(tmp, path)
+    if not ok then
+        os.remove(tmp)
+        error("could not replace " .. path .. ": " .. tostring(err))
+    end
+end
+
+local function merge_into(list, entry)
+    local key = key_of(entry)
+    for i, existing in ipairs(list) do
+        if key_of(existing) == key then
+            list[i] = {
+                sessionId = entry.sessionId,
+                title = entry.title or existing.title,
+                cwd = entry.cwd or existing.cwd,
+                harness = entry.harness or existing.harness,
+                cmd = entry.cmd or existing.cmd,
+                updatedAt = math.max(entry.updatedAt or 0, existing.updatedAt or 0),
+            }
+            return
+        end
+    end
+    entry.updatedAt = entry.updatedAt or os.time()
+    list[#list + 1] = entry
+end
+
+--- All recorded sessions, most recently updated first.
+function M.list()
+    local entries = load()
+    return entries
+end
+
+--- Merge entries into the store and persist. Returns true on success;
+--- failures are reported once and never raise into session code.
+function M.record_many(entries)
+    local valid = {}
+    for _, entry in ipairs(entries or {}) do
+        local normalized = normalize(entry)
+        if normalized then valid[#valid + 1] = normalized end
+    end
+    if #valid == 0 then return false end
+    local ok, err = pcall(function()
+        local path = M.path()
+        local list, corrupt = load()
+        if corrupt then
+            os.rename(path, path .. ".bak")
+            if not warned then
+                warned = true
+                vim.notify("ACP: session history was corrupt; backed up to " .. path .. ".bak", vim.log.levels.WARN)
+            end
+        end
+        for _, entry in ipairs(valid) do
+            entry.updatedAt = entry.updatedAt or os.time()
+            merge_into(list, entry)
+        end
+        sort_entries(list)
+        while #list > MAX_ENTRIES do
+            table.remove(list)
+        end
+        write_all(path, list)
+    end)
+    if not ok then
+        if not warned then
+            warned = true
+            vim.notify("ACP: could not update session history: " .. tostring(err), vim.log.levels.WARN)
+        end
+        return false
+    end
+    return true
+end
+
+function M.record(entry)
+    return M.record_many({ entry })
+end
+
+--- Exact sessionId match, else a unique prefix match (min length 4).
+function M.find(id)
+    if type(id) ~= "string" or id == "" then return nil end
+    local entries = load()
+    for _, entry in ipairs(entries) do
+        if entry.sessionId == id then return entry end
+    end
+    if #id < 4 then return nil end
+    local hit = nil
+    for _, entry in ipairs(entries) do
+        if entry.sessionId:sub(1, #id) == id then
+            if hit then return nil end
+            hit = entry
+        end
+    end
+    return hit
+end
+
+return M

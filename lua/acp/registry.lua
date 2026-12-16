@@ -1,4 +1,5 @@
 local config = require "acp.config"
+local history = require "acp.history"
 local session_mod = require "acp.session"
 
 local M = {}
@@ -193,18 +194,33 @@ local function split_for_new_session(show)
     end
 end
 
+-- Items come in two shapes: history records (updatedAt is epoch seconds,
+-- harness/cwd present) and raw session/list items (updatedAt is an ISO
+-- string, no harness). Handles both.
+local function session_when(item)
+    if type(item.updatedAt) == "number" then return os.date("%Y-%m-%d %H:%M", item.updatedAt) end
+    if type(item.updatedAt) == "string" then
+        local y, mo, d, h, mi = item.updatedAt:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)"
+        if y then return ("%s-%s-%s %s:%s"):format(y, mo, d, h, mi) end
+    end
+    return nil
+end
+
 local function format_session_item(item, current_id)
     local title = type(item.title) == "string" and item.title:gsub("%s+", " "):match "^%s*(.-)%s*$" or ""
     if title == "" then title = "(untitled)" end
     if #title > 60 then title = title:sub(1, 57) .. "..." end
     local id = tostring(item.sessionId or "")
     local short_id = #id > 12 and id:sub(1, 12) or id
-    local when
-    if type(item.updatedAt) == "string" then
-        local y, mo, d, h, mi = item.updatedAt:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)"
-        if y then when = ("%s-%s-%s %s:%s"):format(y, mo, d, h, mi) end
+    local context = {}
+    if type(item.harness) == "string" and item.harness ~= "" then context[#context + 1] = item.harness end
+    if type(item.cwd) == "string" and item.cwd ~= "" then
+        local project = vim.fs.basename(item.cwd)
+        if project and project ~= "" and project ~= item.cwd then context[#context + 1] = project end
     end
+    local when = session_when(item)
     local label = when and (when .. " · " .. title) or title
+    if #context > 0 then label = label .. " · " .. table.concat(context, " · ") end
     label = label .. " (" .. short_id .. ")"
     if current_id and id == current_id then label = label .. " (current)" end
     return label
@@ -702,28 +718,40 @@ end
 function M.complete_session(arglead)
     local query = vim.trim(arglead or "")
     local entries = {}
-    for _, item in ipairs(session_list_cache) do
+    local seen = {}
+    local function add(item)
         local id = tostring(item.sessionId or "")
-        if id ~= "" then
-            local title = type(item.title) == "string" and item.title:gsub("%s+", " ") or ""
-            local when = nil
-            if type(item.updatedAt) == "string" then
-                local y, mo, d, h, mi = item.updatedAt:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d)"
-                if y then when = ("%s-%s-%s %s:%s"):format(y, mo, d, h, mi) end
-            end
-            entries[#entries + 1] = {
-                id = id,
-                title = title,
-                when = when,
-                text = title ~= "" and (title .. " " .. id) or id,
-            }
+        if id == "" or seen[id] then return end
+        seen[id] = true
+        local title = type(item.title) == "string" and item.title:gsub("%s+", " ") or ""
+        local parts = { title, item.harness, item.cwd }
+        local text_parts = {}
+        for _, part in ipairs(parts) do
+            if type(part) == "string" and part ~= "" then text_parts[#text_parts + 1] = part end
         end
+        text_parts[#text_parts + 1] = id
+        entries[#entries + 1] = {
+            id = id,
+            title = title,
+            when = session_when(item),
+            harness = item.harness,
+            text = table.concat(text_parts, " "),
+        }
+    end
+    for _, item in ipairs(history.list()) do
+        add(item)
+    end
+    for _, item in ipairs(session_list_cache) do
+        add(item)
     end
     local matched = query == "" and entries or vim.fn.matchfuzzy(entries, query, { key = "text" })
     local out = {}
     for _, entry in ipairs(matched) do
         local menu = entry.title
-        if entry.when then menu = menu ~= "" and (menu .. " · " .. entry.when) or entry.when end
+        local menu_parts = { entry.when, entry.harness }
+        for _, part in ipairs(menu_parts) do
+            if part then menu = menu ~= "" and (menu .. " · " .. part) or part end
+        end
         out[#out + 1] = {
             word = entry.id,
             menu = menu,
@@ -737,8 +765,28 @@ function M.resume(session_id, opts)
     opts = opts or {}
     local cur = session_at(vim.api.nvim_get_current_buf())
 
+    local function resolve_launch(target)
+        local cmd = opts.cmd
+        local harness = type(target) == "table" and type(target.harness) == "string" and target.harness or nil
+        if harness == "" then harness = nil end
+        if not cmd and harness then cmd = harness_command(harness) end
+        if not cmd and type(target) == "table" and type(target.cmd) == "table" then cmd = target.cmd end
+        return cmd, harness
+    end
+
+    local function same_agent(info, target, cmd, harness)
+        if type(target) == "table" and (target.harness or target.cmd) then
+            if harness and info.harness and info.harness == harness then return true end
+            if cmd and info.cmd and vim.deep_equal(cmd, info.cmd) then return true end
+            return false
+        end
+        if cmd then return info.cmd ~= nil and vim.deep_equal(cmd, info.cmd) end
+        return true
+    end
+
     local function attach_target(target, reuse_probe)
         local target_cwd = type(target) == "table" and target.cwd or opts.cwd
+        local cmd, harness = resolve_launch(target)
         if reuse_probe then
             split_for_new_session(opts.show)
             sessions[#sessions + 1] = reuse_probe
@@ -748,11 +796,12 @@ function M.resume(session_id, opts)
         end
         if cur then
             local info = cur.info()
-            if info.status == "ready" and cur.is_empty() then
+            if info.status == "ready" and cur.is_empty() and same_agent(info, target, cmd, harness) then
                 return cur.attach_session(target, { focus = opts.focus ~= false })
             elseif info.status == "dead" or info.status == "error" then
                 return cur.start {
-                    cmd = opts.cmd,
+                    cmd = cmd,
+                    harness = harness,
                     cwd = target_cwd,
                     resume = target,
                     show = opts.show,
@@ -761,7 +810,8 @@ function M.resume(session_id, opts)
             end
         end
         return M.open {
-            cmd = opts.cmd,
+            cmd = cmd,
+            harness = harness,
             cwd = target_cwd,
             resume = target,
             show = opts.show,
@@ -770,6 +820,8 @@ function M.resume(session_id, opts)
     end
 
     if session_id and session_id ~= "" then
+        local recorded = history.find(session_id)
+        if recorded then return attach_target(recorded) end
         local target = { sessionId = session_id }
         for _, item in ipairs(session_list_cache) do
             if item.sessionId == session_id then
@@ -783,7 +835,7 @@ function M.resume(session_id, opts)
     local function pick_from(items, reuse_probe)
         if not items or #items == 0 then
             if reuse_probe then reuse_probe.stop() end
-            vim.notify("ACP: no resumable sessions found for this directory", vim.log.levels.INFO)
+            vim.notify("ACP: no resumable sessions found", vim.log.levels.INFO)
             return
         end
         local current_id = cur and cur.info().session_id or nil
@@ -799,6 +851,9 @@ function M.resume(session_id, opts)
         end)
     end
 
+    local recorded = history.list()
+    if #recorded > 0 then return pick_from(recorded) end
+
     local active = (cur and cur.info().status == "ready" and cur) or (last and last.info().status == "ready" and last)
     if active and not opts.cmd then
         return active.list_sessions(function(items, err)
@@ -810,10 +865,11 @@ function M.resume(session_id, opts)
         end)
     end
 
-    local function start_probe(cmd)
+    local function start_probe(cmd, harness)
         local probe = make_session()
         return probe.start {
             cmd = cmd,
+            harness = harness,
             cwd = opts.cwd,
             show = false,
             on_error = function(err)
@@ -832,9 +888,9 @@ function M.resume(session_id, opts)
             end,
         }
     end
-    if opts.cmd or vim.g.acp_cmd then return start_probe(opts.cmd or vim.g.acp_cmd) end
+    if opts.cmd or vim.g.acp_cmd then return start_probe(opts.cmd or vim.g.acp_cmd, opts.harness) end
     return M.pick_harness(function(choice)
-        if choice then start_probe(choice.cmd) end
+        if choice then start_probe(choice.cmd, choice.value) end
     end)
 end
 

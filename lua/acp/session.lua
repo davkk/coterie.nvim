@@ -1,6 +1,7 @@
 local clipboard_image = require("acp_clipboard").read
 local rewind = require "acp_rewind"
 local config = require "acp.config"
+local history = require "acp.history"
 local scheduler = require "acp.scheduler"
 
 local function notify_sidebar()
@@ -46,6 +47,7 @@ local function new_session(on_wipe, on_sessions)
     local refresh_inline_images
     local schedule_inline_refresh
     local setup_buffer_events
+    local record_history
     local sync_rule
     local flush_prompts
     local maybe_track_background
@@ -1375,6 +1377,7 @@ local function new_session(on_wipe, on_sessions)
                 state.session_title = update.title == vim.NIL and nil or tostring(update.title)
             end
             state.updated_at = os.time()
+            record_history()
             M.schedule_render()
             notify_sidebar()
         elseif kind == "available_commands_update" then
@@ -1994,6 +1997,65 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function slug(text, limit)
+        if text == vim.NIL then text = "" end
+        local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+        if limit and #s > limit then s = s:sub(1, limit):gsub("%-+$", "") end
+        return s
+    end
+
+    local function harness_name()
+        return state.harness
+            or (state.agent_info and state.agent_info.name)
+            or (state.cmd and state.cmd[1] and vim.fs.basename(state.cmd[1]))
+    end
+
+    -- Buffer name is fixed at creation and never changed afterwards:
+    -- acp://<harness>-<project>-<label>-<seq>, where label is the worker
+    -- name for named sessions. The trailing seq (from the session token)
+    -- keeps names unique.
+    local function desired_buf_name()
+        local label = ""
+        if state.name and not state.read_only then label = slug(state.name, 40) end
+        local seq = state.token and state.token:match "-(%d+)$" or tostring(state.buf or "")
+        local root = state.root or state.cwd
+        local parts = {}
+        for _, part in ipairs {
+            slug(harness_name(), 24),
+            slug(root and vim.fs.basename(root), 24),
+            label,
+            seq,
+        } do
+            if part ~= "" and part ~= parts[#parts] then parts[#parts + 1] = part end
+        end
+        return "acp://" .. table.concat(parts, "-")
+    end
+
+    local function name_buffer()
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
+        local desired = desired_buf_name()
+        if vim.api.nvim_buf_get_name(buf) == desired then return end
+        for attempt = 0, 50 do
+            local name = attempt == 0 and desired or ("%s-%d"):format(desired, attempt)
+            if pcall(vim.api.nvim_buf_set_name, buf, name) then return end
+        end
+        vim.notify("ACP: could not name buffer near " .. desired, vim.log.levels.WARN)
+    end
+
+    record_history = function()
+        if state.read_only or (state.depth or 0) > 0 then return end
+        if not state.session_id then return end
+        history.record {
+            sessionId = state.session_id,
+            title = state.session_title,
+            cwd = state.cwd,
+            harness = harness_name(),
+            cmd = state.cmd,
+            updatedAt = os.time(),
+        }
+    end
+
     ensure_buffer = function()
         if closed then return state.buf end
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then return state.buf end
@@ -2024,20 +2086,6 @@ local function new_session(on_wipe, on_sessions)
             end
             return { words = items, refresh = "always" }
         end
-        local firstName = ("acp://%d"):format(buf)
-        local tokenName = ("acp://%s"):format(state.token or tostring(buf))
-        local named, name_err
-        for attempt = 1, 50 do
-            local name = attempt == 1 and firstName
-                or (attempt == 2 and tokenName or ("%s-%d"):format(tokenName, attempt - 2))
-            local ok = pcall(vim.api.nvim_buf_set_name, buf, name)
-            if ok then
-                named = true
-                break
-            end
-            name_err = name_err or name
-        end
-        if not named then vim.notify("ACP: could not name buffer near " .. tostring(name_err), vim.log.levels.WARN) end
         local opts = { buffer = buf, nowait = true, silent = true }
         local expr = vim.tbl_extend("force", opts, { expr = true })
         vim.keymap.set("i", "<C-n>", function()
@@ -2268,6 +2316,7 @@ local function new_session(on_wipe, on_sessions)
             end, expr)
         end
         state.buf = buf
+        name_buffer()
         mark_composer(buf, 0)
         setup_buffer_events(buf)
         return buf
@@ -3367,6 +3416,7 @@ local function new_session(on_wipe, on_sessions)
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
                 add_system("turn ended: " .. tostring(result.stopReason))
             end
+            record_history()
             M.schedule_render()
             flush_prompts()
         end)
@@ -3690,6 +3740,18 @@ local function new_session(on_wipe, on_sessions)
                     items[#items + 1] = item
                 end
             end
+            local entries = {}
+            for _, item in ipairs(items) do
+                entries[#entries + 1] = {
+                    sessionId = item.sessionId,
+                    title = item.title,
+                    cwd = item.cwd or state.cwd,
+                    harness = harness_name(),
+                    cmd = state.cmd,
+                    updatedAt = item.updatedAt,
+                }
+            end
+            history.record_many(entries)
             if on_sessions then on_sessions(items) end
             if on_done then on_done(items) end
         end)
@@ -3789,6 +3851,7 @@ local function new_session(on_wipe, on_sessions)
             end
             machine().dispatch(state, "attach_ok")
             set_activity(nil)
+            record_history()
             result = type(result) == "table" and result or {}
             if type(result.configOptions) == "table" then state.config_options = result.configOptions end
             if type(result.availableCommands) == "table" then
@@ -4023,6 +4086,7 @@ local function new_session(on_wipe, on_sessions)
                 state.slash_items = slash_completion_items(result2 and result2.availableCommands)
                 machine().dispatch(state, "session_created")
                 if register_view and state.session_id then register_view(state.session_id) end
+                record_history()
                 M.schedule_render()
                 apply_start_config(opts, function()
                     machine().dispatch(state, "configure_done")

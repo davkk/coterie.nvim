@@ -1,5 +1,6 @@
 -- Run from the repo root: nvim --headless -u NONE -l tests/acp-buffer.lua
 vim.opt.rtp:prepend "."
+vim.g.acp_history_file = vim.fn.tempname() .. "-acp-history.json"
 
 local acp = require "acp"
 local api = vim.api
@@ -396,7 +397,8 @@ acp.open { cmd = { "agent", "acp" }, show = false, mcp_servers = {} }
 assert(vim.wait(1000, function() return acp.info().status == "ready" end))
 acp.render()
 api.nvim_set_current_buf(acp.buffer())
-expect("acp://" .. acp.buffer(), api.nvim_buf_get_name(0))
+assert(api.nvim_buf_get_name(0):match "^acp://.+%-%d+$", api.nvim_buf_get_name(0))
+assert(api.nvim_buf_get_name(0) ~= "acp://" .. acp.buffer(), api.nvim_buf_get_name(0))
 expect("# Test harness · test", lines()[1])
 keys "GiCursor prompt<CR><Esc>"
 rpc { id = prompts[6].id, result = { stopReason = "end_turn" } }
