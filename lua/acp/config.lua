@@ -1,5 +1,20 @@
 local M = {}
 
+local show_edit_diffs = false
+
+function M.show_edit_diffs()
+    return show_edit_diffs
+end
+
+function M.set_show_edit_diffs(value)
+    if value == nil then
+        show_edit_diffs = not show_edit_diffs
+    else
+        show_edit_diffs = value and true or false
+    end
+    return show_edit_diffs
+end
+
 local function normalize_harness_cmd(cmd)
     if type(cmd) == "string" then cmd = vim.fn.split(cmd) end
     if type(cmd) ~= "table" or #cmd == 0 then return nil end

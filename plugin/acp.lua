@@ -4,6 +4,8 @@ local SUBCOMMANDS = {
     "model",
     "effort",
     "reasoning",
+    "diff",
+    "diffs",
     "reload",
     "help",
 }
@@ -60,6 +62,12 @@ local function complete(arglead, cmdline, _)
             if vim.startswith(name, lead) then out[#out + 1] = name end
         end
         return out
+    elseif sub == "diff" or sub == "diffs" then
+        local out = {}
+        for _, value in ipairs { "on", "off" } do
+            if vim.startswith(value, lead) then out[#out + 1] = value end
+        end
+        return out
     end
     return {}
 end
@@ -74,6 +82,7 @@ local function show_help()
             ":Acp resume [session]    resume a session",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
+            ":Acp diffs [on|off]      toggle inline edit diffs",
             ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
@@ -111,6 +120,11 @@ local function run(line)
         acp.set_model(rest ~= "" and rest or nil)
     elseif sub == "effort" or sub == "reasoning" then
         acp.set_reasoning(rest ~= "" and rest or nil)
+    elseif sub == "diff" or sub == "diffs" then
+        local requested = vim.trim(rest):lower()
+        local force = requested == "on" and true or (requested == "off" and false or nil)
+        local enabled = acp.toggle_diffs(force)
+        vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
     elseif sub == "reload" then
         acp.reload()
     elseif sub == "help" then

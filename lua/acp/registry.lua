@@ -216,6 +216,15 @@ local function format_session_item(item, current_id)
     return label
 end
 
+function M.toggle_diffs(force)
+    local enabled = config.set_show_edit_diffs(force)
+    for _, session in ipairs(sessions) do
+        local buf = session.buffer()
+        if type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) then pcall(session.render) end
+    end
+    return enabled
+end
+
 for _, method in ipairs {
     "start",
     "ask",

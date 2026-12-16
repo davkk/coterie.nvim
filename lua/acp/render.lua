@@ -179,6 +179,7 @@ function M.render_lines(env)
     local tool_run_summary = env.tool_run_summary
     local one_line = env.one_line
     local tool_line = env.tool_line
+    local tool_diff_block = env.tool_diff_block
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
@@ -197,6 +198,15 @@ function M.render_lines(env)
     local agent_card_w = math.max(5, math.min(28, max_total_w - 2))
     local agent_card_h = 10
 
+    local tool_diffs = {}
+    local function tool_diff(block)
+        if not tool_diff_block then return nil end
+        local cached = tool_diffs[block]
+        if cached ~= nil then return cached or nil end
+        local text = tool_diff_block(block)
+        tool_diffs[block] = text or false
+        return text
+    end
     local tool_count_at = {}
     local tool_run = {}
     local VISIBLE_TOOL_COUNT = 4
@@ -215,6 +225,7 @@ function M.render_lines(env)
     for _, run_block in ipairs(state.blocks) do
         if run_block.kind == "tool" then
             tool_run[#tool_run + 1] = run_block
+            if tool_diff(run_block) then flush_tool_run() end
         else
             flush_tool_run()
         end
@@ -371,6 +382,11 @@ function M.render_lines(env)
             end
             add_part(block, line, nil, not prev_tool)
             prev_tool = true
+            local diff = tool_diff(block)
+            if diff then
+                add_part({ kind = "tool_diff", block = block }, diff, nil, false)
+                prev_tool = false
+            end
         end
     end
     if state.activity == "thinking" and not state.loading then

@@ -1019,6 +1019,18 @@ local function new_session(on_wipe, on_sessions)
         return "<!-- " .. summary .. " -->"
     end
 
+    local function tool_diff_block(block)
+        if not config.show_edit_diffs() then return nil end
+        local patch = tool_patch(block)
+        if not patch then return nil end
+        local longest = 0
+        for run in patch:gmatch "`+" do
+            if #run > longest then longest = #run end
+        end
+        local fence = string.rep("`", math.max(3, longest + 1))
+        return fence .. "diff\n" .. patch .. "\n" .. fence
+    end
+
     local function tool_at_cursor() return state.tool_rows[vim.api.nvim_win_get_cursor(0)[1]] end
 
     maybe_track_background = function(block, created)
@@ -2626,6 +2638,7 @@ local function new_session(on_wipe, on_sessions)
             tool_run_summary = tool_run_summary,
             one_line = one_line,
             tool_line = tool_line,
+            tool_diff_block = tool_diff_block,
             short_session_id = short_session_id,
             system_notification = system_notification,
         }
@@ -4592,6 +4605,7 @@ local function new_session(on_wipe, on_sessions)
             model_label = model_opt and option_label(model_opt) or nil,
             effort = effort_opt and effort_opt.currentValue or nil,
             effort_label = effort_opt and option_label(effort_opt) or nil,
+            show_diffs = config.show_edit_diffs(),
             depth = state.depth or 0,
             background = background,
             children = children,
