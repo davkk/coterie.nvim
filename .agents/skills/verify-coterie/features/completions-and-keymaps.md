@@ -4,8 +4,8 @@
 
 - Slash-command completion in the draft composer using the agent's `availableCommands` (`/plan` from the mock), shown in the completion popup (pum).
 - Skill/file-style completion (`@`/`$`/`/` tokens) and pum positioning as configured in the session buffer.
-- Draft editing: insert-mode editing, backspace boundaries, multiline drafts (`<C-j>` inside insert), paste behavior (`<C-v>` in draft routes to clipboard `acp-paste-clipboard`), history recall (`u` on empty draft recalls queued message).
-- Buffer-local keymaps: `<Plug>(acp-*)` plugs, inline turn editing (`cc`, `i`, `<CR>` etc.), tool fold toggle on normal `<CR>`, `K` preview, `<C-c>` cancel, `<C-t>` reasoning cycle, image remove (`x`, `dd` on card rows).
+- Draft editing: insert-mode editing, backspace boundaries, multiline drafts (`<C-j>` inside insert), native paste/visual keys (no `<C-v>` override; use `<Plug>(acp-paste-clipboard)` / `<Plug>(acp-paste-image)` to paste clipboard content or an image), native undo (`u`) in draft/inline edit, queued-message recall via `<Plug>(acp-recall-queued)` or `i` on the queued row.
+- Buffer-local keymaps: `<Plug>(acp-*)` plugs, inline turn editing (`cc`, `i`, etc.), native folds via `za`/`zo`/`zc` (normal `<CR>` is not remapped), `K` preview, `<C-c>` cancel, reasoning cycle via `<Plug>(acp-cycle-reasoning)` / `:Acp effort`, image remove (`x`, `dd` on card rows).
 - Completion popup positioning must stay attached to the typed token when the prompt line is near the bottom/edges of the window or after transcript scrolls.
 
 ## How to get to it (user POV)
@@ -13,7 +13,7 @@
 1. Start `:Acp mock` and enter insert mode in the draft.
 2. Type `/` (or `/pl`) and wait for the pum; `<C-n>` completes or advances, `<CR>` accepts. The mock advertises `/plan`.
 3. Inspect buffer-local mappings with `:map <buffer>` or `nvim_buf_get_keymap`; they apply only in the ACP chat buffer.
-4. Type multiline drafts with `<C-j>`, submit with `:w`; use `<C-v>` to paste text or an image in the draft.
+4. Type multiline drafts with `<C-j>`, submit with `:w`; use `<Plug>(acp-paste-clipboard)` or `<Plug>(acp-paste-image)` to paste text or an image in the draft. `<C-v>` is left native under the cursor.
 
 ## Driving it with coterie-verify
 
@@ -35,9 +35,9 @@ $V send comp1 '<CR>'
 
 (For `<CR>` acceptance the pum uses the insert-mode `<CR>` mapping; send literal `C-n` then `Enter`.)
 
-Normal-mode tool fold toggle check: send `[[mock:tool]]` prompt, put cursor on the `<!-- [shell] ... -->` line with `$V rpc comp1 'vim.api.nvim_win_set_cursor(0, {<row>, 0})'`, then send `Enter` and capture before/after folds (`$V buf` shows folded/unfolded lines).
+Normal-mode tool fold check: send a prompt whose scenario emits at least 5 `tool_call` updates in one run (the hidden tool rows fold under the summary comment, e.g. `<!-- 5 execute -->`), put cursor on that summary line with `$V rpc comp1 'vim.api.nvim_win_set_cursor(0, {<row>, 0})'`, send `Enter` and verify the fold stays closed (native cursor movement), then send `za` and verify the fold opens.
 
-Paste check: `$V rpc comp1 'vim.fn.setreg("+", "pasted text")'` then in insert mode send `C-v` and verify `pasted text` lands in the draft; sending `p` in insert mode must insert literal `p` unless normal-mode `p` was used.
+Paste check: `$V rpc comp1 'vim.fn.setreg("+", "pasted text")'` then in insert mode `<Plug>(acp-paste-clipboard>` pastes `pasted text` into the draft; `<C-v>` in normal mode enters native visual-block mode and in insert mode acts as native literal-next. Sending `p` in insert mode inserts literal `p`.
 
 ## Gotchas
 

@@ -2247,6 +2247,7 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.keymap.set("n", "<Plug>(acp-edit-turn)", edit_at_cursor, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send-inline)", submit_inline_edit, opts)
+        -- Editing keys apply to transcript messages only by entering inline edit; elsewhere they stay native.
         vim.keymap.set("n", "i", function()
             sync_editability(buf)
             if in_inline_edit(buf) then return "i" end
@@ -2274,54 +2275,24 @@ local function new_session(on_wipe, on_sessions)
             end
             return "<Esc>"
         end, vim.tbl_extend("force", expr, { desc = "acp: cancel message edit or press Escape" }))
-        vim.keymap.set(
-            "n",
-            "u",
-            function()
-                if state.rewind_pending then return end
-                if in_inline_edit(buf) then
-                    undo_inline_edit(buf)
-                    return ""
-                end
-                local queued = queued_at_cursor()
-                if queued then
-                    recall_queued(queued)
-                elseif in_draft() then
-                    if state.inline_edit then
-                        vim.notify("ACP: finish the current edit first (Esc or :Acp cancel-edit)", vim.log.levels.WARN)
-                        return ""
-                    end
-                    if can_undo_draft(buf) then
-                        undo_draft()
-                    elseif
-                        not state.queue_edit
-                        and not state.inline_edit
-                        and vim.deep_equal(draft_lines(), { "" })
-                        and #state.attachments == 0
-                    then
-                        local last = state.prompt_queue[#state.prompt_queue]
-                        if last then
-                            recall_queued(last)
-                        end
-                    end
-                end
-            end,
-            vim.tbl_extend(
-                "force",
-                opts,
-                { desc = "acp: undo a draft edit, recall a queued message, or rewind a sent prompt" }
-            )
-        )
-        vim.keymap.set({ "n", "i" }, "<Plug>(acp-send)", submit_prompt, opts)
-        vim.keymap.set("n", "<CR>", function()
-            if not in_draft() and not in_inline_edit(buf) then
-                local row = vim.api.nvim_win_get_cursor(0)[1]
-                for _, fold in ipairs(state.tool_fold_ranges or {}) do
-                    if fold.start == row then return "za" end
-                end
+        -- Plugin renders add undo entries; skip them so u undoes draft/inline edits and stays native elsewhere.
+        vim.keymap.set("n", "u", function()
+            if state.rewind_pending then return end
+            if in_inline_edit(buf) then
+                undo_inline_edit(buf)
+                return
             end
-            return "<CR>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: toggle fold or press Enter" }))
+            if state.inline_edit then
+                vim.notify("ACP: finish the current edit first (Esc or :Acp cancel-edit)", vim.log.levels.WARN)
+                return
+            end
+            if in_draft() then
+                if can_undo_draft(buf) then undo_draft() end
+                return
+            end
+            vim.api.nvim_feedkeys("u", "n", false)
+        end, vim.tbl_extend("force", opts, { desc = "acp: undo draft or inline edit, or native undo" }))
+        vim.keymap.set({ "n", "i" }, "<Plug>(acp-send)", submit_prompt, opts)
         vim.keymap.set("i", "<CR>", function()
             if vim.fn.pumvisible() == 1 then
                 return vim.fn.complete_info({ "selected" }).selected < 0 and "<C-n><C-y>" or "<C-y>"
@@ -2357,12 +2328,6 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-image)", function() M.paste_image() end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-clipboard)", function() M.paste_clipboard() end, opts)
         vim.keymap.set(
-            { "n", "i" },
-            "<C-v>",
-            function() return in_draft() and "<Plug>(acp-paste-clipboard)" or "<C-v>" end,
-            vim.tbl_extend("force", expr, { desc = "acp: paste clipboard text or image in draft" })
-        )
-        vim.keymap.set(
             "n",
             "K",
             function() M.preview_under_cursor() end,
@@ -2374,13 +2339,6 @@ local function new_session(on_wipe, on_sessions)
         end, opts)
         for _, key in ipairs { "x", "dd" } do
             vim.keymap.set("n", key, function()
-                if key == "dd" then
-                    local queued = queued_at_cursor()
-                    if queued then
-                        recall_queued(queued)
-                        return
-                    end
-                end
                 local card_row = pending_card_under_cursor()
                 if card_row then
                     if remove_attachment(card_row.att) then M.render() end
@@ -2397,12 +2355,6 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning)", function() M.cycle_reasoning(1) end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning-prev)", function() M.cycle_reasoning(-1) end, opts)
         vim.keymap.set("n", "<Plug>(acp-pick-reasoning)", function() M.set_reasoning() end, opts)
-        vim.keymap.set(
-            { "n", "i" },
-            "<C-t>",
-            "<Plug>(acp-cycle-reasoning)",
-            vim.tbl_extend("force", opts, { desc = "acp: cycle reasoning level" })
-        )
         vim.keymap.set("i", "<Plug>(acp-remove-last-image)", function()
             local att = state.attachments[#state.attachments]
             if att and remove_attachment(att) then M.render() end
