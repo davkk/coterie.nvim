@@ -2543,13 +2543,13 @@ local function new_session(on_wipe, on_sessions)
             vim.api.nvim_feedkeys(vim.keycode(start and "<C-x><C-u>" or "<C-n>"), "in", false)
         end, vim.tbl_extend("force", opts, { desc = "acp: complete slash command or advance completion" }))
         local function in_draft() return draft_has_cursor(buf) end
-        local function edit_at_cursor()
+        local function begin_edit_at_cursor()
             local queued = queued_at_cursor()
-            if queued then
-                if edit_queued(queued) and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
-                return
-            end
-            if M.edit_turn(user_turn_at_cursor()) and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
+            if queued then return edit_queued(queued) end
+            return M.edit_turn(user_turn_at_cursor())
+        end
+        local function edit_at_cursor()
+            if begin_edit_at_cursor() and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
         end
         M.edit_at_cursor = edit_at_cursor
         M.rewind_at_cursor = function()
@@ -2567,16 +2567,22 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.keymap.set("n", "<Plug>(acp-edit-turn)", edit_at_cursor, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send-inline)", submit_inline_edit, opts)
-        -- Native editing handles draft and editable message rows; i only needs to open rendered messages as raw text.
-        vim.keymap.set("n", "i", function()
+        -- Native editing handles draft and editable message rows; insert entries open rendered messages as raw text first.
+        local function insert_at_cursor(key)
             sync_editability(buf)
-            if in_inline_edit(buf) or in_draft() or pending_card_under_cursor() then return "i" end
-            if queued_at_cursor() or user_turn_at_cursor() then
-                edit_at_cursor()
-                return ""
-            end
-            return "i"
-        end, vim.tbl_extend("force", expr, { desc = "acp: edit a message or insert in draft" }))
+            if in_inline_edit(buf) or in_draft() or pending_card_under_cursor() then return key end
+            if not queued_at_cursor() and not user_turn_at_cursor() then return key end
+            if not begin_edit_at_cursor() then return "" end
+            return key
+        end
+        for _, key in ipairs { "i", "a", "A", "I" } do
+            vim.keymap.set(
+                "n",
+                key,
+                function() return insert_at_cursor(key) end,
+                vim.tbl_extend("force", expr, { desc = "acp: edit a message or insert in draft" })
+            )
+        end
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
         vim.keymap.set("n", "<Esc>", function()
             if state.inline_edit then
