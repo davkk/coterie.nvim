@@ -1,0 +1,33 @@
+## something to explore and think about:
+
+- [ ] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection
+- [ ] support question asking from agent
+
+---
+
+## regular todos that should be simple
+
+- [ ] display if agent decided to spawn builtin subagent instead
+- [ ] show full command, do not escape/remove double dash in flags in shell tool call lines
+- [ ] K hover closing when new toolcall comes in and folds
+- [ ] rewrite queued inline instead of populating message box
+- [ ] table renderer truncates cell content
+- [ ] close connection on :restart (verify if done fully)
+- [ ] hide thinking indicator completely. sending prompt should not move the screen until the response/tool calls arrive. it should only color the bg of prompt as it does now
+- [ ] view subagents working somehow if the agent decides to spawn builtin
+- [ ] c-v should work natively, not paste into message box. `p`/`P` is for pasting only. or ctrl-shift-v but i guess that is ghostty handling it
+- [ ] sometimes highlighting markdown breaks when lots of tool calls (i think) is happening or backticks in the output. treesitter highlighter goes crazy and loses its footing
+- [ ] fix skill autocomplete pum position. sometimes it is off the window, or offset by lines, etc.
+- [ ] highlighting of the skill after slash or at or dollar sign with syntax if possible
+- [ ] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer
+- [ ] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
+- [ ] i should be able to view the whole untruncated command/tool call in hover popup window
+
+---
+
+## ideas for future
+
+- [ ] after compaction: do not show compaction result, just indicator and allow for hover to view full content
+- [ ] annotation/reply to content tool in the ui after selecting any content in output area
+- [ ] I should be able to switch acp server mid convo along with model etc. with the same separator indicator of switch (+ context handoff?)
+- [ ] autocomplete for files? fuzzy find. idk if needed over c-x c-f builtin
