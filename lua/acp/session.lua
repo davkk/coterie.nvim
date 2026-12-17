@@ -52,6 +52,7 @@ local function new_session(on_wipe, on_sessions)
     local sync_rule
     local flush_prompts
     local maybe_track_background
+    local tool_subagent
     local find_child
     local apply_session_update
     local handle_child_notification
@@ -630,7 +631,7 @@ local function new_session(on_wipe, on_sessions)
             state.tools[key] = block
             table.insert(state.blocks, block)
         end
-        for _, key in ipairs { "title", "name", "status", "rawInput", "rawOutput", "content", "locations" } do
+        for _, key in ipairs { "title", "name", "status", "rawInput", "rawOutput", "content", "locations", "_meta" } do
             local value = update[key]
             if value ~= nil then
                 if value == vim.NIL then
@@ -641,6 +642,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if update.kind ~= nil then block.tool_kind = update.kind == vim.NIL and nil or update.kind end
+        block.subagent = tool_subagent(block)
         if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
@@ -797,6 +799,44 @@ local function new_session(on_wipe, on_sessions)
         )
     end
 
+    local SUBAGENT_TOOL_NAMES = { task = true, agent = true, subagent = true }
+
+    local function subagent_tool_name(value)
+        if type(value) ~= "string" then return nil end
+        local name = value:lower():match "^%s*([%w_%-]+)"
+        return name and SUBAGENT_TOOL_NAMES[name] and name or nil
+    end
+
+    local function subagent_agent_type(value)
+        if type(value) ~= "string" then return nil end
+        local normalized = value:lower():gsub("[%s_%-]", "")
+        if normalized == "" or normalized == "default" or normalized == "generalpurpose" then return nil end
+        return value
+    end
+
+    -- Builtin subagent launches arrive as tool calls (Cursor "Task", Claude "Agent", OpenCode "task").
+    tool_subagent = function(block)
+        local raw = type(block.rawInput) == "table" and block.rawInput or {}
+        local block_meta = type(block._meta) == "table" and block._meta or {}
+        local claude_meta = type(block_meta.claudeCode) == "table" and block_meta.claudeCode or {}
+        local role = first_field(raw, { "subagent_type", "subagentType", "agent_type", "agentType" })
+        local name = subagent_tool_name(first_field(raw, { "_toolName" }))
+            or subagent_tool_name(first_field(claude_meta, { "toolName" }))
+            or subagent_tool_name(block.name)
+            or subagent_tool_name(block.title)
+        local agent = subagent_agent_type(role or (name and first_field(raw, { "agent", "type" })))
+        if not name and not role then
+            -- Auggie names the type in the title instead: "sub-agent-<type>: ..."
+            local title = type(block.title) == "string" and block.title or ""
+            agent = subagent_agent_type(title:match "^%s*sub%-agent%-([%w_%-]+)%s*:")
+            if not agent then return nil end
+        end
+        return {
+            agent = agent,
+            description = first_field(raw, { "description", "prompt" }),
+        }
+    end
+
     local function tool_detail(block, shell)
         local raw = type(block.rawInput) == "table" and block.rawInput or {}
         local output = type(block.rawOutput) == "table" and block.rawOutput or {}
@@ -805,7 +845,15 @@ local function new_session(on_wipe, on_sessions)
         local name = block.name and tostring(block.name):lower() or ""
         local title = block.title and tostring(block.title):lower() or ""
         local detail
-        if name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" then
+        if block.subagent then
+            local agent = block.subagent.agent
+            local desc = block.subagent.description
+            if agent and desc then
+                detail = agent .. ": " .. desc
+            else
+                detail = agent or desc
+            end
+        elseif name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" then
             local skill_name = first_field(meta, { "name" }) or first_field(raw, { "name", "id", "skill" })
             local skill_id = first_field(raw, { "id" })
             detail = skill_name
@@ -814,7 +862,7 @@ local function new_session(on_wipe, on_sessions)
             elseif not detail then
                 detail = skill_id
             end
-        elseif name == "subagent" or name == "task" or kind == "think" then
+        elseif kind == "think" then
             local agent = first_field(raw, { "agent", "subagent_type", "type" })
             local desc = first_field(raw, { "description", "prompt" })
             if agent and desc then
@@ -926,6 +974,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function tool_label(block)
+        if block.subagent then return "subagent" end
         local raw = (block.name and tostring(block.name)) or (block.tool_kind and tostring(block.tool_kind)) or ""
         if raw == "" and block.title then raw = tostring(block.title) end
         if raw == "" then return "Tool" end
