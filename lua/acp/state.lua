@@ -34,6 +34,7 @@ function M.new()
         undo_floor = 0,
         render_undo = {},
         prompt_in_flight = false,
+        pending_prompt = nil,
         render_pending = false,
         render_dirty = false,
         fold_pending = false,

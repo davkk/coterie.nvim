@@ -272,6 +272,10 @@ function M.render_lines(env)
         tool_diffs[block] = text or false
         return text
     end
+    local active_blocks = {}
+    for _, block in ipairs(state.blocks) do
+        if not block.pending_local then active_blocks[#active_blocks + 1] = block end
+    end
     local tool_count_at = {}
     local tool_run = {}
     local VISIBLE_TOOL_COUNT = 4
@@ -287,7 +291,7 @@ function M.render_lines(env)
         end
         tool_run = {}
     end
-    for _, run_block in ipairs(state.blocks) do
+    for _, run_block in ipairs(active_blocks) do
         if run_block.kind == "tool" then
             if run_block.subagent then flush_tool_run() end
             tool_run[#tool_run + 1] = run_block
@@ -299,7 +303,7 @@ function M.render_lines(env)
     flush_tool_run()
 
     local prev_tool = false
-    for _, block in ipairs(state.blocks) do
+    for _, block in ipairs(active_blocks) do
         local notice = system_notification(block)
         if notice then
             add_part("notification", "<!-- " .. comment_safe(notice) .. " -->")
@@ -458,10 +462,6 @@ function M.render_lines(env)
                 prev_tool = false
             end
         end
-    end
-    if state.activity == "thinking" and not state.loading then
-        local dots = string.rep(".", (state.activity_frame or 0) % 3 + 1)
-        add_part("thinking", "<!-- thinking" .. dots .. string.rep(" ", 3 - #dots) .. " -->")
     end
     local pending_lines = {}
     local pending_entries = {}
