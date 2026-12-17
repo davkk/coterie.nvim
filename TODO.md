@@ -9,7 +9,7 @@
 
 - [x] display if agent decided to spawn builtin subagent instead
 - [x] show full command, do not escape/remove double dash in flags in shell tool call lines
-- [ ] K hover closing when new toolcall comes in and folds
+- [x] K hover closing when new toolcall comes in and folds
 - [ ] rewrite queued inline instead of populating message box
 - [ ] table renderer truncates cell content (may split inline markdown like backticks and break treesitter highlighting afterwards)
 - [ ] close connection on :restart (verify if done fully)
