@@ -51,6 +51,8 @@ function M.note(info)
             note = ("%d queued"):format(info.queued or 1)
         elseif kind == "editing" then
             note = "editing"
+        elseif type(info.subagents) == "string" and info.subagents ~= "" then
+            note = info.subagents
         end
     end
     if type(note) ~= "string" then return "" end

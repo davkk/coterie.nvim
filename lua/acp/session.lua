@@ -1045,6 +1045,51 @@ local function new_session(on_wipe, on_sessions)
         return block.status or "pending"
     end
 
+    local function subagent_active(block)
+        local status = tostring(block.status or "pending"):lower()
+        return status ~= "completed"
+            and status ~= "failed"
+            and status ~= "error"
+            and status ~= "cancelled"
+            and status ~= "canceled"
+    end
+
+    local function builtin_subagents()
+        local out = {}
+        for _, block in ipairs(state.blocks or {}) do
+            if block.kind == "tool" and block.subagent then
+                out[#out + 1] = {
+                    id = block.id,
+                    agent = block.subagent.agent,
+                    description = block.subagent.description,
+                    status = tool_status_label(block),
+                    active = subagent_active(block),
+                    scope = block.scope,
+                    title = block.title,
+                }
+            end
+        end
+        return out
+    end
+
+    local function active_subagent_note()
+        local names = {}
+        for _, block in ipairs(state.blocks or {}) do
+            if block.kind == "tool" and block.subagent and subagent_active(block) then
+                local name = block.subagent.agent
+                if type(name) ~= "string" or name == "" then
+                    name = type(block.title) == "string" and block.title ~= "" and block.title or nil
+                end
+                names[#names + 1] = name
+            end
+        end
+        if #names == 0 then return nil end
+        if #names == 1 then
+            return names[1] and ("subagent: " .. names[1]) or "subagent"
+        end
+        return ("%d subagents"):format(#names)
+    end
+
     local function tool_summary(block, max_cols, comment, full)
         local label = tool_label(block)
         local detail = tool_detail(block, shell_tool_name(block), full)
@@ -2742,6 +2787,7 @@ local function new_session(on_wipe, on_sessions)
         return {
             activity = kind,
             status = status_text,
+            subagents = active_subagent_note(),
             queued = queued,
             harness = harness_name(),
             model = model,
@@ -4883,6 +4929,7 @@ local function new_session(on_wipe, on_sessions)
             depth = state.depth or 0,
             background = background,
             children = children,
+            subagents = builtin_subagents(),
             usage = state.usage,
             subagent_state = state.subagent_state,
             requires_action = state.status == "requires_action" or state.subagent_state == "requires_action",

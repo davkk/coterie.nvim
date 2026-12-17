@@ -230,6 +230,31 @@ local function render()
                         line_hl = true,
                     }
                 end
+                for _, sub in ipairs(item.subagents or {}) do
+                    if sub.active then
+                        local agent = type(sub.agent) == "string" and sub.agent ~= "" and sub.agent or "subagent"
+                        local detail = type(sub.description) == "string" and sub.description or ""
+                        detail = detail:gsub("%s+", " "):match "^%s*(.-)%s*$" or ""
+                        local status = tostring(sub.status or "pending")
+                        local icon = status == "pending" and "◌" or "●"
+                        local sub_body = string.rep("  ", depth + 1) .. "↳ " .. icon .. " " .. agent
+                        if detail ~= "" then sub_body = sub_body .. ": " .. detail end
+                        local sub_suffix = " " .. status
+                        local sub_width = vim.api.nvim_win_get_width(win) - 1
+                        local body_width = sub_width - vim.api.nvim_strwidth(sub_suffix)
+                        if vim.api.nvim_strwidth(sub_body) > body_width and body_width > 0 then
+                            sub_body = vim.fn.strcharpart(sub_body, 0, math.max(1, body_width - 1)) .. "…"
+                        end
+                        local sub_text = sub_body .. sub_suffix
+                        lines[#lines + 1] = sub_text
+                        marks[#marks + 1] = {
+                            row = #lines - 1,
+                            hl = "AcpSidebarWorking",
+                            data = { type = "subagent", item = item, key = key, subagent = sub },
+                        }
+                        line_map[#lines] = { type = "subagent", item = item, key = key, subagent = sub }
+                    end
+                end
                 if depth == 0 then
                     for _, child in ipairs(list) do
                         if child.parent_key == key or (child.parent_token and child.parent_token == item.token) then
