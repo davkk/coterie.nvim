@@ -64,11 +64,18 @@ function M.draft_range(state, ns, buf)
     return start, finish
 end
 
-function M.set_lines(buf, first, last, lines)
+function M.set_lines(state, buf, first, last, lines)
     local modifiable = vim.bo[buf].modifiable
     local modified = vim.bo[buf].modified
     if not modifiable then vim.bo[buf].modifiable = true end
+    if state then state.internal_write = (state.internal_write or 0) + 1 end
     local ok, err = pcall(api.nvim_buf_set_lines, buf, first, last, false, lines)
+    if state then
+        state.internal_write = math.max(0, (state.internal_write or 1) - 1)
+        if state.internal_write == 0 and not state.rendering and state.buf == buf and api.nvim_buf_is_valid(buf) then
+            state.shadow_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+        end
+    end
     if not modified and vim.bo[buf].modified then vim.bo[buf].modified = false end
     if not modifiable then vim.bo[buf].modifiable = false end
     if not ok then error(err) end
@@ -96,13 +103,38 @@ function M.in_inline_edit(state, buf)
     return row >= first and row < last
 end
 
+function M.user_edit_supported(state)
+    if state.read_only or state.rewind_pending then return false end
+    if not state.cmd or not state.session_id then return false end
+    local conn = state.connection
+    local job = conn and conn.job or state.job
+    if not job then return false end
+    local ok, rewind = pcall(require, "acp_rewind")
+    return ok and rewind.supported(state.cmd, state.agent_capabilities)
+end
+
+function M.row_editable(state, row)
+    if state.rewind_pending or state.read_only then return false end
+    if state.inline_edit then return false end
+    if state.queue_rows and state.queue_rows[row] then return true end
+    if state.user_rows and state.user_rows[row] and M.user_edit_supported(state) then return true end
+    return false
+end
+
 function M.sync_editability(state, ns, buf)
     if api.nvim_get_current_buf() == buf then
-        vim.bo[buf].modifiable = not state.rewind_pending
+        local row = api.nvim_win_get_cursor(0)[1]
+        local editable = not state.rewind_pending
             and not state.read_only
-            and (M.draft_has_cursor(state, ns, buf) or M.in_inline_edit(state, buf))
+            and (
+                M.draft_has_cursor(state, ns, buf)
+                or M.in_inline_edit(state, buf)
+                or M.row_editable(state, row)
+            )
+        vim.bo[buf].modifiable = editable
+        local start, finish = M.draft_range(state, ns, buf)
+        state.draft_bounds = { start, finish }
         if not state.inline_edit and not state.rewind_pending then
-            local start, finish = M.draft_range(state, ns, buf)
             local text = table.concat(api.nvim_buf_get_lines(buf, start, finish, false), "\n")
             if not text:match "%S" and #(state.attachments or {}) == 0 and vim.bo[buf].modified then
                 vim.bo[buf].modified = false
@@ -114,9 +146,10 @@ end
 function M.ensure_draft(state, ns, buf)
     local start, finish = M.draft_range(state, ns, buf)
     if start == finish then
-        M.set_lines(buf, start, start, { "" })
+        M.set_lines(state, buf, start, start, { "" })
         M.mark_composer(state, ns, buf, start)
         finish = start + 1
+        if api.nvim_get_current_buf() == buf then state.draft_bounds = { start, finish } end
     end
     return start, finish
 end
