@@ -4592,14 +4592,34 @@ local function new_session(on_wipe, on_sessions)
     local function stop_job(job, wait_ms)
         if not job or job <= 0 then return end
         pcall(vim.fn.jobstop, job)
-        if wait_ms and wait_ms > 0 then pcall(vim.fn.jobwait, { job }, wait_ms) end
+        if wait_ms and wait_ms > 0 then
+            local ok, result = pcall(vim.fn.jobwait, { job }, wait_ms)
+            if ok and type(result) == "table" and result[1] == -1 then
+                local pid = vim.fn.jobpid(job)
+                if type(pid) == "number" and pid > 0 then pcall(uv.kill, pid, "sigkill") end
+                pcall(vim.fn.jobwait, { job }, 500)
+            end
+        end
+    end
+
+    local function supports_session_close()
+        local caps = state.agent_capabilities
+        local sc = type(caps) == "table" and type(caps.sessionCapabilities) == "table" and caps.sessionCapabilities
+        return type(sc) == "table" and sc.close ~= nil and sc.close ~= false and sc.close ~= vim.NIL
     end
 
     local function release_agent(wait_ms)
         wait_ms = wait_ms or 3000
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
-        if is_child or not state.session_id or not transport_job() then return end
+        if
+            is_child
+            or not state.session_id
+            or not transport_job()
+            or not supports_session_close()
+        then
+            return
+        end
         local id = state.session_id
         local settled = false
         request("session/close", { sessionId = id }, function()
@@ -4626,6 +4646,9 @@ local function new_session(on_wipe, on_sessions)
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         local buf = state.buf
         local job = conn and conn.job or state.job
+        state.prompt_queue = {}
+        state.queue_edit = nil
+        if not is_child then machine().dispatch(state, "stop") end
         if not is_child and job then release_agent(opts.wait_ms) end
         state.job = nil
         if is_child then
