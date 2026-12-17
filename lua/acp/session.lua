@@ -4647,7 +4647,6 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         local job = conn and conn.job or state.job
         state.prompt_queue = {}
-        state.queue_edit = nil
         if not is_child then machine().dispatch(state, "stop") end
         if not is_child and job then release_agent(opts.wait_ms) end
         state.job = nil
