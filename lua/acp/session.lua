@@ -2978,7 +2978,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function render_transcript(buf, parts, before_write)
-        local lines, user_rows, tool_rows, image_cards, separator_rows = {}, {}, {}, {}, {}
+        local lines, user_rows, tool_rows, image_cards = {}, {}, {}, {}
         local tool_row_by_block = {}
         local tool_folds = {}
         for _, part in ipairs(parts) do
@@ -3005,20 +3005,6 @@ local function new_session(on_wipe, on_sessions)
                     start = start + 1,
                     finish = start + 1 + hidden,
                 }
-            elseif type(part.key) == "table" and part.key.kind == "separator" then
-                local label = part.label or one_line(part.key.text or "", 240)
-                local inner = " " .. label .. " "
-                local line_text = part.text or ""
-                local byte_start = line_text:find(inner, 1, true)
-                local span
-                if byte_start then
-                    span = { start_col = byte_start - 1, end_col = byte_start - 1 + #inner }
-                else
-                    span = { start_col = 0, end_col = #line_text }
-                end
-                for row = start + 1, #lines do
-                    separator_rows[row] = span
-                end
             end
             for _, card in ipairs(part.cards or {}) do
                 card.top = start + card.offset + 1
@@ -3097,36 +3083,6 @@ local function new_session(on_wipe, on_sessions)
             vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
-        for row, span in pairs(separator_rows) do
-            local line = lines[row] or ""
-            local line_len = #line
-            local s = math.max(0, math.min(span.start_col or 0, line_len))
-            local e = math.max(s, math.min(span.end_col or line_len, line_len))
-            if s > 0 then
-                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, 0, {
-                    end_row = row - 1,
-                    end_col = s,
-                    hl_group = "AcpRule",
-                    priority = 200,
-                })
-            end
-            if e > s then
-                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, s, {
-                    end_row = row - 1,
-                    end_col = e,
-                    hl_group = "AcpHint",
-                    priority = 200,
-                })
-            end
-            if e < line_len then
-                vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, e, {
-                    end_row = row - 1,
-                    end_col = line_len,
-                    hl_group = "AcpRule",
-                    priority = 200,
-                })
-            end
-        end
         vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
         for row in pairs(queue_rows) do
             vim.api.nvim_buf_set_extmark(buf, NS_QUEUE, row - 1, 0, {
