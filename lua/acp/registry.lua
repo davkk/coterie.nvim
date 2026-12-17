@@ -283,6 +283,7 @@ function M.sidebar_sessions()
                 phase = info.phase,
                 background = info.background or 0,
                 children = info.children or 0,
+                subagents = info.subagents,
                 queue = info.queue or 0,
                 depth = info.depth or 0,
                 parent_token = info.parent_token,

@@ -6,6 +6,7 @@ local SUBCOMMANDS = {
     "reasoning",
     "diff",
     "diffs",
+    "sidebar",
     "reload",
     "help",
 }
@@ -83,6 +84,7 @@ local function show_help()
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
+            ":Acp sidebar             toggle the threads sidebar",
             ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
@@ -125,6 +127,8 @@ local function run(line)
         local force = requested == "on" and true or (requested == "off" and false or nil)
         local enabled = acp.toggle_diffs(force)
         vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+    elseif sub == "sidebar" then
+        require("acp_sidebar").toggle()
     elseif sub == "reload" then
         acp.reload()
     elseif sub == "help" then
