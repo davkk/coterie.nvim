@@ -2366,38 +2366,17 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function slug(text, limit)
-        if text == vim.NIL then text = "" end
-        local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
-        if limit and #s > limit then s = s:sub(1, limit):gsub("%-+$", "") end
-        return s
-    end
-
     local function harness_name()
         return state.harness
             or (state.agent_info and state.agent_info.name)
             or (state.cmd and state.cmd[1] and vim.fs.basename(state.cmd[1]))
     end
 
-    -- Buffer name is fixed at creation and never changed afterwards:
-    -- acp://<harness>-<project>-<label>-<seq>, where label is the worker
-    -- name for named sessions. The trailing seq (from the session token)
-    -- keeps names unique.
+    -- Buffer names are opaque unique session ids (the controller token),
+    -- fixed at creation. They stay stable when harness, cwd, worker name,
+    -- or ACP server/session changes; history stores the same name.
     local function desired_buf_name()
-        local label = ""
-        if state.name and not state.read_only then label = slug(state.name, 40) end
-        local seq = state.token and state.token:match "-(%d+)$" or tostring(state.buf or "")
-        local root = state.root or state.cwd
-        local parts = {}
-        for _, part in ipairs {
-            slug(harness_name(), 24),
-            slug(root and vim.fs.basename(root), 24),
-            label,
-            seq,
-        } do
-            if part ~= "" and part ~= parts[#parts] then parts[#parts + 1] = part end
-        end
-        return "acp://" .. table.concat(parts, "-")
+        return "acp://" .. tostring(state.token)
     end
 
     local function name_buffer()
@@ -2428,6 +2407,7 @@ local function new_session(on_wipe, on_sessions)
             or nil
         if buf_name == "" then buf_name = nil end
         history.record {
+            id = state.token,
             sessionId = state.session_id,
             title = state.session_title,
             cwd = state.cwd,
@@ -4326,6 +4306,7 @@ local function new_session(on_wipe, on_sessions)
         if closed then return false end
         opts = opts or {}
         if state.job then return true end
+        if type(opts.id) == "string" and opts.id ~= "" then state.token = opts.id end
         if opts.buffer ~= nil then
             if type(opts.buffer) ~= "number" or not vim.api.nvim_buf_is_valid(opts.buffer) then return false end
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf ~= opts.buffer then return false end

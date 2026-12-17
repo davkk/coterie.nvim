@@ -4,7 +4,14 @@ local session_token_seq = 0
 
 function M.next_token()
     session_token_seq = session_token_seq + 1
-    return ("acp-%d-%d"):format(vim.fn.getpid(), session_token_seq)
+    local uv = vim.uv or vim.loop
+    local seed = table.concat({
+        tostring(vim.fn.getpid()),
+        tostring(uv.hrtime()),
+        tostring(os.time()),
+        tostring(session_token_seq),
+    }, ":")
+    return "acp-" .. vim.fn.sha256(seed):sub(1, 12)
 end
 
 function M.new()
