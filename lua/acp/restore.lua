@@ -44,10 +44,6 @@ function M.restore()
             end
         end
         if focused_session then pcall(focused_session.focus, true) end
-        local sidebar_ok, sidebar = pcall(require, "acp_sidebar")
-        if sidebar_ok and type(sidebar) == "table" and type(sidebar.schedule_refresh) == "function" then
-            pcall(sidebar.schedule_refresh)
-        end
     end)
     restoring = false
     if not ok then

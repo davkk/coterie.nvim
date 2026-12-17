@@ -2,18 +2,10 @@ local api = vim.api
 
 local M = {}
 
-function M.is_sidebar_buf(buf)
-    return type(buf) == "number" and api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "acp-sidebar"
-end
-
-function M.is_sidebar_win(win)
-    return type(win) == "number" and api.nvim_win_is_valid(win) and M.is_sidebar_buf(api.nvim_win_get_buf(win))
-end
-
 function M.normal_window(win)
     if type(win) ~= "number" or not api.nvim_win_is_valid(win) then return false end
     local cfg = api.nvim_win_get_config(win)
-    return cfg.relative == "" and not M.is_sidebar_win(win)
+    return cfg.relative == ""
 end
 
 function M.rightmost_normal_window(tab)
