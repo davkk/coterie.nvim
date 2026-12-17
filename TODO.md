@@ -2,7 +2,7 @@
 
 - [x] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
 - [x] support question asking from agent
-- [ ] can we set the message queue as steering by default instead of follow-up?
+- [ ] can we set the message queue as steering by default instead of follow-up? Research: opencode advertises agentCapabilities._meta.steering.supported and supports client-to-agent `_session/steering` requests with `{ sessionId, prompt }`. Steering delivers before the next model call, even mid-work; queue/follow-up waits for the current turn to end. Plan: use steering when advertised, fall back to follow-up queue otherwise; decide the default.
 
 ---
 
