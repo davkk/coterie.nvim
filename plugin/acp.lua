@@ -48,7 +48,13 @@ local function complete(arglead, cmdline, _)
         return out
     end
     local sub = tokens[1]
-    if sub == "model" then
+    if in_list(harness_names(), sub) then
+        if (#tokens == 1 and ends_space) or (#tokens == 2 and not ends_space) then
+            local acp = package.loaded.acp
+            return acp and acp.complete_session(lead, { harness = sub }) or {}
+        end
+        return {}
+    elseif sub == "model" then
         local acp = package.loaded.acp
         return acp and acp.complete_model(lead) or {}
     elseif sub == "effort" or sub == "reasoning" then
@@ -85,6 +91,7 @@ local function show_help()
             "ACP commands:",
             ":Acp                     start a session (harness picker)",
             ":Acp <harness>           start a named harness",
+            ":Acp <harness> <session> resume a session with that harness",
             ":Acp new [harness|cmd]   new thread in the current window",
             ":Acp resume [session]    resume a session",
             ":Acp model [model]       pick or set model",
@@ -108,7 +115,12 @@ local function run(line)
     rest = rest or ""
     local names = harness_names()
     if in_list(names, sub) then
-        acp.open { harness = sub, focus = true }
+        local session_id = rest:match "^(%S+)"
+        if session_id then
+            acp.resume(session_id, { harness = sub, focus = true })
+        else
+            acp.open { harness = sub, focus = true }
+        end
         return
     end
     if sub == "new" then

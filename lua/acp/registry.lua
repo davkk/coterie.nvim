@@ -660,18 +660,25 @@ function M.mcp_tool(name, args, ctx, respond)
     return mcp_result("Unknown tool: " .. tostring(name), true)
 end
 
-function M.complete_session(arglead)
+function M.complete_session(arglead, opts)
+    opts = type(opts) == "table" and opts or {}
+    local harness_filter = type(opts.harness) == "string" and opts.harness ~= "" and opts.harness or nil
     local query = vim.trim(arglead or "")
     local entries = {}
     local seen = {}
     local function add(item)
         local id = tostring(item.sessionId or "")
-        if id == "" or seen[id] then return end
+        if id == "" then return end
+        local harness = type(item.harness) == "string" and item.harness ~= "" and item.harness or nil
+        if harness_filter and harness and harness ~= harness_filter then return end
+        if seen[id] then return end
         seen[id] = true
         local title = type(item.title) == "string" and item.title:gsub("%s+", " ") or ""
-        local parts = { title, item.harness, item.cwd }
+        local cwd = type(item.cwd) == "string" and item.cwd or ""
+        local project = cwd ~= "" and vim.fs.basename(cwd) or nil
+        if project == "" then project = nil end
         local text_parts = {}
-        for _, part in ipairs(parts) do
+        for _, part in ipairs { title, harness, cwd } do
             if type(part) == "string" and part ~= "" then text_parts[#text_parts + 1] = part end
         end
         text_parts[#text_parts + 1] = id
@@ -679,7 +686,9 @@ function M.complete_session(arglead)
             id = id,
             title = title,
             when = session_when(item),
-            harness = item.harness,
+            harness = harness,
+            cwd = cwd,
+            project = project,
             text = table.concat(text_parts, " "),
         }
     end
@@ -689,18 +698,35 @@ function M.complete_session(arglead)
     for _, item in ipairs(session_list_cache) do
         add(item)
     end
+    for _, session in ipairs(sessions) do
+        local info = session_info(session)
+        if info and info.session_id then
+            add {
+                sessionId = info.session_id,
+                title = info.title or info.session_title,
+                harness = info.harness,
+                cwd = info.cwd,
+                updatedAt = info.updated_at,
+            }
+        end
+    end
     local matched = query == "" and entries or vim.fn.matchfuzzy(entries, query, { key = "text" })
     local out = {}
     for _, entry in ipairs(matched) do
         local menu = entry.title
-        local menu_parts = { entry.when, entry.harness }
+        local menu_parts = { entry.when, entry.harness, entry.project }
         for _, part in ipairs(menu_parts) do
-            if part then menu = menu ~= "" and (menu .. " · " .. part) or part end
+            if part and part ~= "" then menu = menu ~= "" and (menu .. " · " .. part) or part end
         end
+        local info = {}
+        if entry.title ~= "" then info[#info + 1] = entry.title end
+        if entry.harness then info[#info + 1] = "harness: " .. entry.harness end
+        if entry.cwd ~= "" then info[#info + 1] = "cwd: " .. entry.cwd end
+        info[#info + 1] = entry.id
         out[#out + 1] = {
             word = entry.id,
             menu = menu,
-            info = (entry.title ~= "" and (entry.title .. "\n") or "") .. entry.id,
+            info = table.concat(info, "\n"),
         }
     end
     return out
@@ -711,17 +737,26 @@ function M.resume(session_id, opts)
     local cur = session_at(vim.api.nvim_get_current_buf())
 
     local function resolve_launch(target)
-        local cmd = opts.cmd
-        local harness = type(target) == "table" and type(target.harness) == "string" and target.harness or nil
+        local explicit_harness = type(opts.harness) == "string" and opts.harness ~= "" and opts.harness or nil
+        local harness = explicit_harness
+            or (type(target) == "table" and type(target.harness) == "string" and target.harness or nil)
         if harness == "" then harness = nil end
+        local cmd = opts.cmd
+        if not cmd and explicit_harness then cmd = harness_command(explicit_harness) end
         if not cmd and harness then cmd = harness_command(harness) end
-        if not cmd and type(target) == "table" and type(target.cmd) == "table" then cmd = target.cmd end
+        if not cmd and not explicit_harness and type(target) == "table" and type(target.cmd) == "table" then
+            cmd = target.cmd
+        end
         return cmd, harness
     end
 
+    local strict_harness = type(opts.harness) == "string" and opts.harness ~= "" and opts.harness or nil
     local function same_agent(info, target, cmd, harness)
-        if type(target) == "table" and (target.harness or target.cmd) then
-            if harness and info.harness and info.harness == harness then return true end
+        if type(target) == "table" and (target.harness or target.cmd or strict_harness) then
+            if harness and info.harness then
+                if info.harness == harness then return true end
+                if strict_harness then return false end
+            end
             if cmd and info.cmd and vim.deep_equal(cmd, info.cmd) then return true end
             return false
         end
