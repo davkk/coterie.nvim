@@ -2750,6 +2750,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function render_transcript(buf, parts, before_write)
         local lines, user_rows, tool_rows, image_cards, separator_rows = {}, {}, {}, {}, {}
+        local tool_row_by_block = {}
         local tool_folds = {}
         for _, part in ipairs(parts) do
             if part.gap and #lines > 0 then lines[#lines + 1] = "" end
@@ -2767,6 +2768,7 @@ local function new_session(on_wipe, on_sessions)
                 end
             elseif type(part.key) == "table" and part.key.kind == "tool" then
                 tool_rows[start + 1] = part.key
+                tool_row_by_block[part.key] = start + 1
             elseif type(part.key) == "table" and part.key.kind == "tool_summary" then
                 local hidden = math.max(0, tonumber(part.key.hidden) or 0)
                 tool_folds[#tool_folds + 1] = {
@@ -2818,6 +2820,16 @@ local function new_session(on_wipe, on_sessions)
             suffix = suffix + 1
         end
         if prefix ~= #old or prefix ~= #lines then
+            local cursor_blocks = {}
+            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+                if vim.api.nvim_win_is_valid(win) then
+                    local cur = vim.api.nvim_win_get_cursor(win)
+                    local block = state.tool_rows and state.tool_rows[cur[1]]
+                    if block then
+                        cursor_blocks[#cursor_blocks + 1] = { win = win, row = cur[1], col = cur[2], block = block }
+                    end
+                end
+            end
             before_write()
             local replacement = {}
             for i = prefix + 1, #lines - suffix do
@@ -2825,6 +2837,13 @@ local function new_session(on_wipe, on_sessions)
             end
             set_lines(buf, prefix, #old - suffix, replacement)
             mark_composer(buf, #lines)
+            for _, item in ipairs(cursor_blocks) do
+                local row = tool_row_by_block[item.block]
+                if row and row ~= item.row and vim.api.nvim_win_is_valid(item.win) then
+                    local line = lines[row] or ""
+                    pcall(vim.api.nvim_win_set_cursor, item.win, { row, math.min(item.col, #line) })
+                end
+            end
         end
         state.transcript = lines
         state.user_rows = user_rows
@@ -2933,6 +2952,7 @@ local function new_session(on_wipe, on_sessions)
         end
         for _, win in ipairs(wins) do
             local saved_cursor = vim.api.nvim_win_get_cursor(win)
+            local restore_cursor = saved_cursor
             local saved_view = vim.api.nvim_win_call(win, function() return vim.fn.winsaveview() end)
             vim.api.nvim_win_call(win, function()
                 vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
@@ -2951,11 +2971,15 @@ local function new_session(on_wipe, on_sessions)
                         end
                     end
                 end
+                local closed_start = vim.fn.foldclosed(restore_cursor[1])
+                if closed_start > 0 and closed_start ~= restore_cursor[1] then
+                    restore_cursor = { closed_start, 0 }
+                end
             end)
             if vim.api.nvim_win_is_valid(win) then
                 pcall(vim.api.nvim_win_call, win, function()
                     vim.fn.winrestview(saved_view)
-                    vim.api.nvim_win_set_cursor(0, saved_cursor)
+                    vim.api.nvim_win_set_cursor(0, restore_cursor)
                 end)
             end
         end
@@ -3240,8 +3264,19 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function register_preview(win, buf, src_win)
-        state.preview = { win = win, buf = buf, source_win = src_win }
+    local function register_preview(win, buf, src_win, meta)
+        local anchor
+        if src_win and vim.api.nvim_win_is_valid(src_win) then
+            local ok, cur = pcall(vim.api.nvim_win_get_cursor, src_win)
+            if ok then anchor = { cur[1], cur[2] } end
+        end
+        state.preview = {
+            win = win,
+            buf = buf,
+            source_win = src_win,
+            anchor = anchor,
+            block = meta and meta.block or nil,
+        }
         local popts = { buffer = buf, nowait = true, silent = true }
         vim.keymap.set("n", "q", function() close_preview() end, popts)
         vim.keymap.set("n", "<Esc>", function() close_preview() end, popts)
@@ -3257,10 +3292,11 @@ local function new_session(on_wipe, on_sessions)
             title = opts.title,
             width = opts.width,
             height = opts.height,
+            close_events = {},
         })
         if not buf or not win then return false end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
-        register_preview(win, buf, src_win)
+        register_preview(win, buf, src_win, { block = opts.block })
         return true
     end
 
@@ -3281,6 +3317,7 @@ local function new_session(on_wipe, on_sessions)
             title = " " .. tool_label(block) .. " ",
             filetype = "diff",
             wrap = false,
+            block = block,
         })
     end
 
@@ -3375,6 +3412,7 @@ local function new_session(on_wipe, on_sessions)
             title = " " .. tool_label(block) .. " ",
             filetype = "text",
             wrap = true,
+            block = block,
         })
     end
 
@@ -3436,6 +3474,7 @@ local function new_session(on_wipe, on_sessions)
             height = ch,
             wrap = false,
             title = " image ",
+            close_events = {},
         })
         if not buf or not win then
             add_system "image preview could not open"
@@ -4912,7 +4951,19 @@ local function new_session(on_wipe, on_sessions)
             buffer = buf,
             callback = function()
                 sync_editability(buf)
-                if state.preview then close_preview() end
+                if state.preview then
+                    local preview = state.preview
+                    local keep = false
+                    if preview.win and vim.api.nvim_win_is_valid(preview.win) then
+                        if preview.block then
+                            keep = tool_at_cursor() == preview.block
+                        elseif preview.anchor then
+                            local cur = vim.api.nvim_win_get_cursor(0)
+                            keep = cur[1] == preview.anchor[1] and cur[2] == preview.anchor[2]
+                        end
+                    end
+                    if not keep then close_preview() end
+                end
                 if #(state.pending_rows or {}) > 0 or #(state.image_cards or {}) > 0 then refresh_inline_images() end
             end,
         })
