@@ -11,7 +11,7 @@ function M.next_token()
         tostring(os.time()),
         tostring(session_token_seq),
     }, ":")
-    return "acp-" .. vim.fn.sha256(seed):sub(1, 12)
+    return vim.fn.sha256(seed):sub(1, 12)
 end
 
 function M.new()

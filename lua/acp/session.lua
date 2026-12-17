@@ -2372,11 +2372,29 @@ local function new_session(on_wipe, on_sessions)
             or (state.cmd and state.cmd[1] and vim.fs.basename(state.cmd[1]))
     end
 
-    -- Buffer names are opaque unique session ids (the controller token),
-    -- fixed at creation. They stay stable when harness, cwd, worker name,
-    -- or ACP server/session changes; history stores the same name.
+    local function slug(text, limit)
+        if text == vim.NIL then text = "" end
+        local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+        if limit and #s > limit then s = s:sub(1, limit):gsub("%-+$", "") end
+        return s
+    end
+
+    local function is_opaque_session_id(token)
+        return type(token) == "string" and token:match "^%x%x%x%x%x%x%x%x%x%x%x%x$" ~= nil
+    end
+
+    -- Buffer names are project-readable unique session ids, fixed at
+    -- creation: acp://<project>-<id>, where id is the opaque controller token.
+    -- They stay stable when harness, worker name, or ACP server/session changes;
+    -- history stores both id and buffer name.
     local function desired_buf_name()
-        return "acp://" .. tostring(state.token)
+        local token = tostring(state.token or "")
+        if is_opaque_session_id(token) then
+            local root = state.root or state.cwd
+            local project = slug(root and vim.fs.basename(root) or "", 24)
+            if project ~= "" then return "acp://" .. project .. "-" .. token end
+        end
+        return "acp://" .. token
     end
 
     local function name_buffer()
