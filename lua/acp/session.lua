@@ -1871,10 +1871,48 @@ local function new_session(on_wipe, on_sessions)
 
     local function host_window() return view().host_window(state) end
 
+    local function skill_token_spans(line)
+        local spans = {}
+        local pos = 1
+        while pos <= #line do
+            local start = line:find("[@$%/]", pos)
+            if not start then break end
+            local prev = start > 1 and line:sub(start - 1, start - 1) or ""
+            if start == 1 or prev:match "%s" or prev:match "[%(%[{<\"']" then
+                local stop = start + 1
+                while stop <= #line and line:sub(stop, stop):match "[%w_%-%./]" do
+                    stop = stop + 1
+                end
+                local finish = stop
+                while finish > start + 1 and line:sub(finish - 1, finish - 1):match "[%./]" do
+                    finish = finish - 1
+                end
+                if finish > start + 1 then spans[#spans + 1] = { start - 1, finish - 1 } end
+                pos = math.max(stop, start + 1)
+            else
+                pos = start + 1
+            end
+        end
+        return spans
+    end
+
     update_input_decorations = function()
         local buf = state.buf
         if closed or not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return end
         vim.api.nvim_buf_clear_namespace(buf, NS_INPUT, 0, -1)
+        local start, finish = draft_range(buf)
+        if start >= finish then return end
+        local lines = vim.api.nvim_buf_get_lines(buf, start, finish, false)
+        for offset, line in ipairs(lines) do
+            for _, span in ipairs(skill_token_spans(line)) do
+                vim.api.nvim_buf_set_extmark(buf, NS_INPUT, start + offset - 1, span[1], {
+                    end_row = start + offset - 1,
+                    end_col = span[2],
+                    hl_group = "AcpSkill",
+                    priority = 200,
+                })
+            end
+        end
     end
 
     local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.undotree).seq_cur end
