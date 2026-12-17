@@ -7,13 +7,13 @@
 - Stream agent text chunks into the transcript and finish the turn on `stopReason`.
 - Render tool calls as folded `<!-- [label] detail [status] -->` rows, expanding/collapsing and showing status changes.
 - Render agent-injected system notifications as `<!-- System notification · ... -->` notes.
-- Queue a prompt sent while a turn is in flight and flush it when the turn ends.
+- Steer a prompt sent while a turn is active when the agent advertises `_meta.steering.supported`: send `_session/steering`, show it pending as `N steer`, then insert the local user row when injected. Fall back to the normal queue (`N queue`) when unsupported, errored, or `promptRequired`/`noRunningTurn`, and flush via `session/prompt` after the turn ends. In-flight steer rows reject edit/recall with a notice until they settle.
 
 ## How to get to it (user POV)
 
 1. Open Neovim in the repo with a configured harness; run `:Acp mock`.
 2. Press `i` on the draft, type the message, press `<Esc>`, then `:w` (or `:wq`/write command) to send. The cursor stays in a fresh draft below the transcript.
-3. While the agent works, type another message and `:w`; it appears queued and is sent after the current turn ends.
+3. While the agent works, type another message and `:w`. With steering advertised it shows as `N steer` and is injected into the running turn; with the default mock (no steering capability) it shows as `N queue` and is sent after the current turn ends.
 4. Tool rows appear as folded comment lines; use native fold keys (`za`, `zo`, `zc`, `zR`, `zM`) to open/close them. Normal-mode `<CR>` keeps native cursor movement and does not toggle folds (see keymaps feature).
 
 ## Driving it with coterie-verify
@@ -45,6 +45,8 @@ $V buf chat1 /tmp/coterie-verify/chat1/evidence/tool-buf.json
 ```
 
 System notification round trip: send a prompt containing `[[mock:notification]]`, then confirm the buffer contains `<!-- System notification · System notification · kind: shell · status: success · title: Test task -->` (or the exact rendered line from `$V buf`). Queued prompt: create `/tmp/coterie-verify/chat1/scenarios/slow.json` with a `sleep_ms: 1500` then an `agent_message_chunk`, send `[[mock:slow]] first`, immediately send `second`, capture the buffer showing the queued row, then wait for both replies.
+
+Steering prompt: create `/tmp/coterie-verify/<name>/scenarios/steering.supported` before `:Acp mock`, optionally write `steering.delay_ms` (for example `1500`) to hold the pending state, and use a slow scenario so the first turn stays active. Send the first prompt, wait for `info().busy`, send `second`, capture `vim.wo.winbar` showing `1 steer` and the buffer pending row, then wait for `info().queue == 0` and capture the steered user row in the transcript. `agent.log` must contain one `_session/steering` for `second`, no second `session/prompt` for it, and one injected result. Fallback: add `steering.force_prompt_required` or `steering.force_error` instead, capture `1 queue`, and confirm the fallback text is later sent in a `session/prompt`. The default mock (no `steering.supported` marker) covers unsupported-capability queue fallback with `1 queue`.
 
 ## Gotchas
 

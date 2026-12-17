@@ -116,7 +116,7 @@ end
 function M.row_editable(state, row)
     if state.rewind_pending or state.read_only then return false end
     if state.inline_edit then return false end
-    if state.queue_rows and state.queue_rows[row] then return true end
+    if state.queue_rows and state.queue_rows[row] then return state.queue_rows[row].steer_state == nil end
     if state.user_rows and state.user_rows[row] and M.user_edit_supported(state) then return true end
     return false
 end
