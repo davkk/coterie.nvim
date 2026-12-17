@@ -53,6 +53,7 @@ local function new_session(on_wipe, on_sessions)
     local flush_prompts
     local maybe_track_background
     local tool_subagent
+    local tool_skill
     local find_child
     local apply_session_update
     local handle_child_notification
@@ -694,6 +695,7 @@ local function new_session(on_wipe, on_sessions)
         end
         if update.kind ~= nil then block.tool_kind = update.kind == vim.NIL and nil or update.kind end
         block.subagent = tool_subagent(block)
+        block.skill = tool_skill(block)
         if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
@@ -885,6 +887,13 @@ local function new_session(on_wipe, on_sessions)
             agent = agent,
             description = first_field(raw, { "description", "prompt" }),
         }
+    end
+
+    tool_skill = function(block)
+        local name = block.name and tostring(block.name):lower() or ""
+        local kind = block.tool_kind and tostring(block.tool_kind):lower() or ""
+        local title = block.title and tostring(block.title):lower() or ""
+        return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
     end
 
     local function tool_detail(block, shell, full)
