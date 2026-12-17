@@ -599,10 +599,7 @@ function M.render_lines(env)
         tool_diffs[block] = text or false
         return text
     end
-    local active_blocks = {}
-    for _, block in ipairs(state.blocks) do
-        if not block.pending_local then active_blocks[#active_blocks + 1] = block end
-    end
+    local active_blocks = state.blocks
     local tool_count_at = {}
     local tool_run = {}
     local VISIBLE_TOOL_COUNT = 4
