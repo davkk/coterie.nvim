@@ -10,7 +10,7 @@
 
 ## How to get to it (user POV)
 
-1. Start `:Acp mock`; send a prompt. Buffer name is `acp://mock-<project>-<seq>`.
+1. Start `:Acp mock`; send a prompt. Buffer name is an opaque unique session id, `acp://<session-token>` (e.g. `acp://acp-<pid>-<seq>`), with no harness, project, or worker label.
 2. Run `:Acp new` to open another mock thread in the same window; the first buffer is hidden but still running.
 3. Change model/effort with commands; run `:Acp resume` to see the session list (uses the agent's `session/list`).
 4. Run `:restart`; Neovim restarts and the previous ACP window/session returns resumed.
@@ -49,5 +49,5 @@ For `:restart`, start a fresh instance (`$V launch restart1`), write `/tmp/coter
 - `:restart` is Neovim 0.13+ built-in; it needs a real TUI/session file. The harness socket path is reused after restart, so `$V rpc restart1 ...` may fail briefly during restart; poll with `sleep` before asserting.
 - `:Acp resume` uses `vim.ui.select` (blocking UI) when no session id is passed; in a TUI it opens a picker. Either pass a session id (`:Acp resume <session-id>`) or drive the picker with keys and capture the pane.
 - The mock's `session/list` returns all sessions created in that mock process; after `:Acp new`, two entries exist. Resuming replays nothing from the mock beyond returning `configOptions`; verify the reattached buffer name/status rather than expecting old transcript text.
-- Buffer names are fixed at creation: `acp://<harness>-<project>[-<label>]-<seq>`; the seq comes from the session token, not the mock session id.
+- Buffer names are fixed at creation to the unique controller token: `acp://<session-token>`. They do not encode harness, project, worker name, or ACP session id, and do not change when those change; history stores the same buffer name and restore matches by it.
 - Hidden session buffers remain loaded/listed; `:bd`/`:bw` closes and stops the session, while closing the window keeps it alive.
