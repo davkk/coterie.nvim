@@ -2,7 +2,7 @@
 -- One JSON file under stdpath("state"):
 -- an array of { id, sessionId, title, cwd, harness, cmd, buffer, name, model,
 -- effort, parentAddress, updatedAt } records, most recently updated first.
--- id is the static coterie session id; buffer is acp://<id>.
+-- id is the static coterie session id; buffer is acp://<project>-<id> (or acp://<id> without a project).
 -- updatedAt is epoch seconds.
 -- The file is re-read before every write and replaced atomically, so
 -- concurrent Neovim instances merge instead of clobbering each other

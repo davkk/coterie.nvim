@@ -73,7 +73,7 @@ From a shell outside the spawned job, pass `COTERIE_RPC_SOCKET` and `COTERIE_SES
 
 ```bash
 COTERIE_RPC_SOCKET=/tmp/coterie-verify/demo/nvim.sock \
-COTERIE_SESSION_TOKEN=acp-1234-1 \
+COTERIE_SESSION_TOKEN=6cbfff7aba70 \
 bin/nvim-agent-rpc list
 ```
 

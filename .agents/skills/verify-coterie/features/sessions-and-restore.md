@@ -10,7 +10,7 @@
 
 ## How to get to it (user POV)
 
-1. Start `:Acp mock`; send a prompt. Buffer name is an opaque unique session id, `acp://<id>` (e.g. `acp://acp-3f9a1c2b7d4e`), with no harness, project, or worker label. The same static `id` is recorded in session history (`acp-sessions.json`).
+1. Start `:Acp mock`; send a prompt. Buffer name is `acp://<project>-<id>` (e.g. `acp://coterie-nvim-3f9a1c2b7d4e`), where `<id>` is an opaque unique session id and `<project>` is the cwd root basename; no harness, worker label, or pid is encoded. The same static `id` is recorded in session history (`acp-sessions.json`).
 2. Run `:Acp new` to open another mock thread in the same window; the first buffer is hidden but still running.
 3. Change model/effort with commands; run `:Acp resume` to see the session list (uses the agent's `session/list`).
 4. Run `:restart`; Neovim restarts and the previous ACP window/session returns resumed.
@@ -49,5 +49,5 @@ For `:restart`, start a fresh instance (`$V launch restart1`), write `/tmp/coter
 - `:restart` is Neovim 0.13+ built-in; it needs a real TUI/session file. The harness socket path is reused after restart, so `$V rpc restart1 ...` may fail briefly during restart; poll with `sleep` before asserting.
 - `:Acp resume` uses `vim.ui.select` (blocking UI) when no session id is passed; in a TUI it opens a picker. Either pass a session id (`:Acp resume <session-id>`) or drive the picker with keys and capture the pane.
 - The mock's `session/list` returns all sessions created in that mock process; after `:Acp new`, two entries exist. Resuming replays nothing from the mock beyond returning `configOptions`; verify the reattached buffer name/status rather than expecting old transcript text.
-- Buffer names are fixed at creation to the static coterie session id: `acp://<id>`. They do not encode harness, project, worker name, ACP session id, or process pid, and do not change when those change. History stores `id` and `buffer`; restore matches by buffer name and reuses `id`, so restored sessions keep the same id and buffer name across restarts.
+- Buffer names are fixed at creation to `acp://<project>-<id>` (or `acp://<id>` if no project). They do not encode harness, worker name, ACP session id, or process pid, and do not change when those change. History stores `id` and `buffer`; restore matches by buffer name and reuses `id`, so restored sessions keep the same id and buffer name across restarts.
 - Hidden session buffers remain loaded/listed; `:bd`/`:bw` closes and stops the session, while closing the window keeps it alive.
