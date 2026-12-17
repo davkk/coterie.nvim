@@ -11,7 +11,7 @@
 - [x] show full command, do not escape/remove double dash in flags in shell tool call lines
 - [x] K hover closing when new toolcall comes in and folds
 - [ ] rewrite queued inline instead of populating message box
-- [ ] table renderer truncates cell content (may split inline markdown like backticks and break treesitter highlighting afterwards)
+- [x] table renderer truncates cell content (may split inline markdown like backticks and break treesitter highlighting afterwards)
 - [ ] close connection on :restart (verify if done fully)
 - [ ] hide thinking indicator completely. sending prompt should not move the screen until the response/tool calls arrive. it should only color the bg of prompt as it does now
 - [ ] view subagents working somehow if the agent decides to spawn builtin
