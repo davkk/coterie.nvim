@@ -15,6 +15,7 @@ local function render() return require "acp.render" end
 local function comment_safe(text) return render().comment_safe(text) end
 local function view() return require "acp.view" end
 local function transport() return require "acp.transport" end
+local function rpc() return require "acp_rpc" end
 
 local function normalize_cwd(path) return config.normalize_cwd(path) end
 local function harness_command(name) return config.harness_command(name) end
@@ -4364,6 +4365,7 @@ local function new_session(on_wipe, on_sessions)
         end)
         local job = vim.fn.jobstart(cmd, {
             cwd = state.cwd,
+            env = rpc().job_env(state.token, state.name),
             stdout_buffered = false,
             stderr_buffered = false,
             on_stdout = function(_, data) on_line(data) end,
