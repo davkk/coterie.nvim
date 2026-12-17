@@ -14,8 +14,6 @@ local function ensure_hl()
         "AcpWinbarHarness",
         "AcpWinbarModel",
         "AcpWinbarEffort",
-        "AcpWinbarCwd",
-        "AcpWinbarBranch",
         "AcpWinbarSep",
     }
     for _, name in ipairs(defs) do
@@ -74,43 +72,6 @@ function M.activity(info, frame_idx)
     return table.concat(pieces, " ")
 end
 
-local function take_tail(s, n)
-    if n <= 0 then return "" end
-    return vim.fn.strcharpart(s, vim.fn.strchars(s) - n, n)
-end
-
-local function fit_branch(branch, budget)
-    if not branch or branch == "" or budget <= 0 then return "" end
-    if vim.api.nvim_strwidth(branch) <= budget then return branch end
-    if budget == 1 then return "…" end
-    return "…" .. take_tail(branch, budget - 1)
-end
-
-local function display_path(path)
-    local home = vim.fn.expand "~"
-    if home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then
-        return "~" .. path:sub(#home + 1)
-    end
-    return path
-end
-
-local function fit_path(path, budget)
-    if not path or path == "" or budget <= 0 then return "" end
-    local rel = display_path(path)
-    if vim.api.nvim_strwidth(rel) <= budget then return rel end
-    if budget == 1 then return "<" end
-    local keep = budget - 1
-    local out, used = {}, 0
-    local chars = vim.fn.split(rel, "\\zs")
-    for i = #chars, 1, -1 do
-        local cw = vim.api.nvim_strwidth(chars[i])
-        if used + cw > keep then break end
-        table.insert(out, 1, chars[i])
-        used = used + cw
-    end
-    return "<" .. table.concat(out)
-end
-
 local function plain_width(s)
     return vim.api.nvim_strwidth((s:gsub("%%#.-#", ""):gsub("%%%%", "%%")))
 end
@@ -126,50 +87,8 @@ local function config_width(parts)
     return w
 end
 
-local function build_place(info, budget)
-    local cwd = info.cwd or ""
-    local branch = info.branch or ""
-    if budget <= 0 or (cwd == "" and branch == "") then return "", 0 end
-    local pref = cwd ~= "" and display_path(cwd) or ""
-    local branch_full_w = vim.api.nvim_strwidth(branch)
-    local need = vim.api.nvim_strwidth(pref)
-        + (branch_full_w > 0 and (SEP_W + branch_full_w) or 0)
-    local cwd_disp, branch_disp
-    if need <= budget then
-        cwd_disp, branch_disp = pref, branch
-    else
-        local branch_budget = 0
-        if branch ~= "" then
-            branch_budget = math.min(branch_full_w, math.max(4, math.floor(budget * 0.35)))
-            if budget < 10 then
-                branch_budget = math.min(branch_full_w, math.max(0, budget - 4))
-            end
-        end
-        local cwd_budget = budget - (branch ~= "" and (SEP_W + branch_budget) or 0)
-        if cwd_budget < 1 then
-            cwd_budget = math.min(budget, 1)
-            branch_budget = math.max(0, budget - cwd_budget - SEP_W)
-        end
-        cwd_disp = fit_path(cwd, cwd_budget)
-        branch_disp = fit_branch(branch, branch_budget)
-    end
-    local pieces = {}
-    local plain = 0
-    if cwd_disp ~= "" then
-        pieces[#pieces + 1] = hl("AcpWinbarCwd", cwd_disp)
-        plain = plain + vim.api.nvim_strwidth(cwd_disp)
-    end
-    if branch_disp ~= "" then
-        if plain > 0 then plain = plain + SEP_W end
-        pieces[#pieces + 1] = hl("AcpWinbarBranch", branch_disp)
-        plain = plain + vim.api.nvim_strwidth(branch_disp)
-    end
-    return table.concat(pieces, hl("AcpWinbarSep", " · ")), plain
-end
-
 --- Full winbar statusline string.
---- info: { activity, queued, status, harness, model, model_short, effort,
----         cwd (full path), branch, width }
+--- info: { activity, queued, status, subagents, harness, model, model_short, effort, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
@@ -181,12 +100,7 @@ function M.render(info, frame_idx)
     local note = M.note(info)
     local activity_sep = note ~= "" and hl("AcpWinbarSep", " · ") or " "
     local activity_sep_w = note ~= "" and SEP_W or 1
-    local config_parts = {}
-    if info.harness and info.harness ~= "" then config_parts[#config_parts + 1] = info.harness end
-    if info.model and info.model ~= "" then config_parts[#config_parts + 1] = info.model end
-    if info.effort and info.effort ~= "" then config_parts[#config_parts + 1] = info.effort end
 
-    local want_place = (info.cwd and info.cwd ~= "") or (info.branch and info.branch ~= "")
     local model_full = info.model
     local model_short = info.model_short or model_full
     local attempts = {}
@@ -205,7 +119,7 @@ function M.render(info, frame_idx)
     attempt(info.harness, model_short, nil)
     attempt(nil, model_short, nil)
 
-    local chosen, chosen_place, chosen_place_w
+    local chosen
     for _, a in ipairs(attempts) do
         local parts = {}
         if a.harness and a.harness ~= "" then parts[#parts + 1] = a.harness end
@@ -213,34 +127,12 @@ function M.render(info, frame_idx)
         if a.effort and a.effort ~= "" then parts[#parts + 1] = a.effort end
         local cw = config_width(parts)
         local left_w = activity_w + (cw > 0 and (activity_sep_w + cw) or 0)
-        local avail = width > 0 and (width - left_w) or math.huge
-        local pb = avail - ((want_place and width > 0) and 1 or 0)
-        if not want_place then
-            if width == 0 or left_w <= width then
-                chosen, chosen_place, chosen_place_w = a, "", 0
-                break
-            end
-        elseif width == 0 or pb >= 4 then
-            local rendered, pw = build_place(info, pb)
-            local total = left_w + (left_w > 0 and pw > 0 and 1 or 0) + pw
-            if width == 0 or total <= width then
-                chosen, chosen_place, chosen_place_w = a, rendered, pw
-                break
-            end
+        if width == 0 or left_w <= width then
+            chosen = a
+            break
         end
     end
-    if not chosen then
-        local a = attempts[#attempts]
-        local parts = {}
-        if a.harness and a.harness ~= "" then parts[#parts + 1] = a.harness end
-        if a.model and a.model ~= "" then parts[#parts + 1] = a.model end
-        if a.effort and a.effort ~= "" then parts[#parts + 1] = a.effort end
-        local cw = config_width(parts)
-        local left_w = activity_w + (cw > 0 and (activity_sep_w + cw) or 0)
-        local avail = width > 0 and math.max(0, width - left_w - 1) or math.huge
-        local rendered, pw = build_place(info, avail)
-        chosen, chosen_place, chosen_place_w = a, rendered, pw
-    end
+    chosen = chosen or attempts[#attempts]
 
     local config = {}
     if chosen.harness and chosen.harness ~= "" then
@@ -255,12 +147,6 @@ function M.render(info, frame_idx)
     local left = activity_str
     if #config > 0 then
         left = left .. activity_sep .. table.concat(config, hl("AcpWinbarSep", " · "))
-    end
-    if chosen_place ~= "" then
-        if left ~= "" then
-            return left .. "%=" .. chosen_place
-        end
-        return "%=" .. chosen_place
     end
     return left
 end

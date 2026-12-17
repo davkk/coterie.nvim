@@ -2,18 +2,18 @@
 
 ## Sub-features
 
-- Winbar shows activity first, then right-side `harness · model · effort │ cwd@branch*`.
+- Winbar shows only the left side: activity first, then `harness · model · effort` (no cwd/branch on the right).
 - Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; queued/editing states show text.
 - Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
-- Thinking state shows an inline virtual `<!-- thinking... -->` placeholder above the draft; sending a prompt does not scroll the transcript until content arrives.
+- Thinking state shows no visible placeholder row; sending a prompt does not scroll the transcript until content arrives.
 - Prompt background highlight changes while busy without adding indicator text.
 
 ## How to get to it (user POV)
 
-1. Start `:Acp mock` in a TUI. Look at the winbar: `harness · model · effort` and `cwd · branch` on the right.
+1. Start `:Acp mock` in a TUI. Look at the winbar: `harness · model · effort` on the left (no right-side cwd/branch).
 2. Send a prompt and watch the left busy indicator while the agent works.
 3. Run `:Acp model mock-large` or `:Acp effort high` and watch the winbar update.
-4. With `[[mock:thinking]]` the agent waits before replying; the thinking placeholder and winbar busy state are visible during the pause.
+4. With `[[mock:thinking]]` the agent waits before replying; the winbar busy state is visible during the pause.
 
 ## Driving it with coterie-verify
 

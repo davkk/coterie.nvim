@@ -2777,16 +2777,6 @@ local function new_session(on_wipe, on_sessions)
         return table.concat(lines, "\n"), entries
     end
 
-    local git_cache = {}
-
-    local function git_branch(cwd)
-        if git_cache[cwd] ~= nil then return git_cache[cwd] end
-        local branch = vim.fn.systemlist({ "git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD" })[1]
-        if not branch or branch == "" or branch == "HEAD" then branch = nil end
-        git_cache[cwd] = branch or false
-        return branch
-    end
-
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local kind = "idle"
@@ -2804,7 +2794,6 @@ local function new_session(on_wipe, on_sessions)
             status_text = ("%d queued"):format(queued)
         end
         local model = option_label(model_option())
-        local branch = state.cwd and git_branch(state.cwd) or nil
         return {
             activity = kind,
             status = status_text,
@@ -2814,8 +2803,6 @@ local function new_session(on_wipe, on_sessions)
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
             effort = reasoning_label(),
-            cwd = state.cwd,
-            branch = branch or nil,
             width = width,
         }
     end
