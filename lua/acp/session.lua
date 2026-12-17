@@ -39,7 +39,6 @@ local NS_QUEUE = vim.api.nvim_create_namespace "acp_queue"
 local NS_USER = vim.api.nvim_create_namespace "acp_user"
 local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
-local NS_EDIT = vim.api.nvim_create_namespace "acp_edit"
 
 local function new_session(on_wipe, on_sessions)
     local M = {}
@@ -2975,31 +2974,6 @@ local function new_session(on_wipe, on_sessions)
 
     sync_rule = function(buf)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
-        vim.api.nvim_buf_clear_namespace(buf, NS_EDIT, 0, -1)
-        local edit = state.inline_edit
-        if edit and edit.first and edit.first >= 0 then
-            local line_count = vim.api.nvim_buf_line_count(buf)
-            if edit.first < line_count then
-                local count = math.max(1, edit.nlines or #edit.lines)
-                local last = math.min(line_count, edit.first + count)
-                local cue = {
-                    virt_lines = { { { "[Editing message · :w save · Esc cancel]", "AcpHint" } } },
-                }
-                if edit.first == 0 then
-                    -- Neovim clips virt_lines_above on the first buffer line, so put the cue below instead.
-                    vim.api.nvim_buf_set_extmark(buf, NS_EDIT, math.max(0, last - 1), 0, cue)
-                else
-                    cue.virt_lines_above = true
-                    vim.api.nvim_buf_set_extmark(buf, NS_EDIT, edit.first, 0, cue)
-                end
-                for row = edit.first, last - 1 do
-                    vim.api.nvim_buf_set_extmark(buf, NS_EDIT, row, 0, {
-                        line_hl_group = "AcpEdit",
-                        priority = 100,
-                    })
-                end
-            end
-        end
         local start = state.queue_start or draft_range(buf)
         if start >= vim.api.nvim_buf_line_count(buf) then return end
         local virt_lines = { {} }
@@ -4312,7 +4286,7 @@ local function new_session(on_wipe, on_sessions)
             set_lines(state.buf, 0, -1, { "" })
             state.composer_mark = nil
             state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER, NS_EDIT } do
+            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER } do
                 vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
             end
             mark_composer(state.buf, 0)
@@ -4486,7 +4460,7 @@ local function new_session(on_wipe, on_sessions)
             set_lines(state.buf, 0, -1, { "" })
             state.composer_mark = nil
             state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER, NS_EDIT } do
+            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER } do
                 vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
             end
             mark_composer(state.buf, 0)
