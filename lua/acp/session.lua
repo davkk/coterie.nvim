@@ -2600,6 +2600,18 @@ local function new_session(on_wipe, on_sessions)
         ))
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-image)", function() M.paste_image() end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-clipboard)", function() M.paste_clipboard() end, opts)
+        for _, key in ipairs { "p", "P" } do
+            vim.keymap.set("n", key, function()
+                if not state.rewind_pending then
+                    local mime, data = clipboard_image()
+                    if mime then
+                        M.attach_image_data(mime, data)
+                        return ""
+                    end
+                end
+                return key
+            end, vim.tbl_extend("force", opts, { expr = true, desc = "acp: attach clipboard image or paste" }))
+        end
         vim.keymap.set(
             "n",
             "K",
