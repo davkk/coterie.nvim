@@ -31,7 +31,6 @@ function M.new()
         prompt_queue = {},
         queue_rows = {},
         queue_start = nil,
-        queue_edit = nil,
         undo_floor = 0,
         render_undo = {},
         prompt_in_flight = false,

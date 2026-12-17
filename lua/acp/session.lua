@@ -1848,15 +1848,6 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if closed or not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return end
         vim.api.nvim_buf_clear_namespace(buf, NS_INPUT, 0, -1)
-        local start, finish = draft_range(buf)
-        local placeholder = state.queue_edit and "Queued message…"
-        if placeholder and finish == start + 1 and vim.api.nvim_buf_get_lines(buf, start, finish, false)[1] == "" then
-            vim.api.nvim_buf_set_extmark(buf, NS_INPUT, start, 0, {
-                virt_text = { { placeholder, "AcpHint" } },
-                virt_text_pos = "inline",
-                priority = 200,
-            })
-        end
     end
 
     local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.undotree).seq_cur end
@@ -1896,49 +1887,73 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function edit_queued(item)
-        if not queue_index(item) then return end
-        if
-            state.rewind_pending
-            or state.inline_edit
-            or (state.queue_edit and state.queue_edit.item ~= item)
-        then
+        local index = queue_index(item)
+        if not index then return false end
+        if state.rewind_pending then return false end
+        if state.inline_edit then
+            if state.inline_edit.queue_item == item then
+                local first, last = inline_range()
+                if first and last then
+                    local row = vim.api.nvim_win_get_cursor(0)[1]
+                    if row < first + 1 or row > last then
+                        local target_row = math.max(first + 1, math.min(last, row))
+                        vim.api.nvim_win_set_cursor(0, { target_row, 0 })
+                    end
+                    sync_editability(state.buf)
+                end
+                return true
+            end
             vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
-            return
+            return false
         end
-        if not state.queue_edit then
-            state.queue_edit = {
-                item = item,
-                lines = draft_lines(),
-                attachments = state.attachments,
-                modified = vim.bo[state.buf].modified,
-            }
-            replace_draft(vim.split(item.text, "\n", { plain = true }), vim.list_slice(item.attachments or {}))
-            M.render()
+        if state.read_only then
+            vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
+            return false
         end
-        focus_prompt()
-    end
-
-    local function finish_queue_edit()
-        local edit = state.queue_edit
-        state.queue_edit = nil
-        replace_draft(edit.lines, edit.attachments)
-        vim.bo[state.buf].modified = edit.modified
-        flush_prompts()
+        local lines = vim.split(item.text or "", "\n", { plain = true })
+        if #lines == 0 then lines = { "" } end
+        local attachments = {}
+        for _, att in ipairs(item.attachments or {}) do
+            local copy = vim.tbl_extend("force", {}, att)
+            copy._img_id = nil
+            attachments[#attachments + 1] = copy
+        end
+        state.inline_edit = {
+            queue_item = item,
+            lines = lines,
+            nlines = #lines,
+            attachments = attachments,
+            original = item.text or "",
+            undo_floor = undo_sequence(state.buf),
+        }
+        machine().dispatch(state, "edit_start")
         M.render()
+        state.undo_floor = undo_sequence(state.buf)
+        state.render_undo = {}
+        state.inline_edit.undo_floor = state.undo_floor
+        local first, last = inline_range()
+        if first and last then
+            local row = vim.api.nvim_win_get_cursor(0)[1]
+            if row < first + 1 or row > last then
+                local target_row = math.max(first + 1, math.min(last, row))
+                vim.api.nvim_win_set_cursor(0, { target_row, 0 })
+            end
+        end
+        sync_editability(state.buf)
+        return true
     end
 
     local function recall_queued(item)
         local index = queue_index(item)
         if not index then return end
-        local edit = state.queue_edit
-        if state.rewind_pending or state.inline_edit or (edit and edit.item ~= item) then
+        if state.rewind_pending or state.inline_edit then
             vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
             return
         end
-        local draft = edit and edit.lines or draft_lines()
-        local restored = edit and draft_lines() or vim.split(item.text, "\n", { plain = true })
-        local attachments = vim.list_slice((edit and state.attachments or item.attachments) or {})
-        vim.list_extend(attachments, edit and edit.attachments or state.attachments)
+        local draft = draft_lines()
+        local restored = vim.split(item.text or "", "\n", { plain = true })
+        local attachments = vim.list_slice(item.attachments or {})
+        vim.list_extend(attachments, state.attachments)
         if vim.deep_equal(restored, { "" }) then
             restored = draft
         elseif not vim.deep_equal(draft, { "" }) then
@@ -1946,7 +1961,6 @@ local function new_session(on_wipe, on_sessions)
             vim.list_extend(restored, draft)
         end
         table.remove(state.prompt_queue, index)
-        state.queue_edit = nil
         replace_draft(restored, attachments)
         flush_prompts()
         M.render()
@@ -2025,11 +2039,7 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if not text:match "%S" and #state.attachments == 0 then return end
         local attachments = state.attachments
-        if state.queue_edit then
-            local item = state.queue_edit.item
-            item.text, item.attachments = text, attachments
-            finish_queue_edit()
-        elseif M.ask(text, attachments) then
+        if M.ask(text, attachments) then
             clear_draft()
         end
     end
@@ -2046,6 +2056,15 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         local attachments = edit.attachments
         if not text:match "%S" and #(attachments or {}) == 0 then return end
+        if edit.queue_item then
+            edit.queue_item.text = text
+            edit.queue_item.attachments = attachments
+            state.inline_edit = nil
+            machine().dispatch(state, "edit_cancel")
+            flush_prompts()
+            M.render()
+            return
+        end
         if state.prompt_in_flight or state.status ~= "ready" or #state.prompt_queue > 0 then
             edit.queued_rewind = true
             if vim.api.nvim_get_mode().mode:match "^[iR]" then vim.cmd "stopinsert" end
@@ -2066,7 +2085,9 @@ local function new_session(on_wipe, on_sessions)
 
     cancel_inline_edit = function()
         if state.rewind_pending then return end
-        if not state.inline_edit then return end
+        local edit = state.inline_edit
+        if not edit then return end
+        local was_queued = edit.queue_item ~= nil
         state.inline_edit = nil
         machine().dispatch(state, "edit_cancel")
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
@@ -2076,6 +2097,10 @@ local function new_session(on_wipe, on_sessions)
             vim.bo[state.buf].undolevels = undolevels
             state.undo_floor = undo_sequence(state.buf)
             state.render_undo = {}
+        end
+        if was_queued then
+            flush_prompts()
+            if state.buf and vim.api.nvim_buf_is_valid(state.buf) then M.render() end
         end
     end
 
@@ -2212,7 +2237,7 @@ local function new_session(on_wipe, on_sessions)
         local function edit_at_cursor()
             local queued = queued_at_cursor()
             if queued then
-                edit_queued(queued)
+                if edit_queued(queued) and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
                 return
             end
             if M.edit_turn(user_turn_at_cursor()) and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
@@ -2220,7 +2245,13 @@ local function new_session(on_wipe, on_sessions)
         local function enter_inline_at_cursor()
             if state.inline_edit then return true end
             if state.read_only or state.rewind_pending then return false end
-            if in_draft() or queued_at_cursor() or pending_card_under_cursor() then return false end
+            if in_draft() or pending_card_under_cursor() then return false end
+            local queued = queued_at_cursor()
+            if queued then
+                if not edit_queued(queued) then return false end
+                sync_editability(buf)
+                return true
+            end
             local turn = user_turn_at_cursor()
             if not turn then return false end
             if not M.edit_turn(turn) then return false end
@@ -2234,10 +2265,6 @@ local function new_session(on_wipe, on_sessions)
             M.rewind_from(target)
         end
         M.cancel_edit = function()
-            if state.queue_edit then
-                finish_queue_edit()
-                return
-            end
             if state.inline_edit then
                 cancel_inline_edit()
                 return
@@ -2264,12 +2291,6 @@ local function new_session(on_wipe, on_sessions)
             if state.inline_edit then
                 vim.schedule(function()
                     if state.inline_edit and not state.rewind_pending then cancel_inline_edit() end
-                end)
-                return ""
-            end
-            if state.queue_edit then
-                vim.schedule(function()
-                    if state.queue_edit then finish_queue_edit() end
                 end)
                 return ""
             end
@@ -2630,7 +2651,7 @@ local function new_session(on_wipe, on_sessions)
             kind = "working"
         end
         local status_text = nil
-        if state.queue_edit or state.inline_edit then
+        if state.inline_edit then
             status_text = "editing"
         elseif queued > 0 then
             status_text = ("%d queued"):format(queued)
@@ -2752,9 +2773,21 @@ local function new_session(on_wipe, on_sessions)
         end
         local queue_start = #lines
         local queue_rows = {}
+        local editing_queue = state.inline_edit and state.inline_edit.queue_item
         for _, item in ipairs(state.prompt_queue) do
             local start = #lines
-            if item.text ~= "" then vim.list_extend(lines, vim.split(item.text, "\n", { plain = true })) end
+            if item == editing_queue then
+                local qlines = state.inline_edit.lines
+                if #qlines == 0 then qlines = { "" } end
+                vim.list_extend(lines, qlines)
+                local count = #qlines
+                state.inline_edit.first = start
+                state.inline_edit.nlines = count
+                state.inline_edit.render_first = start
+                state.inline_edit.render_count = count
+            elseif item.text ~= "" then
+                vim.list_extend(lines, vim.split(item.text, "\n", { plain = true }))
+            end
             for _ in ipairs(item.attachments or {}) do
                 lines[#lines + 1] = "[Image]"
             end
@@ -3118,7 +3151,6 @@ local function new_session(on_wipe, on_sessions)
         state.prompt_queue = {}
         state.queue_rows = {}
         state.queue_start = nil
-        state.queue_edit = nil
         state.inline_edit = nil
         state.rewind_pending = nil
         state.prompt_in_flight = false
@@ -3465,9 +3497,8 @@ local function new_session(on_wipe, on_sessions)
 
     local function execute_queued_rewind()
         local edit = state.inline_edit
-        if not edit or not edit.queued_rewind or state.rewind_pending then return false end
+        if not edit or not edit.block or not edit.queued_rewind or state.rewind_pending then return false end
         if state.prompt_in_flight or state.status ~= "ready" or #state.prompt_queue > 0 then return false end
-        if state.queue_edit then return false end
         submit_inline_edit()
         return state.rewind_pending ~= nil
     end
@@ -3477,9 +3508,10 @@ local function new_session(on_wipe, on_sessions)
         if execute_queued_rewind() then return end
         if #state.prompt_queue == 0 then return end
         local take = #state.prompt_queue
-        if state.queue_edit then
+        local editing_queue = state.inline_edit and state.inline_edit.queue_item
+        if editing_queue then
             for i, queued_item in ipairs(state.prompt_queue) do
-                if queued_item == state.queue_edit.item then
+                if queued_item == editing_queue then
                     take = i - 1
                     break
                 end
@@ -3684,10 +3716,6 @@ local function new_session(on_wipe, on_sessions)
                 end
                 return true
             end
-            vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
-            return false
-        end
-        if state.queue_edit then
             vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
             return false
         end
@@ -3904,7 +3932,6 @@ local function new_session(on_wipe, on_sessions)
         state.inline_edit = nil
         state.queue_rows = {}
         state.queue_start = nil
-        state.queue_edit = nil
         state.children = {}
         state.background_tasks = {}
         state.async_tasks = {}
@@ -4087,7 +4114,6 @@ local function new_session(on_wipe, on_sessions)
         state.prompt_queue = {}
         state.queue_rows = {}
         state.queue_start = nil
-        state.queue_edit = nil
         state.undo_floor = 0
         state.render_undo = {}
         state.prompt_in_flight = false
@@ -4876,8 +4902,26 @@ local function new_session(on_wipe, on_sessions)
                             expected[#expected + 1] = state.transcript[i]
                         end
                         if vim.deep_equal(expected, buffer_transcript) then
+                            local old_count = edit.render_count
                             state.transcript = expected
                             edit.render_count = #edit.lines
+                            if edit.queue_item and old_count and old_count ~= #edit.lines then
+                                local base = edit.render_first
+                                local old_end = base + old_count
+                                local delta = #edit.lines - old_count
+                                local rows = {}
+                                for row, item in pairs(state.queue_rows) do
+                                    if row <= base then
+                                        rows[row] = item
+                                    elseif row > old_end then
+                                        rows[row + delta] = item
+                                    end
+                                end
+                                for row = base + 1, base + #edit.lines do
+                                    rows[row] = edit.queue_item
+                                end
+                                state.queue_rows = rows
+                            end
                             sync_rule(buf)
                             sync_winbar(buf)
                             sync_editability(buf)
