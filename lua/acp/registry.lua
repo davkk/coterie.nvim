@@ -265,6 +265,17 @@ for _, method in ipairs {
     M[method] = function(...) return selected()[method](...) end
 end
 
+function M.cancel_question()
+    local current = vim.api.nvim_get_current_buf()
+    local ok, elic = pcall(require, "acp.elicitation")
+    if ok and type(elic.cancel_buffer) == "function" then
+        if elic.cancel_buffer(current) then return true end
+    end
+    local session = selected()
+    if type(session.cancel_question) == "function" then return session.cancel_question() end
+    return false
+end
+
 function M.sidebar_sessions()
     local out = {}
     for _, session in ipairs(sessions) do

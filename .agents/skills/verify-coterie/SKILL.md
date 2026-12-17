@@ -82,6 +82,8 @@ For anything else write a scenario JSON file into the instance's `scenarios/` di
 
 `update` is sent verbatim as `params.update` of a `session/update` notification for the session. `permission` sends `session/request_permission` to Neovim and waits for its reply. `sleep_ms` pauses. Steps run in a background thread, so `session/cancel` still works while sleeping. Without an explicit `respond` step the prompt gets `{"stopReason": "end_turn"}`. Example: `/tmp/coterie-verify/t1/scenarios/slow.json` then prompt `[[mock:slow]] ...`.
 
+Elicitation steps: `{"elicitation": {"message": "...", "requestedSchema": {...}}}` sends `elicitation/create` and waits for the client reply (stored in `ctx.last_response`; optional `timeout`, `key`, `cancel_after_ms`, `omit_mode`, `omit_requested_schema`, `omit_session_id`). `elicitation_send` / `elicitation_wait` send and wait separately so multiple requests can be queued. `cancel_request` sends `$/cancel_request` for a stored request key. `echo_response` emits the last response as agent text (string prefix or `{prefix, template, path, field}`). `branch` runs nested steps using `{path, equals, then, else}` or `{path, cases, default}`. Client responses are logged in `agent.log` as both `dir: in` and `dir: elicitation_response`.
+
 The mock advertises a model option (`mock-small`, `mock-large`) and an effort option (`low`, `medium`, `high`) so `:Acp model`, `:Acp effort`, and winbar config fields work. The agent log at `/tmp/coterie-verify/<name>/agent.log` records every JSON-RPC message in both directions (`dir: in` from Neovim, `dir: out` from the mock).
 
 Useful direct-drive commands:

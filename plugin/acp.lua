@@ -8,6 +8,7 @@ local SUBCOMMANDS = {
     "diffs",
     "sidebar",
     "reload",
+    "question",
     "help",
 }
 
@@ -69,6 +70,12 @@ local function complete(arglead, cmdline, _)
             if vim.startswith(value, lead) then out[#out + 1] = value end
         end
         return out
+    elseif sub == "question" then
+        local out = {}
+        for _, value in ipairs { "cancel" } do
+            if vim.startswith(value, lead) then out[#out + 1] = value end
+        end
+        return out
     end
     return {}
 end
@@ -85,6 +92,7 @@ local function show_help()
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
             ":Acp sidebar             toggle the threads sidebar",
+            ":Acp question cancel     cancel the active agent question",
             ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
@@ -129,6 +137,13 @@ local function run(line)
         vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
     elseif sub == "sidebar" then
         require("acp_sidebar").toggle()
+    elseif sub == "question" then
+        local action = vim.trim(rest):lower()
+        if action == "cancel" then
+            acp.cancel_question()
+        else
+            vim.notify("ACP: usage: :Acp question cancel", vim.log.levels.WARN)
+        end
     elseif sub == "reload" then
         acp.reload()
     elseif sub == "help" then
@@ -163,11 +178,15 @@ vim.api.nvim_create_autocmd("SessionWritePre", {
     callback = function()
         local ok, restore = pcall(require, "acp.restore")
         if ok then pcall(restore.refresh_history) end
+        local qok, elic = pcall(require, "acp.elicitation")
+        if qok then pcall(elic.dismiss_all, "session_write") end
     end,
 })
 vim.api.nvim_create_autocmd("VimLeavePre", {
     group = restore_group,
     callback = function()
+        local qok, elic = pcall(require, "acp.elicitation")
+        if qok then pcall(elic.dismiss_all, "vim_leave") end
         local ok, registry = pcall(require, "acp.registry")
         if ok then pcall(registry.shutdown_agents) end
         local mcp_ok, mcp = pcall(require, "acp_mcp")

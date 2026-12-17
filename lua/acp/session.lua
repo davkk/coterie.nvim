@@ -15,6 +15,7 @@ local function render() return require "acp.render" end
 local function comment_safe(text) return render().comment_safe(text) end
 local function view() return require "acp.view" end
 local function transport() return require "acp.transport" end
+local function elicitation() return require "acp.elicitation" end
 
 local function normalize_cwd(path) return config.normalize_cwd(path) end
 local function harness_command(name) return config.harness_command(name) end
@@ -1815,6 +1816,82 @@ local function new_session(on_wipe, on_sessions)
             vim.schedule(function() handle_server_request(msg) end)
             return
         end
+        if msg.method == "elicitation/create" then
+            local params = type(msg.params) == "table" and msg.params or {}
+            local mgr = state._question_manager
+            if not mgr then
+                mgr = elicitation().new_manager {
+                    state = state,
+                    get_context = function()
+                        return {
+                            agent_info = state.agent_info,
+                            harness = state.harness,
+                            cmd = state.cmd,
+                            name = state.name,
+                            session_title = state.session_title,
+                            session_id = state.session_id,
+                            token = state.token,
+                        }
+                    end,
+                    can_send = function() return transport_job() ~= nil and state.connection ~= nil end,
+                    respond = function(record, result)
+                        local payload = {
+                            jsonrpc = "2.0",
+                            id = record.request_id,
+                            result = result,
+                        }
+                        send_raw(payload)
+                    end,
+                    on_resolved = function(record, result)
+                        local parts = {}
+                        if result.action == "accept" then
+                            local fields = record.doc and record.doc.fields or {}
+                            for _, field in ipairs(fields) do
+                                local value = type(result.content) == "table" and result.content[field.key] or nil
+                                if value ~= nil and value ~= vim.NIL then
+                                    local rendered
+                                    if type(value) == "table" then
+                                        local items = {}
+                                        for _, item in ipairs(value) do items[#items + 1] = tostring(item) end
+                                        rendered = table.concat(items, ", ")
+                                    elseif type(value) == "boolean" then
+                                        rendered = value and "yes" or "no"
+                                    else
+                                        rendered = tostring(value)
+                                    end
+                                    parts[#parts + 1] = tostring(field.title) .. ": " .. rendered
+                                end
+                            end
+                            parts = { "accepted" .. (#parts > 0 and (" — " .. table.concat(parts, "; ")) or "") }
+                        elseif result.action == "decline" then
+                            parts = { "declined" }
+                        else
+                            parts = { "cancelled" }
+                        end
+                        local message = one_line(record.message or "", 120)
+                        local description = message ~= "" and (message .. " — " .. parts[1]) or parts[1]
+                        table.insert(state.blocks, {
+                            kind = "notice",
+                            severity = "info",
+                            title = "Question",
+                            description = description,
+                        })
+                        state.updated_at = os.time()
+                        M.schedule_render()
+                    end,
+                }
+                state._question_manager = mgr
+            end
+            local ok, err = mgr:enqueue(msg, params)
+            if not ok then
+                send_raw {
+                    jsonrpc = "2.0",
+                    id = msg.id,
+                    error = { code = -32602, message = tostring(err) },
+                }
+            end
+            return
+        end
         if msg.method == "mcp/message" then
             local params = type(msg.params) == "table" and msg.params or {}
             local okm, mcp = pcall(require, "acp_mcp")
@@ -1917,8 +1994,56 @@ local function new_session(on_wipe, on_sessions)
         local ok, msg = pcall(vim.json.decode, line)
         if not ok or type(msg) ~= "table" then return end
         local conn = state.connection
+        if msg.method == "$/cancel_request" then
+            local params = type(msg.params) == "table" and msg.params or {}
+            local function cancel()
+                local target_conn = conn or state.connection
+                if elicitation().route_cancel(target_conn, params.requestId) then return end
+                local state_mgr = state._question_manager
+                if state_mgr then state_mgr:cancel_request(params.requestId) end
+            end
+            if vim.in_fast_event() then
+                vim.schedule(cancel)
+            else
+                cancel()
+            end
+            return
+        end
         if msg.method and msg.id ~= nil then
             local params = type(msg.params) == "table" and msg.params or {}
+            if msg.method == "elicitation/create" then
+                local function route()
+                    local view = conn
+                        and conn.views
+                        and type(params.sessionId) == "string"
+                        and conn.views[params.sessionId]
+                        or nil
+                    if not view and params.sessionId == nil and params.requestId ~= nil then
+                        local record = conn
+                            and conn.questions
+                            and conn.questions[elicitation().id_key(params.requestId)]
+                        view = record and record.view or nil
+                    end
+                    if view and view.handle_server_request then
+                        view.handle_server_request(msg)
+                    else
+                        send_raw {
+                            jsonrpc = "2.0",
+                            id = msg.id,
+                            error = {
+                                code = -32602,
+                                message = "unknown elicitation session: " .. tostring(params.sessionId),
+                            },
+                        }
+                    end
+                end
+                if vim.in_fast_event() then
+                    vim.schedule(route)
+                else
+                    route()
+                end
+                return
+            end
             local view = conn and conn.views and params.sessionId and conn.views[params.sessionId] or nil
             local handler = view and view.handle_server_request or handle_server_request
             handler(msg)
@@ -3258,6 +3383,7 @@ local function new_session(on_wipe, on_sessions)
             handle_update = handle_update,
             handle_server_request = handle_server_request,
             on_connection_exit = function()
+                elicitation().dismiss(state, "connection_exit")
                 machine().dispatch(state, "exit")
                 commit_pending_prompt()
                 set_activity(nil)
@@ -4105,6 +4231,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local id = type(target) == "table" and target.sessionId or target
         if type(id) ~= "string" or id == "" then return false end
+        elicitation().dismiss(state, "attach", { action = "decline" })
         local caps = state.agent_capabilities or {}
         local sc = type(caps.sessionCapabilities) == "table" and caps.sessionCapabilities or {}
         local method = caps.loadSession and "session/load" or (type(sc.resume) == "table" and "session/resume" or nil)
@@ -4267,6 +4394,7 @@ local function new_session(on_wipe, on_sessions)
         state.name = opts.name or state.name
         state.harness = opts.harness or state.harness
         state.parent_address = opts.parent_address
+        elicitation().dismiss(state, "start", { action = "decline" })
         state.connection = nil
         state.read_only = false
         state.parent_session_id = nil
@@ -4373,6 +4501,7 @@ local function new_session(on_wipe, on_sessions)
                 local conn = state.connection
                 conn.job = nil
                 state.job = nil
+                elicitation().dismiss(state, "connection_exit")
                 machine().dispatch(state, "exit")
                 commit_pending_prompt()
                 set_activity(nil)
@@ -4418,6 +4547,7 @@ local function new_session(on_wipe, on_sessions)
             protocolVersion = 1,
             clientCapabilities = {
                 _meta = config.harness_client_meta(opts.harness, cmd),
+                elicitation = { form = vim.empty_dict() },
                 session = {
                     compaction = vim.empty_dict(),
                     notices = vim.empty_dict(),
@@ -4737,6 +4867,13 @@ local function new_session(on_wipe, on_sessions)
 
     function M.prompt(text) return M.ask(text) end
 
+    function M.cancel_question()
+        local mgr = state._question_manager
+        if mgr and mgr:cancel_active() then return true end
+        vim.notify("ACP: no pending question", vim.log.levels.INFO)
+        return false
+    end
+
     function M.cancel()
         if state.read_only then
             local caps = state.subagent_capabilities
@@ -4810,6 +4947,7 @@ local function new_session(on_wipe, on_sessions)
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         local buf = state.buf
         local job = conn and conn.job or state.job
+        elicitation().dismiss(state, "stop", { action = "decline" })
         state.prompt_queue = {}
         if not is_child then machine().dispatch(state, "stop") end
         if not is_child and job then release_agent(opts.wait_ms) end
@@ -4997,6 +5135,7 @@ local function new_session(on_wipe, on_sessions)
             failed = state.status == "error" or state.status == "dead",
             phase = state.activity,
             queue = #(state.prompt_queue or {}),
+            questions = elicitation().summary(state),
             turn_seq = state.turn_seq,
             updated_at = state.updated_at,
             started_at = state.started_at,
