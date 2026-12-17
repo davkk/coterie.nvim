@@ -128,6 +128,23 @@ local function new_session(on_wipe, on_sessions)
         return w, h
     end
 
+    local function fit_image_cells(w, h, max_w, max_h)
+        max_w = math.max(1, math.floor(max_w))
+        max_h = math.max(1, math.floor(max_h))
+        local aspect = 2 * (w / h)
+        local cw, ch
+        if max_w / max_h > aspect then
+            ch = max_h
+            cw = math.max(1, math.floor(ch * aspect + 0.5))
+        else
+            cw = max_w
+            ch = math.max(1, math.floor(cw / aspect + 0.5))
+        end
+        cw = math.max(1, math.min(cw, max_w))
+        ch = math.max(1, math.min(ch, max_h))
+        return cw, ch
+    end
+
     local function preview_cells(att, max_w, max_h)
         local raw = att.raw or (att.data and vim.base64.decode(att.data))
         if not raw then return nil end
@@ -3606,50 +3623,55 @@ local function new_session(on_wipe, on_sessions)
             add_system "image preview: invalid PNG"
             return false
         end
-        local max_w, max_h = 60, 16
-        local cw, ch
-        if max_h * 2 * (w / h) > max_w then
-            cw = max_w
-            ch = math.max(1, math.floor(cw * (h / w) / 2 + 0.5))
-        else
-            ch = max_h
-            cw = math.max(1, math.floor(ch * 2 * (w / h) + 0.5))
-        end
-        ch = math.max(1, math.min(ch, max_h))
+        local cw, ch = fit_image_cells(w, h, 60, 16)
         local rows = {}
         for i = 1, ch do
             rows[i] = ""
         end
         local src_win = vim.api.nvim_get_current_win()
-        local buf, win = vim.lsp.util.open_floating_preview(rows, nil, {
+        local opened, buf, win = pcall(vim.lsp.util.open_floating_preview, rows, nil, {
             width = cw,
             height = ch,
             wrap = false,
             title = " image ",
             close_events = {},
         })
-        if not buf or not win then
+        if not opened or not buf or not win then
             add_system "image preview could not open"
             return false
         end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
+        local iw = math.max(1, vim.api.nvim_win_get_width(win))
+        local ih = math.max(1, vim.api.nvim_win_get_height(win))
+        local display_rows = {}
+        for i = 1, ih do
+            display_rows[i] = ""
+        end
         vim.bo[buf].modifiable = true
-        vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, display_rows)
         vim.bo[buf].modifiable = false
+        vim.cmd "redraw"
+        local img_w, img_h = fit_image_cells(w, h, math.min(iw, cw), math.min(ih, ch))
+        local row_off = math.floor((ih - img_h) / 2)
+        local col_off = math.floor((iw - img_w) / 2)
         local sp = vim.fn.screenpos(win, 1, 1)
         local img_row, img_col
-        if sp and sp.row and sp.row > 0 then
+        if sp and sp.row and sp.row > 0 and sp.col and sp.col > 0 then
             img_row, img_col = sp.row, sp.col
         else
             local wpos = vim.api.nvim_win_get_position(win)
-            img_row, img_col = wpos[1] + 2, wpos[2] + 2
+            local cfg = vim.api.nvim_win_get_config(win)
+            local border = type(cfg.border) == "table" and #cfg.border > 0 and 1 or 0
+            img_row, img_col = wpos[1] + 1 + border, wpos[2] + 1 + border
         end
+        img_row = img_row + row_off
+        img_col = img_col + col_off
         local win_zindex = vim.api.nvim_win_get_config(win).zindex or 50
         local ok, img_id = pcall(vim.ui.img.set, raw, {
             row = img_row,
             col = img_col,
-            width = cw,
-            height = ch,
+            width = img_w,
+            height = img_h,
             zindex = win_zindex + 1,
         })
         if not ok then
