@@ -1,14 +1,14 @@
 ## something to explore and think about:
 
-- [ ] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection
+- [ ] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
 - [ ] support question asking from agent
 
 ---
 
 ## regular todos that should be simple
 
-- [ ] display if agent decided to spawn builtin subagent instead
-- [ ] show full command, do not escape/remove double dash in flags in shell tool call lines
+- [x] display if agent decided to spawn builtin subagent instead
+- [x] show full command, do not escape/remove double dash in flags in shell tool call lines
 - [ ] K hover closing when new toolcall comes in and folds
 - [ ] rewrite queued inline instead of populating message box
 - [ ] table renderer truncates cell content (may split inline markdown like backticks and break treesitter highlighting afterwards)
@@ -19,7 +19,7 @@
 - [ ] sometimes highlighting markdown breaks when lots of tool calls (i think) is happening or backticks in the output. treesitter highlighter goes crazy and loses its footing. likely caused by table rendering truncating cell content and splitting inline markdown (e.g. unclosed backticks) so highlighting stays broken afterwards
 - [ ] fix skill autocomplete pum position. sometimes it is off the window, or offset by lines, etc.
 - [ ] highlighting of the skill after slash or at or dollar sign with syntax if possible
-- [ ] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer
+- [ ] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
 - [ ] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
 - [ ] i should be able to view the whole untruncated command/tool call in hover popup window
 
@@ -27,6 +27,7 @@
 
 ## ideas for future
 
+- [ ] it is not clear that the next save will rewind and resend past message that you hit `i` on
 - [ ] after compaction: do not show compaction result, just indicator and allow for hover to view full content
 - [ ] annotation/reply to content tool in the ui after selecting any content in output area
 - [ ] I should be able to switch acp server mid convo along with model etc. with the same separator indicator of switch (+ context handoff?)
