@@ -14,7 +14,7 @@
 - [x] table renderer truncates cell content (may split inline markdown like backticks and break treesitter highlighting afterwards)
 - [x] close connection on :restart (verify if done fully)
 - [x] hide thinking indicator completely. sending prompt should not move the screen until the response/tool calls arrive. it should only color the bg of prompt as it does now
-- [ ] view subagents working somehow if the agent decides to spawn builtin
+- [x] view subagents working somehow if the agent decides to spawn builtin
 - [x] c-v should work natively, not paste into message box. `p`/`P` is for pasting only. or ctrl-shift-v but i guess that is ghostty handling it
 - [ ] sometimes highlighting markdown breaks when lots of tool calls (i think) is happening or backticks in the output. treesitter highlighter goes crazy and loses its footing. likely caused by table rendering truncating cell content and splitting inline markdown (e.g. unclosed backticks) so highlighting stays broken afterwards
 - [ ] fix skill autocomplete pum position. sometimes it is off the window, or offset by lines, etc.
