@@ -4161,7 +4161,7 @@ local function new_session(on_wipe, on_sessions)
                 }
             end
             history.record_many(entries)
-            if on_sessions then on_sessions(items) end
+            if on_sessions then on_sessions(entries) end
             if on_done then on_done(items) end
         end)
         return true
