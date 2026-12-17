@@ -6,74 +6,344 @@ function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
 local comment_safe = M.comment_safe
 
+local function find_backtick_close(s, start_pos, run_len)
+    local n = #s
+    local p = start_pos
+    while p <= n do
+        if s:sub(p, p) == "`" then
+            local q = p
+            while q <= n and s:sub(q, q) == "`" do q = q + 1 end
+            if q - p == run_len then return p, q end
+            p = q
+        else
+            p = p + 1
+        end
+    end
+    return nil
+end
+
+local function find_backtick_close_chars(chars, start_pos, run_len)
+    local n = #chars
+    local p = start_pos
+    while p <= n do
+        if chars[p] == "`" then
+            local q = p
+            while q <= n and chars[q] == "`" do q = q + 1 end
+            if q - p == run_len then return p, q end
+            p = q
+        else
+            p = p + 1
+        end
+    end
+    return nil
+end
+
+local function tokenize_inline(text)
+    local chars = vim.fn.split(text, "\\zs")
+    local tokens, groups, stack = {}, {}, {}
+    local next_group = 0
+    local function add_text(s)
+        if s == "" then return end
+        local last = tokens[#tokens]
+        if last and not last.kind then
+            last.text = last.text .. s
+        else
+            tokens[#tokens + 1] = { text = s }
+        end
+    end
+    local function new_group(marker)
+        next_group = next_group + 1
+        groups[next_group] = marker
+        return next_group
+    end
+    local function add_marker(marker, kind, id)
+        tokens[#tokens + 1] = { text = marker, kind = kind, group = id, marker = marker }
+    end
+    local function is_space(ch) return ch == nil or ch:match "%s" ~= nil end
+    local function is_punct(ch) return ch ~= nil and ch:match "%p" ~= nil end
+    local n = #chars
+    local i = 1
+    while i <= n do
+        local ch = chars[i]
+        if ch == "\\" and i < n then
+            add_text(ch .. chars[i + 1])
+            i = i + 2
+        elseif ch == "`" then
+            local j = i
+            while j <= n and chars[j] == "`" do j = j + 1 end
+            local run = j - i
+            local marker = table.concat(chars, "", i, j - 1)
+            local close_start, close_end = find_backtick_close_chars(chars, j, run)
+            local id = new_group(marker)
+            add_marker(marker, "open", id)
+            if close_start then
+                add_text(table.concat(chars, "", j, close_start - 1))
+                add_marker(marker, "close", id)
+                i = close_end
+            else
+                add_text(table.concat(chars, "", j, n))
+                i = n + 1
+            end
+        elseif ch == "*" or ch == "_" or ch == "~" then
+            local j = i
+            while j <= n and chars[j] == ch do j = j + 1 end
+            local run = j - i
+            local prev_ch = i > 1 and chars[i - 1] or nil
+            local next_ch = j <= n and chars[j] or nil
+            local prev_space, next_space = is_space(prev_ch), is_space(next_ch)
+            local prev_punct, next_punct = is_punct(prev_ch), is_punct(next_ch)
+            local left = not next_space and (not next_punct or prev_space or prev_punct)
+            local right = not prev_space and (not prev_punct or next_space or next_punct)
+            local can_open, can_close = left, right
+            if ch == "_" then
+                can_open = left and (not right or prev_punct)
+                can_close = right and (not left or next_punct)
+            elseif ch == "~" and run < 2 then
+                can_open, can_close = false, false
+            end
+            local consumed = 0
+            while can_close and consumed < run do
+                local top = stack[#stack]
+                if not top or top.char ~= ch then break end
+                local marker_len = #top.marker
+                if consumed + marker_len > run then break end
+                local marker = table.concat(chars, "", i + consumed, i + consumed + marker_len - 1)
+                if marker ~= top.marker then break end
+                add_marker(marker, "close", top.id)
+                stack[#stack] = nil
+                consumed = consumed + marker_len
+            end
+            local remaining = run - consumed
+            if can_open and remaining > 0 then
+                local pos = consumed
+                while remaining > 0 do
+                    local len
+                    if ch == "~" then
+                        if remaining < 2 then break end
+                        len = 2
+                    else
+                        len = remaining >= 2 and 2 or 1
+                    end
+                    local marker = table.concat(chars, "", i + pos, i + pos + len - 1)
+                    local id = new_group(marker)
+                    local token = { text = marker, kind = "open", group = id, marker = marker }
+                    tokens[#tokens + 1] = token
+                    stack[#stack + 1] = { id = id, marker = marker, char = ch, token = token }
+                    pos = pos + len
+                    remaining = remaining - len
+                end
+                if remaining > 0 then add_text(table.concat(chars, "", i + pos, i + pos + remaining - 1)) end
+            elseif remaining > 0 then
+                add_text(table.concat(chars, "", i + consumed, j - 1))
+            end
+            i = j
+        else
+            add_text(ch)
+            i = i + 1
+        end
+    end
+    for _, entry in ipairs(stack) do
+        local token = entry.token
+        token.kind = nil
+        token.group = nil
+        token.marker = nil
+    end
+    return tokens, groups
+end
+
 local function wrap_width(text, width)
     if width <= 0 then return { "" } end
-    if str_width(text) <= width then return { text } end
-    local chunks, cur, cur_space = {}, {}, nil
-    local function flush_chunk()
-        if #cur == 0 then return end
-        local chunk = table.concat(cur)
-        chunks[#chunks + 1] = { text = chunk, space = cur_space, width = str_width(chunk) }
-        cur = {}
-    end
-    for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
-        local is_space = ch:match "%s" ~= nil
-        if cur_space == nil then cur_space = is_space end
-        if is_space ~= cur_space then
-            flush_chunk()
-            cur_space = is_space
-        end
-        cur[#cur + 1] = ch
-    end
-    flush_chunk()
-    local out, line, line_w = {}, {}, 0
-    local function flush_line()
-        out[#out + 1] = table.concat(line)
-        line, line_w = {}, 0
-    end
-    local function append_to_line(text, chunk_w)
-        line[#line + 1] = text
-        line_w = line_w + chunk_w
-    end
-    local pending_space = nil
-    for _, chunk in ipairs(chunks) do
-        if chunk.space then
-            if #line > 0 then pending_space = chunk end
+    if text == "" then return { "" } end
+    local tokens, groups = tokenize_inline(text)
+    local items = {}
+    for _, token in ipairs(tokens) do
+        if token.kind then
+            items[#items + 1] = {
+                text = token.text,
+                open_group = token.kind == "open" and token.group or nil,
+                close_group = token.kind == "close" and token.group or nil,
+            }
         else
-            local space_w = pending_space and pending_space.width or 0
-            if line_w + space_w + chunk.width <= width then
-                if pending_space then append_to_line(pending_space.text, pending_space.width) end
-                append_to_line(chunk.text, chunk.width)
-                pending_space = nil
+            local buf, cur_space = {}, nil
+            local function flush_chunk()
+                if #buf == 0 then return end
+                items[#items + 1] = { text = table.concat(buf), space = cur_space }
+                buf = {}
+            end
+            for _, ch in ipairs(vim.fn.split(token.text, "\\zs")) do
+                local sp = ch:match "%s" ~= nil
+                if cur_space == nil then cur_space = sp end
+                if sp ~= cur_space then
+                    flush_chunk()
+                    cur_space = sp
+                end
+                buf[#buf + 1] = ch
+            end
+            flush_chunk()
+        end
+    end
+    local units, word = {}, {}
+    local function flush_word()
+        if #word == 0 then return end
+        units[#units + 1] = { word = true, items = word }
+        word = {}
+    end
+    for _, item in ipairs(items) do
+        if item.space then
+            flush_word()
+            local last = units[#units]
+            if last and last.space then
+                last.text = last.text .. item.text
             else
-                if #line > 0 then flush_line() end
-                pending_space = nil
-                if chunk.width <= width then
-                    append_to_line(chunk.text, chunk.width)
+                units[#units + 1] = { space = true, text = item.text }
+            end
+        else
+            word[#word + 1] = item
+        end
+    end
+    flush_word()
+    local function clone_stack(source)
+        local copy = {}
+        for idx, entry in ipairs(source) do copy[idx] = entry end
+        return copy
+    end
+    local function stack_after(source, items_list)
+        local st, copied = source, false
+        for _, item in ipairs(items_list) do
+            if item.open_group or item.close_group then
+                if not copied then
+                    st = clone_stack(source)
+                    copied = true
+                end
+                if item.open_group then
+                    st[#st + 1] = { id = item.open_group, marker = groups[item.open_group] }
                 else
-                    local part, part_w = {}, 0
-                    for _, ch in ipairs(vim.fn.split(chunk.text, "\\zs")) do
-                        local cw = str_width(ch)
-                        if part_w + cw > width and #part > 0 then
-                            out[#out + 1] = table.concat(part)
-                            part, part_w = {}, 0
+                    for idx = #st, 1, -1 do
+                        if st[idx].id == item.close_group then
+                            table.remove(st, idx)
+                            break
                         end
-                        part[#part + 1] = ch
-                        part_w = part_w + cw
                     end
-                    line, line_w = part, part_w
+                end
+            end
+        end
+        return st
+    end
+    local function markers_width(st)
+        local total = 0
+        for _, entry in ipairs(st) do total = total + str_width(entry.marker) end
+        return total
+    end
+    local function markers_text(st, reverse)
+        local parts = {}
+        if reverse then
+            for idx = #st, 1, -1 do parts[#parts + 1] = st[idx].marker end
+        else
+            for idx = 1, #st do parts[#parts + 1] = st[idx].marker end
+        end
+        return table.concat(parts)
+    end
+    local out, line, line_w = {}, {}, 0
+    local stack, has_content, pending_space = {}, false, nil
+    local function start_line()
+        line = {}
+        local open = markers_text(stack, false)
+        line_w = 0
+        if open ~= "" then
+            line[1] = open
+            line_w = markers_width(stack)
+        end
+        has_content = false
+    end
+    local function flush_line()
+        if #line == 0 then
+            if #out == 0 then out[1] = "" end
+            return
+        end
+        out[#out + 1] = table.concat(line) .. markers_text(stack, true)
+        line, line_w, has_content = {}, 0, false
+    end
+    local function split_word(unit)
+        local pieces = {}
+        for _, item in ipairs(unit.items) do
+            if item.open_group or item.close_group then
+                pieces[#pieces + 1] = item
+            else
+                local chars = vim.fn.split(item.text, "\\zs")
+                local k = 1
+                while k <= #chars do
+                    if chars[k] == "\\" and k < #chars then
+                        pieces[#pieces + 1] = { text = chars[k] .. chars[k + 1] }
+                        k = k + 2
+                    else
+                        pieces[#pieces + 1] = { text = chars[k] }
+                        k = k + 1
+                    end
+                end
+            end
+        end
+        pending_space = nil
+        for _, piece in ipairs(pieces) do
+            local st_after = stack_after(stack, { piece })
+            local piece_w = str_width(piece.text)
+            if has_content and line_w + piece_w + markers_width(st_after) > width then
+                flush_line()
+                start_line()
+            end
+            line[#line + 1] = piece.text
+            line_w = line_w + piece_w
+            stack = st_after
+            has_content = true
+        end
+    end
+    for _, unit in ipairs(units) do
+        if unit.space then
+            if has_content then pending_space = unit.text end
+        else
+            local word_text, word_w = {}, 0
+            for _, item in ipairs(unit.items) do
+                word_text[#word_text + 1] = item.text
+                word_w = word_w + str_width(item.text)
+            end
+            word_text = table.concat(word_text)
+            local state_after = stack_after(stack, unit.items)
+            local space_w = pending_space and str_width(pending_space) or 0
+            if line_w + space_w + word_w + markers_width(state_after) <= width then
+                if pending_space then
+                    line[#line + 1] = pending_space
+                    line_w = line_w + space_w
+                end
+                pending_space = nil
+                line[#line + 1] = word_text
+                line_w = line_w + word_w
+                stack = state_after
+                has_content = true
+            else
+                if has_content then
+                    flush_line()
+                    start_line()
+                end
+                pending_space = nil
+                if line_w + word_w + markers_width(state_after) <= width then
+                    line[#line + 1] = word_text
+                    line_w = line_w + word_w
+                    stack = state_after
+                    has_content = true
+                else
+                    split_word(unit)
                 end
             end
         end
     end
-    if #line > 0 or #out == 0 then flush_line() end
+    flush_line()
+    if #out == 0 then out[1] = "" end
     return out
 end
 
 local function split_table_row(line)
     local s = vim.trim(line)
     local cells, buf = {}, {}
-    local in_code, saw_pipe = false, false
+    local saw_pipe = false
     local i, n = 1, #s
     while i <= n do
         local ch = s:sub(i, i)
@@ -81,10 +351,27 @@ local function split_table_row(line)
             buf[#buf + 1] = "|"
             i = i + 2
         elseif ch == "`" then
-            in_code = not in_code
-            buf[#buf + 1] = ch
-            i = i + 1
-        elseif ch == "|" and not in_code then
+            local k = i
+            while k <= n and s:sub(k, k) == "`" do k = k + 1 end
+            local close_start, close_end = find_backtick_close(s, k, k - i)
+            if close_start then
+                local p = i
+                while p < close_end do
+                    local c = s:sub(p, p)
+                    if c == "\\" and p + 1 < close_end and s:sub(p + 1, p + 1) == "|" then
+                        buf[#buf + 1] = "|"
+                        p = p + 2
+                    else
+                        buf[#buf + 1] = c
+                        p = p + 1
+                    end
+                end
+                i = close_end
+            else
+                buf[#buf + 1] = s:sub(i, k - 1)
+                i = k
+            end
+        elseif ch == "|" then
             saw_pipe = true
             cells[#cells + 1] = vim.trim(table.concat(buf))
             buf = {}
@@ -178,19 +465,50 @@ local function format_markdown_table(headers, aligns, rows, max_width)
     return out
 end
 
+local function fence_token(line)
+    local indent, marker, rest = line:match "^(%s*)(```+)(.*)$"
+    if not marker then indent, marker, rest = line:match "^(%s*)(~~~+)(.*)$" end
+    if not marker or #indent > 3 then return nil end
+    if marker:sub(1, 1) == "`" and rest:find("`", 1, true) then return nil end
+    return marker:sub(1, 1), #marker, rest
+end
+
+local function balance_markdown_fences(text)
+    if type(text) ~= "string" or text == "" then return text end
+    local fence_char, fence_len = nil, 0
+    for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
+        local ch, len, rest = fence_token(line)
+        if ch then
+            if not fence_char then
+                fence_char, fence_len = ch, len
+            elseif ch == fence_char and len >= fence_len and rest:match "^%s*$" then
+                fence_char, fence_len = nil, 0
+            end
+        end
+    end
+    if not fence_char then return text end
+    local closer = string.rep(fence_char, math.max(3, fence_len))
+    return text .. (text:sub(-1) == "\n" and "" or "\n") .. closer
+end
+
 local function render_markdown_tables(text, max_width)
     if type(text) ~= "string" or not text:find("|", 1, true) then return text end
     local lines = vim.split(text, "\n", { plain = true })
-    local out, fenced = {}, false
+    local out, fence_char, fence_len = {}, nil, 0
     local i, n = 1, #lines
     while i <= n do
         local line = lines[i]
-        if line:match "^%s*```" or line:match "^%s*~~~" then
-            fenced = not fenced
+        local ch, len, rest = fence_token(line)
+        if ch then
+            if not fence_char then
+                fence_char, fence_len = ch, len
+            elseif ch == fence_char and len >= fence_len and rest:match "^%s*$" then
+                fence_char, fence_len = nil, 0
+            end
             out[#out + 1] = line
             i = i + 1
         else
-            local headers = not fenced and split_table_row(line) or nil
+            local headers = not fence_char and split_table_row(line) or nil
             local aligns = headers and i < n and table_separator(lines[i + 1], #headers) or nil
             if aligns then
                 local rows = {}
@@ -337,7 +655,7 @@ function M.render_lines(env)
             if editing then
                 text_part = text
             elseif text ~= "" or #fallback > 0 or #cards == 0 then
-                text_part = render_markdown_tables(clip(text, 200, 20000), table_max_w)
+                text_part = render_markdown_tables(balance_markdown_fences(clip(text, 200, 20000)), table_max_w)
             end
             local card_text, entries = nil, nil
             if #cards > 0 then
@@ -362,7 +680,7 @@ function M.render_lines(env)
         elseif block.kind == "agent" then
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
-                add_part(block, "<!-- Session " .. short_session_id(scope_name) .. " -->")
+                add_part(block, "<!-- Session " .. comment_safe(short_session_id(scope_name)) .. " -->")
             end
             local pending_cards = {}
             local card_key
@@ -385,13 +703,15 @@ function M.render_lines(env)
                     end
                 elseif seg.text and seg.text ~= "" then
                     flush_cards()
-                    add_part(seg, render_markdown_tables(seg.text, table_max_w))
+                    add_part(seg, render_markdown_tables(balance_markdown_fences(seg.text), table_max_w))
                 end
             end
             flush_cards()
             prev_tool = false
         elseif block.kind == "plan" then
-            if block.text ~= "" then add_part(block, render_markdown_tables(block.text, table_max_w)) end
+            if block.text ~= "" then
+                add_part(block, render_markdown_tables(balance_markdown_fences(block.text), table_max_w))
+            end
             prev_tool = false
         elseif block.kind == "separator" then
             local label = one_line(block.text or "", 240)
@@ -424,18 +744,18 @@ function M.render_lines(env)
             label = one_line(label, 300)
             local text = "<!-- " .. comment_safe(label) .. " -->"
             if block.summary and block.summary ~= "" then
-                text = text .. "\n\n" .. render_markdown_tables(block.summary, table_max_w)
+                text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.summary), table_max_w)
             end
             add_part(block, text)
             prev_tool = false
         elseif block.kind == "session_message" then
             local header = "<!-- Session message"
-            if block.sender then header = header .. " · from " .. short_session_id(block.sender) end
-            if block.recipient then header = header .. " to " .. short_session_id(block.recipient) end
+            if block.sender then header = header .. " · from " .. comment_safe(short_session_id(block.sender)) end
+            if block.recipient then header = header .. " to " .. comment_safe(short_session_id(block.recipient)) end
             header = header .. " -->"
             local text = header
             if block.text and block.text ~= "" then
-                text = text .. "\n\n" .. render_markdown_tables(block.text, table_max_w)
+                text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.text), table_max_w)
             end
             add_part(block, text)
             prev_tool = false
@@ -450,7 +770,7 @@ function M.render_lines(env)
                     kind = "tool_summary",
                     run_key = tool_count_at[block].run_key,
                     hidden = tool_count_at[block].hidden,
-                }, "<!-- " .. tool_count_at[block].text .. " -->", nil, gap)
+                }, "<!-- " .. comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
                 gap = false
             end
             local line = tool_line(block)
