@@ -908,10 +908,16 @@ function M.restore_buffer(buf, entry)
     local cmd = entry.cmd
     if type(cmd) ~= "table" or #cmd == 0 then cmd = harness_command(entry.harness) end
     if type(cmd) ~= "table" or #cmd == 0 then return nil end
+    local id = type(entry.id) == "string" and entry.id ~= "" and entry.id or nil
+    if not id and type(entry.buffer) == "string" then
+        local parsed = entry.buffer:match "^acp://(.+)$"
+        if parsed and parsed ~= "" then id = parsed end
+    end
     local session = add_session()
     last = session
     if type(entry.name) == "string" and entry.name ~= "" then named_sessions[entry.name] = session end
     local ok = session.start {
+        id = id,
         buffer = buf,
         cmd = cmd,
         cwd = entry.cwd,

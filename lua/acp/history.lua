@@ -1,7 +1,8 @@
 -- Session history shared across harnesses and cwds.
 -- One JSON file under stdpath("state"):
--- an array of { sessionId, title, cwd, harness, cmd, buffer, name, model,
+-- an array of { id, sessionId, title, cwd, harness, cmd, buffer, name, model,
 -- effort, parentAddress, updatedAt } records, most recently updated first.
+-- id is the static coterie session id; buffer is acp://<id>.
 -- updatedAt is epoch seconds.
 -- The file is re-read before every write and replaced atomically, so
 -- concurrent Neovim instances merge instead of clobbering each other
@@ -60,6 +61,7 @@ local function normalize(entry)
         return type(value) == "string" and value ~= "" and value or nil
     end
     return {
+        id = text(entry.id),
         sessionId = id,
         title = title,
         cwd = text(entry.cwd),
@@ -122,6 +124,7 @@ local function merge_into(list, entry)
     for i, existing in ipairs(list) do
         if key_of(existing) == key then
             list[i] = {
+                id = entry.id or existing.id,
                 sessionId = entry.sessionId,
                 title = entry.title or existing.title,
                 cwd = entry.cwd or existing.cwd,
