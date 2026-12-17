@@ -20,6 +20,17 @@ Scenario JSON is a list of steps (or {"steps": [...]}):
   {"permission": {"toolCall": {...}, "options": [...]}}
                                     send session/request_permission and wait
   {"raw": {"jsonrpc": ..., ...}}    write an arbitrary message to stdout
+  {"elicitation": {...}}            send elicitation/create and wait for the reply
+  {"elicitation_send": {...}}       send elicitation/create without waiting
+  {"elicitation_wait": {"key": ...}} wait for a pending elicitation and store it
+  {"cancel_request": {"key": ...}}  send $/cancel_request for a pending request
+  {"echo_response": "prefix"}       echo the last client response as agent text
+  {"branch": {...}}                 run nested steps based on the last response
+
+Elicitation config accepts message, mode, requestedSchema, sessionId, key,
+cancel_after_ms, omit_mode, omit_requested_schema, and omit_session_id.
+Responses are saved as ctx["last_response"] and in ctx["elicitations"][key].
+Branch supports {path, equals, then, else} or {path, cases, default}.
 
 When the steps finish without an explicit respond, the agent replies with
 {"stopReason": "end_turn"}.
@@ -192,16 +203,188 @@ def send_update(session_id, update):
     send({"method": "session/update", "params": {"sessionId": session_id, "update": update}})
 
 
-def request_client(method, params, timeout=30.0):
+def send_client_request(method, params):
     with _pending_lock:
         _write_counter["n"] += 1
         req_id = "mock-%d" % _write_counter["n"]
         ev = threading.Event()
         _pending_responses[req_id] = (ev, {})
     send({"id": req_id, "method": method, "params": params})
+    return req_id
+
+
+def wait_client_response(req_id, timeout=30.0):
+    with _pending_lock:
+        entry = _pending_responses.get(req_id)
+        if not entry:
+            return {}
+        ev = entry[0]
     ev.wait(timeout)
     with _pending_lock:
-        return _pending_responses.pop(req_id, (None, {}))[1]
+        entry = _pending_responses.pop(req_id, None)
+        if not entry:
+            return {}
+        return entry[1]
+
+
+def request_client(method, params, timeout=30.0):
+    req_id = send_client_request(method, params)
+    return wait_client_response(req_id, timeout)
+
+
+def get_path(value, path):
+    cur = value
+    for part in str(path).split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        else:
+            return None
+    return cur
+
+
+def elicitation_params(cfg, session_id):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    params = {}
+    if not cfg.get("omit_session_id"):
+        params["sessionId"] = cfg.get("sessionId", session_id)
+    if not cfg.get("omit_mode"):
+        params["mode"] = cfg.get("mode", "form")
+    if not cfg.get("omit_requested_schema"):
+        params["requestedSchema"] = cfg.get("requestedSchema")
+    if "message" in cfg:
+        params["message"] = cfg["message"]
+    else:
+        params["message"] = "Mock question"
+    extra = cfg.get("extra")
+    if isinstance(extra, dict):
+        params.update(extra)
+    return params
+
+
+def maybe_schedule_cancel(cfg, req_id):
+    delay = cfg.get("cancel_after_ms") if isinstance(cfg, dict) else None
+    if delay is None:
+        return
+    def cancel_later():
+        time.sleep(max(0, delay) / 1000.0)
+        send({"method": "$/cancel_request", "params": {"requestId": req_id}})
+    threading.Thread(target=cancel_later, daemon=True).start()
+
+
+def echo_response_text(cfg, ctx):
+    raw = ctx.get("last_response") or {}
+    if isinstance(cfg, str):
+        return cfg + json.dumps(raw.get("result", raw), ensure_ascii=False, sort_keys=True)
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if "template" in cfg:
+        result = raw.get("result") if isinstance(raw, dict) else None
+        content = result.get("content") if isinstance(result, dict) else None
+        action = result.get("action") if isinstance(result, dict) else None
+        text = str(cfg["template"])
+        text = text.replace("{response}", json.dumps(raw, ensure_ascii=False, sort_keys=True))
+        text = text.replace("{result}", json.dumps(result, ensure_ascii=False, sort_keys=True))
+        text = text.replace("{content}", json.dumps(content, ensure_ascii=False, sort_keys=True))
+        text = text.replace("{action}", "" if action is None else str(action))
+        return text
+    prefix = cfg.get("prefix", "Elicitation response: ")
+    path = cfg.get("path")
+    field = cfg.get("field")
+    value = None
+    if path:
+        value = get_path(raw, path)
+    elif field:
+        value = get_path(raw, "result.content." + str(field))
+    else:
+        value = raw.get("result", raw) if isinstance(raw, dict) else raw
+    return prefix + json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, responded):
+    for step in steps:
+        if cancel_event is not None and cancel_event.is_set():
+            if not responded[0]:
+                reply(req_id, {"stopReason": "cancelled"})
+                responded[0] = True
+            return
+        if "sleep_ms" in step:
+            time.sleep(max(0, step["sleep_ms"]) / 1000.0)
+        elif "update" in step:
+            send_update(session_id, step["update"])
+        elif "raw" in step:
+            send(step["raw"])
+        elif "permission" in step:
+            request_client("session/request_permission", dict(step["permission"], sessionId=session_id))
+        elif "respond" in step:
+            reply(req_id, step["respond"])
+            responded[0] = True
+        elif "notify" in step:
+            send(step["notify"])
+        elif "elicitation" in step:
+            cfg = step["elicitation"] if isinstance(step["elicitation"], dict) else {}
+            req_key = cfg.get("key")
+            client_req_id = send_client_request("elicitation/create", elicitation_params(cfg, session_id))
+            maybe_schedule_cancel(cfg, client_req_id)
+            if cfg.get("key"):
+                ctx.setdefault("elicitations", {})[req_key] = client_req_id
+            response = wait_client_response(client_req_id, cfg.get("timeout", 30.0))
+            log("elicitation_response", response)
+            ctx["last_response"] = response
+            if req_key:
+                ctx.setdefault("elicitations", {})[req_key] = response
+        elif "elicitation_send" in step:
+            cfg = step["elicitation_send"] if isinstance(step["elicitation_send"], dict) else {}
+            key = cfg.get("key") or ("request-%d" % len(ctx.get("pending_elicitations", {})))
+            client_req_id = send_client_request("elicitation/create", elicitation_params(cfg, session_id))
+            maybe_schedule_cancel(cfg, client_req_id)
+            ctx.setdefault("pending_elicitations", {})[key] = client_req_id
+        elif "elicitation_wait" in step:
+            cfg = step["elicitation_wait"] if isinstance(step["elicitation_wait"], dict) else {}
+            key = cfg.get("key", "last")
+            pending = ctx.setdefault("pending_elicitations", {})
+            client_req_id = pending.pop(key, None)
+            if client_req_id is None:
+                response = {"error": {"code": -32000, "message": "no pending elicitation: " + str(key)}}
+            else:
+                response = wait_client_response(client_req_id, cfg.get("timeout", 30.0))
+            log("elicitation_response", response)
+            ctx["last_response"] = response
+            if cfg.get("key") is not None:
+                ctx.setdefault("elicitations", {})[key] = response
+        elif "cancel_request" in step:
+            cfg = step["cancel_request"]
+            key = cfg.get("key", "last") if isinstance(cfg, dict) else str(cfg)
+            pending = ctx.setdefault("pending_elicitations", {})
+            client_req_id = pending.get(key)
+            if client_req_id is None:
+                log("error", {"scenario": scenario_name, "cancel_request_unknown": key})
+            else:
+                send({"method": "$/cancel_request", "params": {"requestId": client_req_id}})
+        elif "echo_response" in step:
+            text = echo_response_text(step["echo_response"], ctx)
+            send_update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+        elif "branch" in step:
+            cfg = step["branch"] if isinstance(step["branch"], dict) else {}
+            raw = ctx.get("last_response") or {}
+            value = get_path(raw, cfg.get("path", "result.action"))
+            nested = None
+            if "cases" in cfg:
+                cases = cfg["cases"] if isinstance(cfg["cases"], dict) else {}
+                if value in cases:
+                    nested = cases[value]
+                elif str(value) in cases:
+                    nested = cases[str(value)]
+                else:
+                    nested = cfg.get("default") or cfg.get("else")
+            elif "equals" in cfg:
+                matched = value == cfg["equals"] or str(value) == str(cfg["equals"])
+                nested = cfg.get("then") if matched else cfg.get("else")
+            if isinstance(nested, list):
+                run_steps(nested, req_id, session_id, scenario_name, ctx, cancel_event, responded)
+        else:
+            log("error", {"scenario": scenario_name, "unknown_step": step})
+    if cancel_event is not None and cancel_event.is_set() and not responded[0]:
+        reply(req_id, {"stopReason": "cancelled"})
+        responded[0] = True
 
 
 def run_scenario(req_id, session_id, prompt_text, scenario_name):
@@ -215,30 +398,11 @@ def run_scenario(req_id, session_id, prompt_text, scenario_name):
         )
         reply(req_id, {"stopReason": "end_turn"})
         return
-    responded = False
-    for step in steps:
-        ev = _cancel_events.get(req_id)
-        if ev is not None and ev.is_set():
-            if not responded:
-                reply(req_id, {"stopReason": "cancelled"})
-                responded = True
-            return
-        if "sleep_ms" in step:
-            time.sleep(max(0, step["sleep_ms"]) / 1000.0)
-        elif "update" in step:
-            send_update(session_id, step["update"])
-        elif "raw" in step:
-            send(step["raw"])
-        elif "permission" in step:
-            request_client("session/request_permission", dict(step["permission"], sessionId=session_id))
-        elif "respond" in step:
-            reply(req_id, step["respond"])
-            responded = True
-        elif "notify" in step:
-            send(step["notify"])
-        else:
-            log("error", {"scenario": scenario_name, "unknown_step": step})
-    if not responded:
+    cancel_event = _cancel_events.get(req_id)
+    ctx = {"elicitations": {}, "pending_elicitations": {}, "last_response": None}
+    responded = [False]
+    run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, responded)
+    if not responded[0]:
         reply(req_id, {"stopReason": "end_turn"})
 
 
