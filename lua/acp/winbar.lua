@@ -39,14 +39,22 @@ local function frame(frames, frame_idx)
     return frames[(frame_idx or 0) % #frames + 1]
 end
 
---- Plain queued/editing note, or empty string.
+--- Plain queue/editing note, or empty string.
 function M.note(info)
     info = info or {}
     local kind = info.activity or "idle"
     local note = info.status
     if type(note) ~= "string" or note == "" then
         if kind == "queued" then
-            note = ("%d queued"):format(info.queued or 1)
+            local queued = tonumber(info.queued) or 1
+            local steer = tonumber(info.steer) or 0
+            if steer > 0 and steer == queued then
+                note = ("%d steer"):format(steer)
+            elseif steer > 0 then
+                note = ("%d steer, %d queue"):format(steer, queued - steer)
+            else
+                note = ("%d queue"):format(queued)
+            end
         elseif kind == "editing" then
             note = "editing"
         elseif type(info.subagents) == "string" and info.subagents ~= "" then
@@ -59,7 +67,7 @@ end
 
 --- Activity slot: toggle2 spinner when busy, static filled box when idle.
 --- info.activity: idle|loading|thinking|working|queued|editing
---- info.status: optional queued/editing text shown next to the spinner.
+--- info.status: optional queue/editing text shown next to the spinner.
 function M.activity(info, frame_idx)
     ensure_hl()
     info = info or {}
@@ -88,7 +96,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, status, subagents, harness, model, model_short, effort, width }
+--- info: { activity, queued, steer, status, subagents, harness, model, model_short, effort, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
