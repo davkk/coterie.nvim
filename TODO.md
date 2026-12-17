@@ -40,3 +40,4 @@
 - [ ] annotation/reply to content tool in the ui after selecting any content in output area
 - [ ] I should be able to switch acp server mid convo along with model etc. with the same separator indicator of switch (+ context handoff?)
 - [ ] autocomplete for files? fuzzy find. idk if needed over c-x c-f builtin
+- [ ] render Mermaid diagrams: `mmdc` renders PNG/SVG via headless Chromium/Puppeteer (`@mermaid-js/mermaid-cli` + Chromium); image display needs Kitty graphics/tmux passthrough, while `mermaid-ascii` gives a portable plain-text option
