@@ -21,7 +21,7 @@
 - [ ] highlighting of the skill after slash or at or dollar sign with syntax if possible
 - [x] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
 - [ ] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
-- [ ] i should be able to view the whole untruncated command/tool call in hover popup window
+- [x] i should be able to view the whole untruncated command/tool call in hover popup window
 
 ---
 
