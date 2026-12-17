@@ -3,6 +3,7 @@
 ## Sub-features
 
 - `:Acp new [harness|cmd]` opens a new thread in the current window; previous sessions stay alive in hidden buffers.
+- `:Acp <harness> <session>` resumes a recorded session using that explicit harness (overriding any different or missing harness in history); the second argument has fuzzy session completion over id/title/cwd filtered to that harness.
 - `:Acp model [model]`, `:Acp effort [level]`, `:Acp diffs [on|off]`, `:Acp reload` operate on the current session.
 - Session history records sessionId, harness, cwd, model/effort, buffer name, title; `:Acp resume` lists/restores history sessions (agent supports `session/list`).
 - `:restart` saves active root sessions (cmd/cwd/harness/name/session_id/model/effort/window tab+geometry) to `stdpath(state)/acp-restore.json`; after restart, windows/buffers restore and root ACP sessions auto-resume, skipping read-only child sessions.
@@ -13,7 +14,8 @@
 1. Start `:Acp mock`; send a prompt. Buffer name is `acp://mock-<project>-<seq>`.
 2. Run `:Acp new` to open another mock thread in the same window; the first buffer is hidden but still running.
 3. Change model/effort with commands; run `:Acp resume` to see the session list (uses the agent's `session/list`).
-4. Run `:restart`; Neovim restarts and the previous ACP window/session returns resumed.
+4. Type `:Acp mock <query>` and use cmdline completion to pick a mock session by id, title, or cwd; run `:Acp mock <session-id>` to resume it.
+5. Run `:restart`; Neovim restarts and the previous ACP window/session returns resumed.
 
 ## Driving it with coterie-verify
 
@@ -38,8 +40,11 @@ History/resume and restore evidence:
 
 ```bash
 $V rpc sess1 'vim.inspect(require("acp").complete_session(""))'
+$V rpc sess1 'vim.inspect(require("acp").complete_session("", { harness = "mock" }))'
 $V send sess1 ':Acp resume' Enter
 $V pane sess1 /tmp/coterie-verify/sess1/evidence/resume-pane.txt
+$V send sess1 ':Acp mock ' Tab
+$V pane sess1 /tmp/coterie-verify/sess1/evidence/harness-session-completion-pane.txt
 ```
 
 For `:restart`, start a fresh instance (`$V launch restart1`), write `/tmp/coterie-verify/restart1/state/nvim/acp-restore.json` only via a real run: drive `:Acp mock`, send a prompt, then `$V send restart1 ':restart' Enter`, wait for the RPC socket to answer again, and inspect `vim.fn.expand("%:t")` and `require("acp").info().status == "ready"`.
