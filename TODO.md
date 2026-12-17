@@ -2,6 +2,7 @@
 
 - [ ] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
 - [ ] support question asking from agent
+- [ ] can we set the message queue as steering by default instead of follow-up?
 
 ---
 
@@ -22,11 +23,13 @@
 - [x] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
 - [x] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
 - [x] i should be able to view the whole untruncated command/tool call in hover popup window
+- [ ] image hover popup crops the image when hovering an image (show full image fit in hover window)
 
 ---
 
 ## ideas for future
 
+- [ ] bring back threads sidebar (we dropped it for now; revisit once core ACP client features are done)
 - [ ] it is not clear that the next save will rewind and resend past message that you hit `i` on
 - [ ] after compaction: do not show compaction result, just indicator and allow for hover to view full content
 - [ ] annotation/reply to content tool in the ui after selecting any content in output area
