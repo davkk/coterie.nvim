@@ -28,7 +28,7 @@
 - [x] revamp buffer naming: use unique session ids instead of harness+project+name/seq (harness-agnostic, ready for server switch)
 - [ ] queued/inline message editing should support intuitive native editing everywhere like dw; avoid hand-simulated keymaps; delegate editing to Neovim where possible
 - [x] allow sending/queueing a follow-up immediately after sending a prompt: keep sent prompt highlighted and show an editable message box below with cursor moved to it
-- [ ] allow :Acp <harness> <session> to open/resume that session with fuzzy session autocomplete
+- [x] allow :Acp <harness> <session> to open/resume that session with fuzzy session autocomplete
 
 ---
 
