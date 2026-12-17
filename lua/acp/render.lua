@@ -367,20 +367,25 @@ function M.render_lines(env)
             add_part(block, text)
             prev_tool = false
         elseif block.kind == "tool" then
+            local gap = not prev_tool
+            local previous = parts[#parts]
+            if previous and type(previous.key) == "table" and previous.key.type == "text" then
+                previous.text = previous.text:gsub("[\r\n]%s*$", "")
+            end
             if tool_count_at[block] then
                 add_part({
                     kind = "tool_summary",
                     run_key = tool_count_at[block].run_key,
                     hidden = tool_count_at[block].hidden,
-                }, "<!-- " .. tool_count_at[block].text .. " -->")
-                prev_tool = true
+                }, "<!-- " .. tool_count_at[block].text .. " -->", nil, gap)
+                gap = false
             end
             local line = tool_line(block)
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
                 line = line:gsub("^<!%-%-%s*", "<!-- " .. short_session_id(scope_name) .. " · ", 1)
             end
-            add_part(block, line, nil, not prev_tool)
+            add_part(block, line, nil, gap)
             prev_tool = true
             local diff = tool_diff(block)
             if diff then
