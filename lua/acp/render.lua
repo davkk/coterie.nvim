@@ -714,11 +714,6 @@ function M.render_lines(env)
             local label = one_line(block.text or "", 240)
             add_part(block, rule_line(label), nil, nil, nil, label)
             prev_tool = false
-        elseif block.kind == "turn_end" then
-            local reason = one_line(tostring(block.reason or "unknown"), 80)
-            local label = "turn ended: " .. reason
-            add_part(block, rule_line(label), nil, nil, nil, label)
-            prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end

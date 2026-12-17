@@ -427,14 +427,6 @@ local function new_session(on_wipe, on_sessions)
         M.schedule_render()
     end
 
-    local function add_turn_end(reason)
-        reason = tostring(reason or "unknown")
-        local last = state.blocks[#state.blocks]
-        if last and last.kind == "turn_end" and last.reason == reason then return end
-        table.insert(state.blocks, { kind = "turn_end", reason = reason })
-        M.schedule_render()
-    end
-
     local function flatten_config_options(option)
         local out = {}
         for _, item in ipairs(type(option.options) == "table" and option.options or {}) do
@@ -3003,7 +2995,7 @@ local function new_session(on_wipe, on_sessions)
                     start = start + 1,
                     finish = start + 1 + hidden,
                 }
-            elseif type(part.key) == "table" and (part.key.kind == "separator" or part.key.kind == "turn_end") then
+            elseif type(part.key) == "table" and part.key.kind == "separator" then
                 local label = part.label or one_line(part.key.text or "", 240)
                 local inner = " " .. label .. " "
                 local line_text = part.text or ""
@@ -3014,9 +3006,8 @@ local function new_session(on_wipe, on_sessions)
                 else
                     span = { start_col = 0, end_col = #line_text }
                 end
-                local label_hl = part.key.kind == "turn_end" and "AcpTurnEnd" or "AcpHint"
                 for row = start + 1, #lines do
-                    separator_rows[row] = { span = span, label_hl = label_hl }
+                    separator_rows[row] = span
                 end
             end
             for _, card in ipairs(part.cards or {}) do
@@ -3096,8 +3087,7 @@ local function new_session(on_wipe, on_sessions)
             vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
-        for row, rule in pairs(separator_rows) do
-            local span = rule.span
+        for row, span in pairs(separator_rows) do
             local line = lines[row] or ""
             local line_len = #line
             local s = math.max(0, math.min(span.start_col or 0, line_len))
@@ -3114,7 +3104,7 @@ local function new_session(on_wipe, on_sessions)
                 vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row - 1, s, {
                     end_row = row - 1,
                     end_col = e,
-                    hl_group = rule.label_hl or "AcpHint",
+                    hl_group = "AcpHint",
                     priority = 200,
                 })
             end
@@ -3834,7 +3824,7 @@ local function new_session(on_wipe, on_sessions)
             if err then
                 add_system("prompt error: " .. json_text(err))
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
-                add_turn_end(result.stopReason)
+                add_system("turn ended: " .. tostring(result.stopReason))
             end
             record_history()
             M.schedule_render()
@@ -4947,8 +4937,6 @@ local function new_session(on_wipe, on_sessions)
             return tool_summary(block, 120)
         elseif block.kind == "system" or block.kind == "plan" or block.kind == "separator" then
             return block.text or ""
-        elseif block.kind == "turn_end" then
-            return "turn ended: " .. tostring(block.reason or "unknown")
         elseif block.kind == "notice" then
             local text = block.title or "Notice"
             if block.description and block.description ~= "" then text = text .. " · " .. block.description end
