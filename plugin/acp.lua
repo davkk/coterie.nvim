@@ -29,6 +29,11 @@ local function in_list(list, value)
     return false
 end
 
+local function loaded_acp()
+    local ok, acp = pcall(require, "acp")
+    return ok and type(acp) == "table" and acp or nil
+end
+
 local function complete(arglead, cmdline, _)
     local lead = arglead or ""
     local words = vim.split(vim.trim(cmdline), "%s+")
@@ -50,18 +55,18 @@ local function complete(arglead, cmdline, _)
     local sub = tokens[1]
     if in_list(harness_names(), sub) then
         if (#tokens == 1 and ends_space) or (#tokens == 2 and not ends_space) then
-            local acp = package.loaded.acp
+            local acp = loaded_acp()
             return acp and acp.complete_session(lead, { harness = sub }) or {}
         end
         return {}
     elseif sub == "model" then
-        local acp = package.loaded.acp
+        local acp = loaded_acp()
         return acp and acp.complete_model(lead) or {}
     elseif sub == "effort" or sub == "reasoning" then
-        local acp = package.loaded.acp
+        local acp = loaded_acp()
         return acp and acp.complete_reasoning(lead) or {}
     elseif sub == "resume" then
-        local acp = package.loaded.acp
+        local acp = loaded_acp()
         return acp and acp.complete_session(lead) or {}
     elseif sub == "new" then
         local out = {}
