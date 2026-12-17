@@ -24,6 +24,23 @@ vim.g.coterie = {
 
 `client_meta` is sent as `initialize.params.clientCapabilities._meta` on a new connection. A command launched without a harness name uses that metadata only if its arguments exactly match a single configured harness.
 
+## Clipboard images
+
+Neovim's clipboard provider only exposes text through registers; there is no universal API for typed/image clipboard contents. coterie uses the system pasteboard on macOS and Windows, and detects `wl-paste`/`xclip` on Linux/Wayland/X11 (honoring a configured `vim.g.clipboard` paste command when it is one of those tools). If you use another clipboard manager, provide a reader via `vim.g.acp_clipboard_image`:
+
+```lua
+-- Command whose stdout is raw image bytes (PNG/JPEG/WebP/GIF magic is detected)
+vim.g.acp_clipboard_image = { "copyq", "clipboard", "--mime", "image/png" }
+
+-- Or a function returning (mime, raw_bytes) or raw image bytes
+vim.g.acp_clipboard_image = function()
+    return "image/png", vim.fn.readblob "/tmp/screenshot.png"
+end
+
+-- Disable built-in detection entirely
+vim.g.acp_clipboard_image = false
+```
+
 ## Agent RPC CLI (no MCP required)
 
 When MCP is available, coterie still injects the `nvim_agent` MCP server as before. If a harness or organization blocks third-party MCP servers (for example Cursor orgs), agents can use the same `nvim_agent` operations over the local Neovim RPC socket with `bin/nvim-agent-rpc`. The CLI calls `require("acp_mcp").handle_acp_message("tools/call", ...)`, so it goes through the same `acp.mcp_tool` registry controllers rather than duplicating tool logic.
