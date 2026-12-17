@@ -14,6 +14,7 @@ local function ensure_hl()
         "AcpWinbarHarness",
         "AcpWinbarModel",
         "AcpWinbarEffort",
+        "AcpWinbarContext",
         "AcpWinbarSep",
     }
     for _, name in ipairs(defs) do
@@ -37,6 +38,31 @@ end
 
 local function frame(frames, frame_idx)
     return frames[(frame_idx or 0) % #frames + 1]
+end
+
+local function compact_count(n)
+    if n < 1000 then return ("%d"):format(math.floor(n)) end
+    local value, suffix = n / 1000, "k"
+    if n >= 1000000 then
+        value, suffix = n / 1000000, "M"
+    end
+    local rounded = math.floor(value * 10 + 0.5) / 10
+    if suffix == "k" and rounded >= 1000 then
+        rounded, suffix = math.floor(value / 1000 * 10 + 0.5) / 10, "M"
+    end
+    local text = ("%.1f"):format(rounded):gsub("%.0$", "")
+    return text .. suffix
+end
+
+--- Compact "used/size" context fill from state.usage, or nil when unavailable.
+function M.format_context(usage)
+    if type(usage) ~= "table" then return nil end
+    local size = tonumber(usage.size)
+    if not size or size ~= size or size <= 0 or size == math.huge then return nil end
+    local used = tonumber(usage.used) or 0
+    if used ~= used or used == math.huge then used = 0 end
+    if used < 0 then used = 0 end
+    return compact_count(used) .. "/" .. compact_count(size)
 end
 
 --- Plain queued/editing note, or empty string.
@@ -88,7 +114,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, status, subagents, harness, model, model_short, effort, width }
+--- info: { activity, queued, status, subagents, harness, model, model_short, effort, context, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
@@ -104,20 +130,24 @@ function M.render(info, frame_idx)
     local model_full = info.model
     local model_short = info.model_short or model_full
     local attempts = {}
-    local function attempt(harness, model, effort)
-        local key = table.concat({ harness or "", model or "", effort or "" }, "\0")
+    local context = info.context
+    if type(context) ~= "string" or context == "" then context = nil end
+    local function attempt(harness, model, effort, ctx)
+        local key = table.concat({ harness or "", model or "", effort or "", ctx or "" }, "\0")
         for _, a in ipairs(attempts) do
             if a.key == key then return end
         end
-        attempts[#attempts + 1] = { key = key, harness = harness, model = model, effort = effort }
+        attempts[#attempts + 1] = { key = key, harness = harness, model = model, effort = effort, context = ctx }
     end
     if width > 0 and width < M.SHORT_WIDTH and model_short ~= model_full then
-        attempt(info.harness, model_short, info.effort)
+        attempt(info.harness, model_short, info.effort, context)
     end
-    attempt(info.harness, model_full, info.effort)
-    attempt(info.harness, model_short, info.effort)
-    attempt(info.harness, model_short, nil)
-    attempt(nil, model_short, nil)
+    attempt(info.harness, model_full, info.effort, context)
+    attempt(info.harness, model_short, info.effort, context)
+    attempt(info.harness, model_short, info.effort, nil)
+    attempt(info.harness, model_short, nil, nil)
+    attempt(nil, model_short, nil, nil)
+    attempt(nil, nil, nil, nil)
 
     local chosen
     for _, a in ipairs(attempts) do
@@ -125,6 +155,7 @@ function M.render(info, frame_idx)
         if a.harness and a.harness ~= "" then parts[#parts + 1] = a.harness end
         if a.model and a.model ~= "" then parts[#parts + 1] = a.model end
         if a.effort and a.effort ~= "" then parts[#parts + 1] = a.effort end
+        if a.context and a.context ~= "" then parts[#parts + 1] = a.context end
         local cw = config_width(parts)
         local left_w = activity_w + (cw > 0 and (activity_sep_w + cw) or 0)
         if width == 0 or left_w <= width then
@@ -143,6 +174,9 @@ function M.render(info, frame_idx)
     end
     if chosen.effort and chosen.effort ~= "" then
         config[#config + 1] = hl("AcpWinbarEffort", chosen.effort)
+    end
+    if chosen.context and chosen.context ~= "" then
+        config[#config + 1] = hl("AcpWinbarContext", chosen.context)
     end
     local left = activity_str
     if #config > 0 then
