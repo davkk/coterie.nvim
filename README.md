@@ -7,6 +7,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
+- Editing a past sent message or queued prompt shows an in-buffer `[Editing message · :w save · Esc cancel]` cue above the edited lines without changing the raw buffer text.
 - Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
 ## Harness configuration
