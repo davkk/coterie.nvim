@@ -608,9 +608,10 @@ function M.render_lines(env)
     end
     for _, run_block in ipairs(active_blocks) do
         if run_block.kind == "tool" then
-            if run_block.subagent then flush_tool_run() end
-            tool_run[#tool_run + 1] = run_block
-            if run_block.subagent or tool_diff(run_block) then flush_tool_run() end
+            local standalone = run_block.subagent or run_block.skill
+            if standalone then flush_tool_run() end
+            if not standalone then tool_run[#tool_run + 1] = run_block end
+            if standalone or tool_diff(run_block) then flush_tool_run() end
         else
             flush_tool_run()
         end
