@@ -12,6 +12,7 @@ end
 
 local function machine() return require "acp.machine" end
 local function render() return require "acp.render" end
+local function comment_safe(text) return render().comment_safe(text) end
 local function view() return require "acp.view" end
 local function transport() return require "acp.transport" end
 
@@ -997,7 +998,7 @@ local function new_session(on_wipe, on_sessions)
         if body == "" then body = title end
         if body:lower() == label:lower() then body = "" end
         local line = "[" .. label .. "]" .. (body ~= "" and (" " .. body) or "")
-        if comment then line = line:gsub("%-%-", "- -") end
+        if comment then line = comment_safe(line) end
         local plus, minus = nil, 0
         for _, content in ipairs(type(block.content) == "table" and block.content or {}) do
             local entry = tool_diff(content)
@@ -1009,7 +1010,7 @@ local function new_session(on_wipe, on_sessions)
             .. " ["
             .. one_line(tool_status_label(block), 40)
             .. "]"
-        if comment then suffix = suffix:gsub("%-%-", "- -") end
+        if comment then suffix = comment_safe(suffix) end
         if max_cols then
             local suffix_w = vim.api.nvim_strwidth(suffix)
             line = truncate_cols(line, math.max(4, max_cols - suffix_w))
