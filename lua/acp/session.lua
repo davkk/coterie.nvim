@@ -44,6 +44,8 @@ local function new_session(on_wipe, on_sessions)
     local cancel_inline_edit
     local commit_pending_prompt
     local update_input_decorations
+    local completion_refresh
+    local completion_restore
     local focus_prompt
     local close_preview
     local refresh_inline_images
@@ -328,6 +330,32 @@ local function new_session(on_wipe, on_sessions)
 
     local function draft_has_cursor(buf)
         return view().draft_has_cursor(state, NS_REGION, buf)
+    end
+
+    local function slash_start(buf)
+        if not draft_has_cursor(buf) then return -3 end
+        local col = vim.api.nvim_win_get_cursor(0)[2]
+        local line = vim.api.nvim_get_current_line()
+        if line:sub(col + 1, col + 1):match "%S" then return -3 end
+        local before = line:sub(1, col)
+        local start = before:match "^()/[^/%s]*$" or before:match "%s()/[^/%s]*$"
+        return start and start - 1 or -3
+    end
+
+    local function completion_snapshot(buf)
+        if vim.api.nvim_get_current_buf() ~= buf or vim.fn.pumvisible() ~= 1 then return nil end
+        local info = vim.fn.complete_info()
+        if info.mode ~= "function" then return nil end
+        local start = slash_start(buf)
+        if start < 0 then return nil end
+        return { start = start, items = info.items, selected = info.selected }
+    end
+
+    local function refresh_completion(snapshot)
+        if completion_refresh then return end
+        completion_refresh = { start = snapshot.start, items = snapshot.items }
+        if not completion_restore then completion_restore = { target = snapshot.selected } end
+        vim.api.nvim_feedkeys(vim.keycode "<C-x><C-u>", "in", false)
     end
 
     local function inline_range() return view().inline_range(state) end
@@ -2331,17 +2359,16 @@ local function new_session(on_wipe, on_sessions)
         vim.bo[buf].swapfile = false
         vim.bo[buf].filetype = "markdown"
         vim.bo[buf].autocomplete = false
-        local function slash_start()
-            if not draft_has_cursor(buf) then return -3 end
-            local col = vim.api.nvim_win_get_cursor(0)[2]
-            local line = vim.api.nvim_get_current_line()
-            if line:sub(col + 1, col + 1):match "%S" then return -3 end
-            local before = line:sub(1, col)
-            local start = before:match "^()/[^/%s]*$" or before:match "%s()/[^/%s]*$"
-            return start and start - 1 or -3
-        end
         vim.bo[buf].completefunc = function(findstart, base)
-            if findstart == 1 then return slash_start() end
+            if findstart == 1 then
+                if completion_refresh then return completion_refresh.start end
+                return slash_start(buf)
+            end
+            local refresh = completion_refresh
+            if refresh then
+                completion_refresh = nil
+                return { words = refresh.items, refresh = "always" }
+            end
             local items = state.slash_items
             if base ~= "" then
                 if vim.list_contains(vim.opt_local.completeopt:get(), "fuzzy") then
@@ -2356,7 +2383,7 @@ local function new_session(on_wipe, on_sessions)
         local expr = vim.tbl_extend("force", opts, { expr = true })
         vim.keymap.set("i", "<C-n>", function()
             -- User completion can replace the whole slash token, including punctuation.
-            local start = vim.fn.complete_info({ "mode" }).mode == "" and slash_start() >= 0
+            local start = vim.fn.complete_info({ "mode" }).mode == "" and slash_start(buf) >= 0
             vim.api.nvim_feedkeys(vim.keycode(start and "<C-x><C-u>" or "<C-n>"), "in", false)
         end, vim.tbl_extend("force", opts, { desc = "acp: complete slash command or advance completion" }))
         local function in_draft() return draft_has_cursor(buf) end
@@ -3110,6 +3137,15 @@ local function new_session(on_wipe, on_sessions)
         if closed then return end
         local buf = ensure_buffer()
         if not buf then return end
+        local completion = completion_snapshot(buf)
+        local completion_win, completion_view, completion_pos, completion_tick
+        if completion then
+            completion_win = vim.api.nvim_get_current_win()
+            local cur = vim.api.nvim_win_get_cursor(completion_win)
+            completion_view = vim.fn.winsaveview()
+            completion_pos = vim.fn.screenpos(completion_win, cur[1], cur[2] + 1)
+            completion_tick = vim.api.nvim_buf_get_changedtick(buf)
+        end
         state.rendering = true
         if state.inline_edit and state.inline_edit.first then
             if (state.inline_edit.nlines or 0) < 1 then
@@ -3164,6 +3200,18 @@ local function new_session(on_wipe, on_sessions)
         schedule_inline_refresh()
         state.render_dirty = false
         state.rendering = false
+        if completion and vim.api.nvim_win_is_valid(completion_win) then
+            local cur = vim.api.nvim_win_get_cursor(completion_win)
+            local view = vim.fn.winsaveview()
+            local pos = vim.fn.screenpos(completion_win, cur[1], cur[2] + 1)
+            if
+                completion_tick ~= vim.api.nvim_buf_get_changedtick(buf)
+                or not vim.deep_equal(completion_view, view)
+                or not vim.deep_equal(completion_pos, pos)
+            then
+                refresh_completion(completion)
+            end
+        end
     end
 
     function M.schedule_render()
@@ -4994,10 +5042,46 @@ local function new_session(on_wipe, on_sessions)
             buffer = buf,
             callback = function() cleanup_session() end,
         })
+        vim.api.nvim_create_autocmd("TextChangedP", {
+            group = group,
+            buffer = buf,
+            callback = function()
+                if completion_refresh or not completion_restore then return end
+                local restore = completion_restore
+                completion_restore = nil
+                if type(restore.target) ~= "number" or restore.target < 0 then return end
+                local selected = vim.fn.complete_info({ "selected" }).selected
+                if type(selected) ~= "number" then return end
+                local delta = restore.target - selected
+                if delta == 0 then return end
+                local keys = string.rep(vim.keycode(delta > 0 and "<C-n>" or "<C-p>"), math.abs(delta))
+                vim.api.nvim_feedkeys(keys, "in", false)
+            end,
+        })
+        vim.api.nvim_create_autocmd("CompleteDone", {
+            group = group,
+            buffer = buf,
+            callback = function()
+                if not completion_refresh then
+                    completion_restore = nil
+                    return
+                end
+                vim.schedule(function()
+                    if completion_refresh then
+                        completion_refresh = nil
+                        completion_restore = nil
+                    end
+                end)
+            end,
+        })
         vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter", "WinEnter", "InsertLeave" }, {
             group = group,
             buffer = buf,
             callback = function()
+                if not vim.fn.mode(1):match "^[iR]" then
+                    completion_refresh = nil
+                    completion_restore = nil
+                end
                 sync_editability(buf)
                 sync_rule(buf)
                 sync_winbar(buf)
