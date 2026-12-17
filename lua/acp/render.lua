@@ -652,7 +652,7 @@ function M.render_lines(env)
             if editing then
                 text_part = text
             elseif text ~= "" or #fallback > 0 or #cards == 0 then
-                text_part = render_markdown_tables(balance_markdown_fences(clip(text, 200, 20000)), table_max_w)
+                text_part = balance_markdown_fences(clip(text, 200, 20000))
             end
             local card_text, entries = nil, nil
             if #cards > 0 then
