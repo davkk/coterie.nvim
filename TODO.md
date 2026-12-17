@@ -26,7 +26,7 @@
 - [x] i should be able to view the whole untruncated command/tool call in hover popup window
 - [x] image hover popup crops the image when hovering an image (show full image fit in hover window)
 - [x] revamp buffer naming: use unique session ids instead of harness+project+name/seq (harness-agnostic, ready for server switch)
-- [ ] queued/inline message editing should support intuitive native editing everywhere like dw; avoid hand-simulated keymaps; delegate editing to Neovim where possible
+- [x] queued/inline message editing should support intuitive native editing everywhere like dw; avoid hand-simulated keymaps; delegate editing to Neovim where possible
 - [x] allow sending/queueing a follow-up immediately after sending a prompt: keep sent prompt highlighted and show an editable message box below with cursor moved to it
 - [x] allow :Acp <harness> <session> to open/resume that session with fuzzy session autocomplete
 
