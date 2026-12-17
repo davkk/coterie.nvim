@@ -2414,6 +2414,7 @@ local function new_session(on_wipe, on_sessions)
             or nil
         if buf_name == "" then buf_name = nil end
         history.record {
+            id = state.token,
             sessionId = state.session_id,
             title = state.session_title,
             cwd = state.cwd,
@@ -4296,6 +4297,7 @@ local function new_session(on_wipe, on_sessions)
         if closed then return false end
         opts = opts or {}
         if state.job then return true end
+        if type(opts.id) == "string" and opts.id ~= "" then state.token = opts.id end
         if opts.buffer ~= nil then
             if type(opts.buffer) ~= "number" or not vim.api.nvim_buf_is_valid(opts.buffer) then return false end
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf ~= opts.buffer then return false end
