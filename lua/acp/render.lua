@@ -6,18 +6,68 @@ function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
 local comment_safe = M.comment_safe
 
-local function truncate_width(text, width)
-    if width <= 0 then return "" end
-    if str_width(text) <= width then return text end
-    if width <= 3 then return string.rep(".", width) end
-    local out, used = {}, 0
-    for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
-        local cw = str_width(ch)
-        if used + cw > width - 3 then break end
-        out[#out + 1] = ch
-        used = used + cw
+local function wrap_width(text, width)
+    if width <= 0 then return { "" } end
+    if str_width(text) <= width then return { text } end
+    local chunks, cur, cur_space = {}, {}, nil
+    local function flush_chunk()
+        if #cur == 0 then return end
+        local chunk = table.concat(cur)
+        chunks[#chunks + 1] = { text = chunk, space = cur_space, width = str_width(chunk) }
+        cur = {}
     end
-    return table.concat(out) .. "..."
+    for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
+        local is_space = ch:match "%s" ~= nil
+        if cur_space == nil then cur_space = is_space end
+        if is_space ~= cur_space then
+            flush_chunk()
+            cur_space = is_space
+        end
+        cur[#cur + 1] = ch
+    end
+    flush_chunk()
+    local out, line, line_w = {}, {}, 0
+    local function flush_line()
+        out[#out + 1] = table.concat(line)
+        line, line_w = {}, 0
+    end
+    local function append_to_line(text, chunk_w)
+        line[#line + 1] = text
+        line_w = line_w + chunk_w
+    end
+    local pending_space = nil
+    for _, chunk in ipairs(chunks) do
+        if chunk.space then
+            if #line > 0 then pending_space = chunk end
+        else
+            local space_w = pending_space and pending_space.width or 0
+            if line_w + space_w + chunk.width <= width then
+                if pending_space then append_to_line(pending_space.text, pending_space.width) end
+                append_to_line(chunk.text, chunk.width)
+                pending_space = nil
+            else
+                if #line > 0 then flush_line() end
+                pending_space = nil
+                if chunk.width <= width then
+                    append_to_line(chunk.text, chunk.width)
+                else
+                    local part, part_w = {}, 0
+                    for _, ch in ipairs(vim.fn.split(chunk.text, "\\zs")) do
+                        local cw = str_width(ch)
+                        if part_w + cw > width and #part > 0 then
+                            out[#out + 1] = table.concat(part)
+                            part, part_w = {}, 0
+                        end
+                        part[#part + 1] = ch
+                        part_w = part_w + cw
+                    end
+                    line, line_w = part, part_w
+                end
+            end
+        end
+    end
+    if #line > 0 or #out == 0 then flush_line() end
+    return out
 end
 
 local function split_table_row(line)
@@ -94,25 +144,36 @@ local function format_markdown_table(headers, aligns, rows, max_width)
         for i = 1, n do cells[i] = string.rep("─", widths[i] + 2) end
         return left .. table.concat(cells, mid) .. right
     end
-    local function row_line(cells)
-        local out = {}
+    local function row_lines(cells)
+        local wrapped, height = {}, 1
         for i = 1, n do
-            local cell = truncate_width(cells[i] or "", widths[i])
-            local pad = widths[i] - str_width(cell)
-            if aligns[i] == "right" then
-                cell = string.rep(" ", pad) .. cell
-            elseif aligns[i] == "center" then
-                local left = math.floor(pad / 2)
-                cell = string.rep(" ", left) .. cell .. string.rep(" ", pad - left)
-            else
-                cell = cell .. string.rep(" ", pad)
-            end
-            out[i] = cell
+            wrapped[i] = wrap_width(cells[i] or "", widths[i])
+            height = math.max(height, #wrapped[i])
         end
-        return "│ " .. table.concat(out, " │ ") .. " │"
+        local out = {}
+        for line = 1, height do
+            local out_cells = {}
+            for i = 1, n do
+                local cell = wrapped[i][line] or ""
+                local pad = widths[i] - str_width(cell)
+                if aligns[i] == "right" then
+                    cell = string.rep(" ", pad) .. cell
+                elseif aligns[i] == "center" then
+                    local left = math.floor(pad / 2)
+                    cell = string.rep(" ", left) .. cell .. string.rep(" ", pad - left)
+                else
+                    cell = cell .. string.rep(" ", pad)
+                end
+                out_cells[i] = cell
+            end
+            out[#out + 1] = "│ " .. table.concat(out_cells, " │ ") .. " │"
+        end
+        return out
     end
-    local out = { border("┌", "┬", "┐"), row_line(headers), border("├", "┼", "┤") }
-    for _, row in ipairs(rows) do out[#out + 1] = row_line(row) end
+    local out = { border("┌", "┬", "┐") }
+    vim.list_extend(out, row_lines(headers))
+    out[#out + 1] = border("├", "┼", "┤")
+    for _, row in ipairs(rows) do vim.list_extend(out, row_lines(row)) end
     out[#out + 1] = border("└", "┴", "┘")
     return out
 end
