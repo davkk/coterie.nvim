@@ -2,6 +2,10 @@ local M = {}
 
 local function str_width(text) return vim.api.nvim_strwidth(text) end
 
+function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
+
+local comment_safe = M.comment_safe
+
 local function truncate_width(text, width)
     if width <= 0 then return "" end
     if str_width(text) <= width then return text end
@@ -236,7 +240,7 @@ function M.render_lines(env)
     for _, block in ipairs(state.blocks) do
         local notice = system_notification(block)
         if notice then
-            add_part("notification", "<!-- " .. notice:gsub("%-%-", "- -") .. " -->")
+            add_part("notification", "<!-- " .. comment_safe(notice) .. " -->")
             prev_tool = false
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
@@ -331,8 +335,7 @@ function M.render_lines(env)
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            text = text:gsub("%-%-", "- -")
-            add_part(block, "<!-- " .. text .. " -->")
+            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "notice" then
             local text = tostring(block.title or "Notice")
@@ -342,14 +345,14 @@ function M.render_lines(env)
             if block.description and block.description ~= "" then
                 text = text .. " — " .. tostring(block.description)
             end
-            text = one_line(text, 400):gsub("%-%-", "- -")
-            add_part(block, "<!-- " .. text .. " -->")
+            text = one_line(text, 400)
+            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "compaction" then
             local label = "Compaction · " .. tostring(block.status or "updated")
             if block.error and block.error ~= "" then label = label .. " · " .. tostring(block.error) end
-            label = one_line(label, 300):gsub("%-%-", "- -")
-            local text = "<!-- " .. label .. " -->"
+            label = one_line(label, 300)
+            local text = "<!-- " .. comment_safe(label) .. " -->"
             if block.summary and block.summary ~= "" then
                 text = text .. "\n\n" .. render_markdown_tables(block.summary, table_max_w)
             end
