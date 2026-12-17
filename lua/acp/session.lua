@@ -2956,8 +2956,8 @@ local function new_session(on_wipe, on_sessions)
         if start >= vim.api.nvim_buf_line_count(buf) then return end
         local virt_lines = { {} }
         if state.activity == "thinking" and not state.loading then
-            local dots = string.rep(".", (state.activity_frame or 0) % 3 + 1)
-            local text = "thinking" .. dots .. string.rep(" ", 3 - #dots)
+            local frames = { ".", "...", " ..", "  ." }
+            local text = frames[(state.activity_frame or 0) % #frames + 1]
             virt_lines = { { { text, "AcpHint" } } }
         end
         vim.api.nvim_buf_set_extmark(buf, NS_RULE, start, 0, {
