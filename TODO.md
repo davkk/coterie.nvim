@@ -15,11 +15,11 @@
 - [ ] close connection on :restart (verify if done fully)
 - [ ] hide thinking indicator completely. sending prompt should not move the screen until the response/tool calls arrive. it should only color the bg of prompt as it does now
 - [ ] view subagents working somehow if the agent decides to spawn builtin
-- [ ] c-v should work natively, not paste into message box. `p`/`P` is for pasting only. or ctrl-shift-v but i guess that is ghostty handling it
+- [x] c-v should work natively, not paste into message box. `p`/`P` is for pasting only. or ctrl-shift-v but i guess that is ghostty handling it
 - [ ] sometimes highlighting markdown breaks when lots of tool calls (i think) is happening or backticks in the output. treesitter highlighter goes crazy and loses its footing. likely caused by table rendering truncating cell content and splitting inline markdown (e.g. unclosed backticks) so highlighting stays broken afterwards
 - [ ] fix skill autocomplete pum position. sometimes it is off the window, or offset by lines, etc.
 - [ ] highlighting of the skill after slash or at or dollar sign with syntax if possible
-- [ ] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
+- [x] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
 - [ ] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
 - [ ] i should be able to view the whole untruncated command/tool call in hover popup window
 
