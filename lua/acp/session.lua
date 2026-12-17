@@ -3798,7 +3798,16 @@ local function new_session(on_wipe, on_sessions)
             if err then
                 add_system("prompt error: " .. json_text(err))
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
-                add_indicator("turn ended: " .. tostring(result.stopReason))
+                local reason = tostring(result.stopReason):lower()
+                local label
+                if reason == "cancelled" or reason == "canceled" then
+                    label = "Turn cancelled"
+                elseif reason == "refusal" then
+                    label = "Turn refused"
+                else
+                    label = "Turn stopped: " .. reason:gsub("_", " ")
+                end
+                add_indicator(label)
             end
             record_history()
             M.schedule_render()
