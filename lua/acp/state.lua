@@ -76,6 +76,7 @@ function M.new()
         children = {},
         usage = nil,
         background_tasks = {},
+        async_tasks = {},
         compactions = {},
         preferred_win = nil,
         closed_blocks = {},

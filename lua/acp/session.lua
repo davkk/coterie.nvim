@@ -621,7 +621,6 @@ local function new_session(on_wipe, on_sessions)
         if not id then return end
         local key = scope and (scope .. ":" .. tostring(id)) or id
         local block = state.tools[key]
-        local created = not block
         local tail = state.blocks[#state.blocks]
         if tail and tail.kind == "agent" and not tail.closed and (tail.scope == scope or not scope) then
             tail.closed = true
@@ -642,7 +641,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if update.kind ~= nil then block.tool_kind = update.kind == vim.NIL and nil or update.kind end
-        if maybe_track_background then maybe_track_background(block, created) end
+        if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
         notify_sidebar()
@@ -985,6 +984,11 @@ local function new_session(on_wipe, on_sessions)
         return table.concat(out) .. "..."
     end
 
+    local function tool_status_label(block)
+        if block.status == "completed" and block.backgrounded then return "backgrounded" end
+        return block.status or "pending"
+    end
+
     local function tool_summary(block, max_cols, comment)
         local label = tool_label(block)
         local detail = tool_detail(block, shell_tool_name(block))
@@ -1003,7 +1007,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local suffix = (plus and (" +%d -%d"):format(plus, minus) or "")
             .. " ["
-            .. one_line(block.status or "pending", 40)
+            .. one_line(tool_status_label(block), 40)
             .. "]"
         if comment then suffix = suffix:gsub("%-%-", "- -") end
         if max_cols then
@@ -1033,115 +1037,57 @@ local function new_session(on_wipe, on_sessions)
 
     local function tool_at_cursor() return state.tool_rows[vim.api.nvim_win_get_cursor(0)[1]] end
 
-    maybe_track_background = function(block, created)
+    maybe_track_background = function(block)
         local output = type(block.rawOutput) == "table" and block.rawOutput or {}
         local meta = type(output.metadata) == "table" and output.metadata or {}
-        local text = ""
-        for _, item in ipairs(type(block.content) == "table" and block.content or {}) do
-            if type(item) == "table" then
-                if item.type == "text" then
-                    text = text .. tostring(item.text or "")
-                elseif item.type == "content" and type(item.content) == "table" then
-                    text = text .. tostring(item.content.text or "")
-                end
-            end
-        end
-        local lower = text:lower()
-        local flagged = meta.background == true
+        local flagged = output.isBackground == true
+            or output.background == true
+            or output.backgrounded == true
+            or meta.isBackground == true
+            or meta.background == true
             or meta.background == "true"
             or meta.backgrounded == true
-            or lower:find("running in background", 1, true) ~= nil
-            or lower:find("backgrounded", 1, true) ~= nil
-        local shell_id = first_field(meta, { "shellID", "shellId", "shell_id", "jobID", "jobId", "job_id" })
-        if block.status == "failed" and state.background_tasks[block.id] then
-            state.background_tasks[block.id].status = "failed"
+        if flagged then block.backgrounded = true end
+        local running = block.backgrounded and block.status == "in_progress" or nil
+        if state.background_tasks[block] ~= running then
+            state.background_tasks[block] = running
             notify_sidebar()
-            return
         end
-        if not flagged or (not shell_id and not flagged) then return end
-        if block.status ~= "completed" and block.status ~= "in_progress" then return end
-        if state.background_tasks[block.id] then return end
-        local shell = shell_tool_name(block)
-        local detail = tool_detail(block, shell)
-        local title = detail or block.title or block.name or block.id
-        if shell and detail and not tostring(title):lower():find(shell:lower(), 1, true) then
-            title = shell .. " · " .. detail
-        end
-        state.background_tasks[block.id] = {
-            id = block.id,
-            kind = shell and "shell" or (block.tool_kind or "task"),
-            title = one_line(title, 160),
-            status = "running",
-            started_at = vim.uv.now(),
-            tool_id = block.id,
-        }
-        state.updated_at = os.time()
-        notify_sidebar()
     end
 
     local function notification_body(text)
         if not text then return end
         text = text:gsub("^%s*<timestamp>[^<]*</timestamp>%s*", "", 1)
-        local body, tail = text:match "^%s*<system_notification>(.-)</system_notification>(.*)$"
-        if not body then return end
-        tail = vim.trim(tail)
-        local follow_up = "<user_query>Briefly inform the user about the task result"
-            .. " and perform any follow-up actions (if needed).</user_query>"
-        if tail ~= "" and tail ~= follow_up then return end
-        return body
+        local open, body_start = text:match "^%s*<([%w_%-]*notification)>()"
+        if not open then return end
+        local close_start, close_end = text:find("</" .. open .. ">", body_start, true)
+        if not close_start then return end
+        local tail = vim.trim(text:sub(close_end + 1))
+        if tail ~= "" and not tail:match "^<user_query>[^<]*</user_query>$" then return end
+        return text:sub(body_start, close_start - 1)
     end
 
-    local function notification_fields(text)
-        local body = notification_body(text)
-        if not body then return nil end
-        local task = body:match "^%s*The following task has finished%.[^<]*<task>(.-)</task>%s*$"
-        local fields = {}
-        for line in vim.gsplit(task or "", "\n", { plain = true }) do
-            local key, value = line:match "^([%w_]+):[ \t]*(.-)%s*$"
-            if key then fields[key] = value end
+    local function format_notification(body)
+        local text = body:gsub("<([%w_%-]+)>([^<\r\n]+)</([%w_%-]+)>", function(open, value, close)
+            if open ~= close then return nil end
+            value = vim.trim(value)
+            return value ~= "" and ("\n" .. open .. ": " .. value .. "\n") or "\n"
+        end)
+        text = text:gsub("</?[%w_%-]+>", "\n")
+        local parts = {}
+        for line in vim.gsplit(text, "\n", { plain = true }) do
+            line = vim.trim(line):gsub("%s+", " ")
+            if line ~= "" then parts[#parts + 1] = line end
         end
-        if
-            not fields.kind
-            or not fields.kind:match "^[%w_%-]+$"
-            or not fields.status
-            or not fields.status:match "^[%w_%-]+$"
-        then
-            return nil, body
-        end
-        return fields, body
-    end
-
-    local function mark_notified_task(text)
-        local fields = notification_fields(text)
-        if not fields then return end
-        local title = one_line(fields.title, 160)
-        for _, task in pairs(state.background_tasks) do
-            if task.status == "running" then
-                if
-                    title == ""
-                    or task.title == title
-                    or task.title:find(title, 1, true)
-                    or title:find(task.title, 1, true)
-                then
-                    task.status = fields.status == "failed" and "failed" or "completed"
-                    task.finished_at = vim.uv.now()
-                end
-            end
-        end
-        notify_sidebar()
+        local summary = one_line(table.concat(parts, " · "), 180)
+        return summary == "" and "System notification" or "System notification · " .. summary
     end
 
     local function system_notification(block)
         if block.kind ~= "user" or block.local_prompt or #(block.attachments or {}) > 0 then return end
-        local fields, body = notification_fields(block.text)
+        local body = notification_body(block.text)
         if not body then return end
-        if not fields then
-            local summary = one_line(body, 180)
-            return summary == "" and "System notification" or "System notification · " .. summary
-        end
-        local title = one_line(fields.title, 160)
-        local label = ("Background %s finished (%s)"):format(fields.kind, fields.status)
-        return title ~= "" and label .. " · " .. title or label
+        return format_notification(body)
     end
 
     local function short_session_id(id)
@@ -1195,6 +1141,68 @@ local function new_session(on_wipe, on_sessions)
         compaction.block.error = compaction.error
     end
 
+    local TERMINAL_TASK_STATES = {
+        completed = true,
+        failed = true,
+        stopped = true,
+        cancelled = true,
+        canceled = true,
+        error = true,
+    }
+
+    local function apply_async_task(update, scope)
+        local id = update.asyncTaskId
+        if type(id) ~= "string" or id == "" then return end
+        state.async_tasks = state.async_tasks or {}
+        local key = scope and (scope .. ":" .. id) or id
+        local task = state.async_tasks[key]
+        if not task then
+            task = { id = id, state = "running" }
+            state.async_tasks[key] = task
+        end
+        if type(update.name) == "string" and update.name ~= "" then task.name = update.name end
+        if type(update.description) == "string" and update.description ~= "" then task.description = update.description end
+        if type(update.summary) == "string" and update.summary ~= "" then task.summary = update.summary end
+        if type(update.toolCallId) == "string" and update.toolCallId ~= "" then task.tool_call_id = update.toolCallId end
+        local kind = update.sessionUpdate
+        if kind == "async_task_state_update" and type(update.state) == "string" and update.state ~= "" then
+            task.state = update.state
+        end
+        local terminal = TERMINAL_TASK_STATES[tostring(task.state):lower()] == true
+        local running = not terminal or nil
+        if state.background_tasks[task] ~= running then state.background_tasks[task] = running end
+        local tool_key = task.tool_call_id and (scope and (scope .. ":" .. task.tool_call_id) or task.tool_call_id) or nil
+        local tool = tool_key and state.tools[tool_key] or nil
+        if tool then
+            if terminal then
+                tool.backgrounded = false
+                tool.status = (task.state == "failed" or task.state == "error") and "failed" or task.state
+                state.background_tasks[tool] = nil
+            else
+                tool.backgrounded = true
+            end
+            M.schedule_render()
+        end
+        if kind == "async_task_state_update" and terminal and not task.announced then
+            task.announced = true
+            close_tail_agent(scope)
+            local detail = {}
+            if task.name then detail[#detail + 1] = task.name end
+            if task.state ~= "" then detail[#detail + 1] = task.state end
+            if task.summary then detail[#detail + 1] = task.summary end
+            table.insert(state.blocks, {
+                kind = "notice",
+                severity = (task.state == "failed" or task.state == "error") and "warning" or "info",
+                title = "System notification",
+                description = one_line(table.concat(detail, " · "), 300),
+                scope = scope,
+            })
+            state.updated_at = os.time()
+            M.schedule_render()
+        end
+        notify_sidebar()
+    end
+
     local function handle_orphan_update(params)
         local update = type(params) == "table" and params.update or nil
         if type(update) ~= "table" then return end
@@ -1236,6 +1244,9 @@ local function new_session(on_wipe, on_sessions)
                 table.insert(state.blocks, block)
             end
             block.text = plan.type == "markdown" and tostring(plan.content or "") or render_plan_entries(plan.entries)
+        elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
+            apply_async_task(update, scope)
+            return
         elseif kind == "notice" then
             local block = {
                 kind = "notice",
@@ -1292,10 +1303,13 @@ local function new_session(on_wipe, on_sessions)
             close_agent_blocks()
             local last = state.blocks[#state.blocks]
             local anonymous = not update.messageId or update.messageId == vim.NIL
+            local chunk = message_text(update.content)
+            local followup_query = chunk and vim.trim(chunk):match "^<user_query>[^<]*</user_query>$" ~= nil
             local new_message = anonymous
                 and last
                 and last.kind == "user"
-                and (system_notification(last) or notification_body(message_text(update.content)))
+                and not followup_query
+                and (system_notification(last) or notification_body(chunk))
             if
                 new_message
                 or not last
@@ -1306,7 +1320,6 @@ local function new_session(on_wipe, on_sessions)
             end
             local block = message_block("user", update.messageId, new_message)
             append_user_content(block, update.content)
-            if anonymous then mark_notified_task(block.text) end
             state.updated_at = os.time()
             M.schedule_render()
         elseif kind == "user_message" then
@@ -1316,7 +1329,6 @@ local function new_session(on_wipe, on_sessions)
             block.text = ""
             block.attachments = nil
             append_user_content(block, update.content)
-            mark_notified_task(block.text)
             state.updated_at = os.time()
             M.schedule_render()
         elseif kind == "agent_message_chunk" then
@@ -1385,7 +1397,7 @@ local function new_session(on_wipe, on_sessions)
             if block then
                 block.content = block.content or {}
                 if update.content ~= nil then table.insert(block.content, update.content) end
-                maybe_track_background(block, false)
+                maybe_track_background(block)
                 M.schedule_render()
             end
         elseif kind == "session_info_update" then
@@ -1426,6 +1438,8 @@ local function new_session(on_wipe, on_sessions)
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             M.schedule_render()
             notify_sidebar()
+        elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
+            apply_async_task(update)
         elseif kind == "notice" then
             close_tail_agent()
             local block = {
@@ -3094,6 +3108,7 @@ local function new_session(on_wipe, on_sessions)
         state.undo_floor = 0
         state.render_undo = {}
         state.background_tasks = {}
+        state.async_tasks = {}
         state.compactions = {}
         state.plans = nil
         state.session_messages = nil
@@ -3296,7 +3311,7 @@ local function new_session(on_wipe, on_sessions)
         end
         if #lines == 0 then
             local detail = tool_detail(block, shell_tool_name(block)) or block.title or block.name
-            local status = tostring(block.status or "pending")
+            local status = tostring(tool_status_label(block))
             lines[#lines + 1] = "No output yet (" .. status .. ")"
             if detail and detail ~= "" then lines[#lines + 1] = detail end
         end
@@ -3851,6 +3866,7 @@ local function new_session(on_wipe, on_sessions)
         state.queue_edit = nil
         state.children = {}
         state.background_tasks = {}
+        state.async_tasks = {}
         state.compactions = {}
         state.plans = nil
         state.session_messages = nil
@@ -3987,6 +4003,7 @@ local function new_session(on_wipe, on_sessions)
         state.children = {}
         state.usage = nil
         state.background_tasks = {}
+        state.async_tasks = {}
         state.compactions = {}
         state.plans = nil
         state.session_messages = nil
@@ -4611,10 +4628,7 @@ local function new_session(on_wipe, on_sessions)
     function M.info()
         local model_opt = model_option()
         local effort_opt = reasoning_option()
-        local background = 0
-        for _, task in pairs(state.background_tasks or {}) do
-            if task.status == "running" then background = background + 1 end
-        end
+        local background = vim.tbl_count(state.background_tasks)
         local children = 0
         for _, child in pairs(state.children or {}) do
             local info = type(child) == "table" and type(child.info) == "function" and child.info() or nil
