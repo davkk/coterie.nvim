@@ -21,6 +21,13 @@ local function harness_command(name) return config.harness_command(name) end
 local function fallback_main_window() return view().fallback_main_window() end
 local function rightmost_normal_window(tab) return view().rightmost_normal_window(tab) end
 
+local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
+local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
+local NS_QUEUE = vim.api.nvim_create_namespace "acp_queue"
+local NS_USER = vim.api.nvim_create_namespace "acp_user"
+local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
+local NS_REGION = vim.api.nvim_create_namespace "acp_region"
+
 local function new_session(on_wipe, on_sessions)
     local M = {}
     local uv = vim.uv or vim.loop
@@ -30,13 +37,6 @@ local function new_session(on_wipe, on_sessions)
     state._on_change = function()
         pcall(require("acp.events").emit, "state_changed", state)
     end
-
-    local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
-    local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
-    local NS_QUEUE = vim.api.nvim_create_namespace "acp_queue"
-    local NS_USER = vim.api.nvim_create_namespace "acp_user"
-    local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
-    local NS_REGION = vim.api.nvim_create_namespace "acp_region"
 
     local ensure_buffer
     local submit_prompt
