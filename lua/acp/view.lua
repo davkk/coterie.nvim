@@ -101,7 +101,7 @@ function M.sync_editability(state, ns, buf)
         vim.bo[buf].modifiable = not state.rewind_pending
             and not state.read_only
             and (M.draft_has_cursor(state, ns, buf) or M.in_inline_edit(state, buf))
-        if not state.inline_edit and not state.rewind_pending and not state.pending_prompt then
+        if not state.inline_edit and not state.rewind_pending then
             local start, finish = M.draft_range(state, ns, buf)
             local text = table.concat(api.nvim_buf_get_lines(buf, start, finish, false), "\n")
             if not text:match "%S" and #(state.attachments or {}) == 0 and vim.bo[buf].modified then
