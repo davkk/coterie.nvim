@@ -5,6 +5,7 @@ local session_mod = require "acp.session"
 local M = {}
 local sessions = {}
 local named_sessions = {}
+local tracked_sessions = setmetatable({}, { __mode = "k" })
 local harness_options_cache = {}
 local session_list_cache = {}
 local last
@@ -25,7 +26,8 @@ local function session_at(buf)
 end
 
 local function make_session()
-    return session_mod.new_session(function(closed)
+    local session = session_mod.new_session(function(closed)
+        tracked_sessions[closed] = nil
         for i, candidate in ipairs(sessions) do
             if candidate == closed then
                 table.remove(sessions, i)
@@ -39,6 +41,8 @@ local function make_session()
         pcall(require("acp.events").emit, "state_changed")
         notify_sidebar()
     end, function(items) session_list_cache = items or {} end)
+    tracked_sessions[session] = true
+    return session
 end
 
 local function add_session()
@@ -922,20 +926,31 @@ vim.api.nvim_create_autocmd("BufEnter", {
 
 function M.all_sessions() return sessions end
 
-local agents_shutdown = false
+local shutting_down = false
 
 function M.shutdown_agents()
-    if agents_shutdown then return end
-    agents_shutdown = true
-    local active = {}
-    for _, session in ipairs(sessions) do
-        active[#active + 1] = session
-    end
-    for _, session in ipairs(active) do
-        if type(session.cancel) == "function" then pcall(session.cancel) end
-    end
-    for _, session in ipairs(active) do
-        if type(session.stop) == "function" then pcall(session.stop, { wait_ms = 2000 }) end
+    if shutting_down then return end
+    shutting_down = true
+    local ok, err = pcall(function()
+        local active, seen = {}, {}
+        local function add(session)
+            if session and not seen[session] then
+                seen[session] = true
+                active[#active + 1] = session
+            end
+        end
+        for _, session in ipairs(sessions) do add(session) end
+        for session in pairs(tracked_sessions) do add(session) end
+        for _, session in ipairs(active) do
+            if type(session.cancel) == "function" then pcall(session.cancel) end
+        end
+        for _, session in ipairs(active) do
+            if type(session.stop) == "function" then pcall(session.stop, { wait_ms = 2000 }) end
+        end
+    end)
+    shutting_down = false
+    if not ok then
+        vim.notify("ACP: could not shut down agents: " .. tostring(err), vim.log.levels.WARN)
     end
 end
 

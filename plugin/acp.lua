@@ -163,7 +163,12 @@ vim.api.nvim_create_autocmd("SessionWritePre", {
 })
 vim.api.nvim_create_autocmd("VimLeavePre", {
     group = restore_group,
-    callback = function() require("acp.registry").shutdown_agents() end,
+    callback = function()
+        local ok, registry = pcall(require, "acp.registry")
+        if ok then pcall(registry.shutdown_agents) end
+        local mcp_ok, mcp = pcall(require, "acp_mcp")
+        if mcp_ok and type(mcp.stop_http) == "function" then pcall(mcp.stop_http) end
+    end,
 })
 vim.api.nvim_create_autocmd("SessionLoadPost", {
     group = restore_group,
