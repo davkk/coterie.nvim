@@ -566,23 +566,14 @@ function M.render_lines(env)
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
-    local function add_part(key, text, cards, gap, edit_lines, label)
+    local function add_part(key, text, cards, gap, edit_lines)
         parts[#parts + 1] = {
             key = key,
             text = text,
             cards = cards,
             gap = gap ~= false,
             edit_lines = edit_lines,
-            label = label,
         }
-    end
-    local function rule_line(label)
-        local width = math.max(1, rule_width())
-        local inner = " " .. label .. " "
-        if vim.api.nvim_strwidth(inner) >= width then return label end
-        local rest = width - vim.api.nvim_strwidth(inner)
-        local left = math.floor(rest / 2)
-        return string.rep("─", left) .. inner .. string.rep("─", rest - left)
     end
     local max_total_w = math.max(8, math.min(72, rule_width() - 2))
     local table_max_w = math.max(20, rule_width() - 2)
@@ -711,8 +702,9 @@ function M.render_lines(env)
             end
             prev_tool = false
         elseif block.kind == "separator" then
-            local label = one_line(block.text or "", 240)
-            add_part(block, rule_line(label), nil, nil, nil, label)
+            local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
+            if #text > 240 then text = text:sub(1, 237) .. "..." end
+            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
