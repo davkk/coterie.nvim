@@ -901,6 +901,10 @@ end
 function M.restore_buffer(buf, entry)
     if type(buf) ~= "number" or not vim.api.nvim_buf_is_valid(buf) then return nil end
     if type(entry) ~= "table" or type(entry.sessionId) ~= "string" or entry.sessionId == "" then return nil end
+    for _, existing in ipairs(sessions) do
+        local info = session_info(existing)
+        if info and info.buf == buf then return existing end
+    end
     local cmd = entry.cmd
     if type(cmd) ~= "table" or #cmd == 0 then cmd = harness_command(entry.harness) end
     if type(cmd) ~= "table" or #cmd == 0 then return nil end
