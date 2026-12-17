@@ -14,7 +14,7 @@
 1. Open Neovim in the repo with a configured harness; run `:Acp mock`.
 2. Press `i` on the draft, type the message, press `<Esc>`, then `:w` (or `:wq`/write command) to send. The cursor stays in a fresh draft below the transcript.
 3. While the agent works, type another message and `:w`; it appears queued and is sent after the current turn ends.
-4. Tool rows appear as comment lines; pressing `<CR>` on a tool fold row toggles it (current behavior; see keymaps feature).
+4. Tool rows appear as folded comment lines; use native fold keys (`za`, `zo`, `zc`, `zR`, `zM`) to open/close them. Normal-mode `<CR>` keeps native cursor movement and does not toggle folds (see keymaps feature).
 
 ## Driving it with coterie-verify
 
