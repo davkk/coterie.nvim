@@ -42,6 +42,7 @@ local function new_session(on_wipe, on_sessions)
     local submit_prompt
     local submit_inline_edit
     local cancel_inline_edit
+    local commit_pending_prompt
     local update_input_decorations
     local focus_prompt
     local close_preview
@@ -96,7 +97,6 @@ local function new_session(on_wipe, on_sessions)
                         state.activity_frame = state.activity_frame + 1
                         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
                             sync_winbar(state.buf)
-                            if state.activity == "thinking" and not state.loading then M.schedule_render() end
                         end
                     end)
                 )
@@ -1348,6 +1348,18 @@ local function new_session(on_wipe, on_sessions)
         if params.sessionId ~= state.session_id then return end
         if state.rewind_pending then return end
         local kind = update.sessionUpdate
+        local quiet_kinds = {
+            agent_thought_chunk = true,
+            available_commands_update = true,
+            config_option_update = true,
+            current_mode_update = true,
+            cursor_update = true,
+            prompt_suggestions_update = true,
+            session_info_update = true,
+            subagent_update = true,
+            usage_update = true,
+        }
+        if kind ~= nil and not quiet_kinds[kind] then commit_pending_prompt() end
 
         if kind == "user_message_chunk" then
             close_agent_blocks()
@@ -1762,7 +1774,10 @@ local function new_session(on_wipe, on_sessions)
             or method_l:find("confirm", 1, true) ~= nil
             or (permission_params.toolCall ~= nil and permission_options ~= nil)
         if is_permission_request then
-            if type(permission_params.toolCall) == "table" then apply_tool(permission_params.toolCall) end
+            if type(permission_params.toolCall) == "table" then
+                commit_pending_prompt()
+                apply_tool(permission_params.toolCall)
+            end
             local choice = choose_permission_option(permission_options)
             if msg.method == "session/request_permission" then
                 local outcome = choice ~= nil and { outcome = "selected", optionId = choice }
@@ -1880,6 +1895,18 @@ local function new_session(on_wipe, on_sessions)
     local function clear_draft()
         replace_draft { "" }
         vim.bo[state.buf].modified = false
+    end
+
+    commit_pending_prompt = function()
+        local pending = state.pending_prompt
+        if not pending then return end
+        state.pending_prompt = nil
+        for _, block in ipairs(pending.blocks or {}) do block.pending_local = nil end
+        local buf = state.buf
+        if buf and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
+            clear_draft()
+        end
+        M.schedule_render()
     end
 
     local function draft_lines()
@@ -2019,7 +2046,7 @@ local function new_session(on_wipe, on_sessions)
 
     submit_prompt = function()
         local buf = state.buf
-        if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
+        if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending or state.pending_prompt then return end
         local start, finish = draft_range(buf)
         local lines = vim.api.nvim_buf_get_lines(buf, start, finish, false)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
@@ -2029,8 +2056,8 @@ local function new_session(on_wipe, on_sessions)
             local item = state.queue_edit.item
             item.text, item.attachments = text, attachments
             finish_queue_edit()
-        elseif M.ask(text, attachments) then
-            clear_draft()
+        elseif M.ask(text, attachments, { keep_draft = true }) then
+            if not state.pending_prompt then clear_draft() end
         end
     end
 
@@ -2855,6 +2882,14 @@ local function new_session(on_wipe, on_sessions)
         for row in pairs(user_rows) do
             vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
         end
+        if state.pending_prompt then
+            local pending_start, pending_finish = draft_range(buf)
+            for row = pending_start + 1, pending_finish do
+                if not user_rows[row] then
+                    vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
+                end
+            end
+        end
         vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
         for row, span in pairs(separator_rows) do
             local line = lines[row] or ""
@@ -3080,6 +3115,7 @@ local function new_session(on_wipe, on_sessions)
             handle_server_request = handle_server_request,
             on_connection_exit = function()
                 machine().dispatch(state, "exit")
+                commit_pending_prompt()
                 set_activity(nil)
                 M.schedule_render()
                 notify_sidebar()
@@ -3549,6 +3585,7 @@ local function new_session(on_wipe, on_sessions)
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             table.insert(state.blocks, { kind = "user", text = text, attachments = attachments, local_prompt = true })
+            if type(item) == "table" then item._started = true end
             if text ~= "" then table.insert(prompt, { type = "text", text = text }) end
             for _, att in ipairs(attachments or {}) do
                 table.insert(prompt, { type = "image", mimeType = att.mime, data = att.data })
@@ -3560,6 +3597,7 @@ local function new_session(on_wipe, on_sessions)
             prompt = prompt,
         }, function(err, result)
             machine().dispatch(state, "prompt_done")
+            commit_pending_prompt()
             local tail = state.blocks[#state.blocks]
             if tail and tail.kind == "agent" then tail.closed = true end
             set_activity(nil)
@@ -3966,6 +4004,7 @@ local function new_session(on_wipe, on_sessions)
         state.turn_effort_label = nil
         state.turn_seq = 0
         state.parent_address = nil
+        state.pending_prompt = nil
         state.session_id = id
         state.session_title = type(target) == "table" and type(target.title) == "string" and target.title or nil
         if type(target) == "table" and type(target.cwd) == "string" and target.cwd ~= "" then set_cwd(target.cwd) end
@@ -4139,6 +4178,7 @@ local function new_session(on_wipe, on_sessions)
         state.undo_floor = 0
         state.render_undo = {}
         state.prompt_in_flight = false
+        state.pending_prompt = nil
         state.stderr = {}
         state.updated_at = os.time()
         state.started_at = os.time()
@@ -4192,6 +4232,7 @@ local function new_session(on_wipe, on_sessions)
                 conn.job = nil
                 state.job = nil
                 machine().dispatch(state, "exit")
+                commit_pending_prompt()
                 set_activity(nil)
                 state.pending = {}
                 conn.pending = {}
@@ -4519,7 +4560,7 @@ local function new_session(on_wipe, on_sessions)
         return M.set_config_option(option_id(opt), choices[next_idx].value)
     end
 
-    function M.ask(text, attachments)
+    function M.ask(text, attachments, opts)
         if state.rewind_pending then return false end
         if state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
@@ -4529,9 +4570,26 @@ local function new_session(on_wipe, on_sessions)
         if (not text or text == "") and not has_images then return false end
         text = text or ""
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return false end
-        table.insert(state.prompt_queue, { text = text, attachments = attachments })
+        local item = { text = text, attachments = attachments }
+        local block_mark = #state.blocks
+        table.insert(state.prompt_queue, item)
         flush_prompts()
         if #state.prompt_queue > 0 then M.schedule_render() end
+        if opts and opts.keep_draft and item._started then
+            local blocks = {}
+            for i = block_mark + 1, #state.blocks do
+                local block = state.blocks[i]
+                if block.kind == "user" or block.kind == "separator" then
+                    block.pending_local = true
+                    blocks[#blocks + 1] = block
+                end
+            end
+            if #blocks > 0 then
+                state.pending_prompt = { blocks = blocks }
+                M.schedule_render()
+            end
+        end
+        item._started = nil
         return true
     end
 
@@ -4612,6 +4670,7 @@ local function new_session(on_wipe, on_sessions)
         state.connection = is_child and conn or nil
         if is_child and state.session_id then unregister_view(state.session_id) end
         machine().dispatch(state, "stop")
+        commit_pending_prompt()
         set_activity(nil)
         state.pending = {}
         if not closed and buf and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
