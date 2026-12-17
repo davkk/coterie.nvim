@@ -1,6 +1,6 @@
 ## something to explore and think about:
 
-- [ ] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
+- [x] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
 - [ ] support question asking from agent
 - [ ] can we set the message queue as steering by default instead of follow-up?
 
