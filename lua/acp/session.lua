@@ -838,7 +838,7 @@ local function new_session(on_wipe, on_sessions)
         }
     end
 
-    local function tool_detail(block, shell)
+    local function tool_detail(block, shell, full)
         local raw = type(block.rawInput) == "table" and block.rawInput or {}
         local output = type(block.rawOutput) == "table" and block.rawOutput or {}
         local meta = type(output.metadata) == "table" and output.metadata or {}
@@ -930,6 +930,12 @@ local function new_session(on_wipe, on_sessions)
             detail = json_text(block.rawInput)
         end
         if type(detail) ~= "string" and type(detail) ~= "number" then return nil end
+        if full then
+            detail = tostring(detail):gsub("\r\n", "\n"):gsub("\r", "\n")
+            detail = detail:match "^%s*(.-)%s*$"
+            if detail == "" or detail == "{}" then return nil end
+            return detail
+        end
         detail = one_line(detail, 160)
         if detail == "" or detail == "{}" then return nil end
         return detail
@@ -1039,10 +1045,16 @@ local function new_session(on_wipe, on_sessions)
         return block.status or "pending"
     end
 
-    local function tool_summary(block, max_cols, comment)
+    local function tool_summary(block, max_cols, comment, full)
         local label = tool_label(block)
-        local detail = tool_detail(block, shell_tool_name(block))
-        local title = strip_tool_prefix(one_line(display_title(block.title or ""), 10000), label)
+        local detail = tool_detail(block, shell_tool_name(block), full)
+        local raw_title = display_title(tostring(block.title or ""))
+        if full then
+            raw_title = raw_title:gsub("\r\n", "\n"):gsub("\r", "\n"):match "^%s*(.-)%s*$"
+        else
+            raw_title = one_line(raw_title, 10000)
+        end
+        local title = strip_tool_prefix(raw_title, label)
         local body = detail or ""
         if body == "" then body = title end
         if body:lower() == label:lower() then body = "" end
@@ -3325,11 +3337,12 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function tool_hover_lines(block, body_lines)
-        local header = tool_summary(block, nil)
+        local header = tool_summary(block, nil, nil, true)
         if block.scope then
             header = short_session_id(tostring(block.scope):gsub("^session:", "")) .. " · " .. header
         end
-        local lines = { header, "" }
+        local lines = vim.split(header, "\n", { plain = true })
+        lines[#lines + 1] = ""
         vim.list_extend(lines, body_lines)
         return lines
     end
@@ -3421,10 +3434,14 @@ local function new_session(on_wipe, on_sessions)
             if next(rest) then add_labeled("output", json_text(rest)) end
         end
         if #lines == 0 then
-            local detail = tool_detail(block, shell_tool_name(block)) or block.title or block.name
+            local detail = tool_detail(block, shell_tool_name(block), true) or block.title or block.name
             local status = tostring(tool_status_label(block))
             lines[#lines + 1] = "No output yet (" .. status .. ")"
-            if detail and detail ~= "" then lines[#lines + 1] = detail end
+            if detail and detail ~= "" then
+                for _, line in ipairs(vim.split(tostring(detail), "\n", { plain = true })) do
+                    lines[#lines + 1] = line
+                end
+            end
         end
         return lines
     end
