@@ -1,0 +1,54 @@
+# Winbar and activity
+
+## Sub-features
+
+- Winbar shows activity first, then right-side `harness · model · effort │ cwd@branch*`.
+- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; queued/editing states show text.
+- Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
+- Thinking state shows an inline virtual `<!-- thinking... -->` placeholder above the draft; sending a prompt does not scroll the transcript until content arrives.
+- Prompt background highlight changes while busy without adding indicator text.
+
+## How to get to it (user POV)
+
+1. Start `:Acp mock` in a TUI. Look at the winbar: `harness · model · effort` and `cwd · branch` on the right.
+2. Send a prompt and watch the left busy indicator while the agent works.
+3. Run `:Acp model mock-large` or `:Acp effort high` and watch the winbar update.
+4. With `[[mock:thinking]]` the agent waits before replying; the thinking placeholder and winbar busy state are visible during the pause.
+
+## Driving it with coterie-verify
+
+```bash
+V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
+$V launch wb1
+$V send wb1 ':Acp mock' Enter
+$V wait wb1 'require("acp").info().status == "ready"' 10
+$V rpc wb1 'vim.wo.winbar'
+$V pane wb1 /tmp/coterie-verify/wb1/evidence/idle-pane.txt
+$V send wb1 ':Acp model mock-large' Enter
+$V send wb1 ':Acp effort high' Enter
+$V rpc wb1 'vim.wo.winbar'
+```
+
+Activity while working: create `/tmp/coterie-verify/wb1/scenarios/slow.json` with `[{"sleep_ms": 2500}, {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late reply"}}}]`, then:
+
+```bash
+$V send wb1 'i'
+$V type wb1 '[[mock:slow]] wait'
+$V send wb1 Escape
+$V send wb1 ':w' Enter
+sleep 0.5
+$V rpc wb1 'vim.wo.winbar'
+$V buf wb1 /tmp/coterie-verify/wb1/evidence/thinking-buf.json
+$V pane wb1 /tmp/coterie-verify/wb1/evidence/working-pane.txt
+$V wait wb1 'not require("acp").info().busy' 10
+$V rpc wb1 'vim.wo.winbar'
+```
+
+The `thinking` built-in scenario is also available (`[[mock:thinking]]`) but sleeps only 400 ms; prefer a custom slow scenario for captures.
+
+## Gotchas
+
+- `vim.wo.winbar` is the rendered winbar string for the current window; use `$V rpc wb1 'vim.wo.winbar'` for exact text. Pane capture shows it visually at the top of the window.
+- The winbar is only visible in the TUI; a headless instance has no window/winbar to inspect.
+- Model/effort labels come from the mock's config options; the mock applies `session/set_config_option` and returns updated options. Verify with `$V rpc wb1 'require("acp").info()'` (`model`, `model_label`, `effort`, `effort_label`).
+- Activity frames animate on a 200 ms timer, so capture right after sending and again later.
