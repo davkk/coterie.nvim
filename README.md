@@ -7,7 +7,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, and automatic buffer restore after Neovim `:restart`.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
-- Built-in `nvim_agent` MCP server lets agents inspect and drive Neovim and delegate work to named subagents.
+- Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
 ## Harness configuration
 Set `vim.g.coterie` to a map of harness names to command strings, argument lists, or tables with `cmd` and optional `client_meta` fields.
@@ -23,3 +23,58 @@ vim.g.coterie = {
 ```
 
 `client_meta` is sent as `initialize.params.clientCapabilities._meta` on a new connection. A command launched without a harness name uses that metadata only if its arguments exactly match a single configured harness.
+
+## Agent RPC CLI (no MCP required)
+
+When MCP is available, coterie still injects the `nvim_agent` MCP server as before. If a harness or organization blocks third-party MCP servers (for example Cursor orgs), agents can use the same `nvim_agent` operations over the local Neovim RPC socket with `bin/nvim-agent-rpc`. The CLI calls `require("acp_mcp").handle_acp_message("tools/call", ...)`, so it goes through the same `acp.mcp_tool` registry controllers rather than duplicating tool logic.
+
+Coterie sets these variables explicitly on each spawned ACP harness job (`jobstart(..., { env = ... })`):
+
+| Variable | Meaning |
+| --- | --- |
+| `COTERIE_RPC_CLI` | Absolute path to this repo's `bin/nvim-agent-rpc` launcher |
+| `COTERIE_RPC_SOCKET` | Neovim listen address (Unix socket; also set as `NVIM`) |
+| `COTERIE_SESSION_TOKEN` | Calling session's ACP token (identifies the caller and attaches `[from ...]`) |
+| `COTERIE_SESSION_ADDRESS` | Calling session's name if named, otherwise its token |
+
+The CLI reads those environment variables by default, so inside a coterie session no flags are needed:
+
+```bash
+"$COTERIE_RPC_CLI" harnesses
+"$COTERIE_RPC_CLI" launch reviewer --harness mock --model mock-large --effort high --prompt "Review the diff"
+"$COTERIE_RPC_CLI" ask reviewer "What did you find?"
+"$COTERIE_RPC_CLI" send reviewer "Now check the tests"
+"$COTERIE_RPC_CLI" wait reviewer --timeout 120
+"$COTERIE_RPC_CLI" read reviewer --all
+"$COTERIE_RPC_CLI" list
+"$COTERIE_RPC_CLI" stop reviewer
+```
+
+The CLI output is the same text returned by the MCP tools; it exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list. `send` and `launch` return as soon as a message or worker is queued; `ask` and `wait` poll the Neovim side until the tool result is ready, so the Neovim UI is not blocked.
+
+From a shell outside the spawned job, pass `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` (or `--socket` and `--token`):
+
+```bash
+COTERIE_RPC_SOCKET=/tmp/coterie-verify/demo/nvim.sock \
+COTERIE_SESSION_TOKEN=acp-1234-1 \
+bin/nvim-agent-rpc list
+```
+
+Discovery: an agent can find the launcher through `COTERIE_RPC_CLI` in its environment and list the commands with `"$COTERIE_RPC_CLI" --help`; coterie does not inject extra delegation prompt text for the RPC path. The suggested `nvim-agent` skill update is:
+
+```markdown
+If the `nvim_agent` MCP tools are not in your tool list and `COTERIE_RPC_CLI` is set, use that CLI over Neovim RPC:
+
+- `"$COTERIE_RPC_CLI" harnesses`
+- `"$COTERIE_RPC_CLI" launch NAME --harness H [--model M] [--effort E] [--cwd D] [--prompt TEXT]`
+- `"$COTERIE_RPC_CLI" send NAME MESSAGE`
+- `"$COTERIE_RPC_CLI" ask NAME MESSAGE [--timeout SECONDS]`
+- `"$COTERIE_RPC_CLI" wait [NAME...] [--any] [--timeout SECONDS]`
+- `"$COTERIE_RPC_CLI" read NAME [--all]`
+- `"$COTERIE_RPC_CLI" list`
+- `"$COTERIE_RPC_CLI" stop NAME`
+
+The CLI reads `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` from the environment automatically, so the calling session identity is attached. Run `"$COTERIE_RPC_CLI" --help` for options.
+```
+
+Security and lifecycle: the server uses only Neovim's local listen address (a per-user Unix socket, started on demand if `v:servername` is empty; no TCP listener is added). Each spawned job gets only its own session token; the token only resolves the caller's existing ACP session for identity and does not grant broader control than local RPC access already provides. The CLI closes its channel after each request. Pending `ask`/`wait` results are held in memory with a 5-minute TTL cleanup after completion, and existing `VimLeavePre`/session cleanup still stops agents and the MCP HTTP listener.
