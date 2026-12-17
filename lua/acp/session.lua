@@ -5,11 +5,6 @@ local history = require "acp.history"
 local scheduler = require "acp.scheduler"
 local function winbar() return require "acp.winbar" end
 
-local function notify_sidebar()
-    local ok, sidebar = pcall(require, "acp_sidebar")
-    if ok and sidebar and sidebar.schedule_refresh then pcall(sidebar.schedule_refresh) end
-end
-
 local function machine() return require "acp.machine" end
 local function render() return require "acp.render" end
 local function comment_safe(text) return render().comment_safe(text) end
@@ -683,7 +678,6 @@ local function new_session(on_wipe, on_sessions)
         if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
-        notify_sidebar()
     end
 
     local function one_line(text, max_chars)
@@ -1195,7 +1189,6 @@ local function new_session(on_wipe, on_sessions)
         local running = block.backgrounded and block.status == "in_progress" or nil
         if state.background_tasks[block] ~= running then
             state.background_tasks[block] = running
-            notify_sidebar()
         end
     end
 
@@ -1344,7 +1337,6 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
             M.schedule_render()
         end
-        notify_sidebar()
     end
 
     local function handle_orphan_update(params)
@@ -1432,7 +1424,6 @@ local function new_session(on_wipe, on_sessions)
         end
         state.updated_at = os.time()
         M.schedule_render()
-        notify_sidebar()
     end
     M._unknown_update = handle_orphan_update
 
@@ -1563,7 +1554,6 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
             record_history()
             M.schedule_render()
-            notify_sidebar()
         elseif kind == "available_commands_update" then
             if type(update.availableCommands) == "table" then
                 state.slash_items = slash_completion_items(update.availableCommands)
@@ -1593,7 +1583,6 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             M.schedule_render()
-            notify_sidebar()
         elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
             apply_async_task(update)
         elseif kind == "notice" then
@@ -1607,7 +1596,6 @@ local function new_session(on_wipe, on_sessions)
             table.insert(state.blocks, block)
             state.updated_at = os.time()
             M.schedule_render()
-            notify_sidebar()
         elseif kind == "compaction_update" then
             local id = tostring(update.compactionId or "")
             if id ~= "" then
@@ -1634,7 +1622,6 @@ local function new_session(on_wipe, on_sessions)
                 sync_compaction(compaction)
                 state.updated_at = os.time()
                 M.schedule_render()
-                notify_sidebar()
             end
         elseif kind == "compaction_summary_chunk" then
             local id = tostring(update.compactionId or "")
@@ -1670,7 +1657,6 @@ local function new_session(on_wipe, on_sessions)
                 if child and child.apply_subagent_update then child.apply_subagent_update(update) end
                 state.updated_at = os.time()
                 M.schedule_render()
-                notify_sidebar()
             end
         elseif kind == "session_message" or kind == "session_message_chunk" then
             local message_id = normalize_message_id(update.messageId)
@@ -1710,7 +1696,6 @@ local function new_session(on_wipe, on_sessions)
                 end
                 state.updated_at = os.time()
                 M.schedule_render()
-                notify_sidebar()
             end
         elseif kind == "prompt_suggestions_update" then
             state.prompt_suggestions = update.suggestions
@@ -1732,7 +1717,6 @@ local function new_session(on_wipe, on_sessions)
             })
             state.updated_at = os.time()
             M.schedule_render()
-            notify_sidebar()
         end
     end
 
@@ -3262,7 +3246,6 @@ local function new_session(on_wipe, on_sessions)
                 commit_pending_prompt()
                 set_activity(nil)
                 M.schedule_render()
-                notify_sidebar()
             end,
         }
         conn.views[id] = view
@@ -3274,7 +3257,6 @@ local function new_session(on_wipe, on_sessions)
                 handle_update(params)
             end
         end
-        notify_sidebar()
     end
 
     unregister_view = function(id)
@@ -3319,7 +3301,6 @@ local function new_session(on_wipe, on_sessions)
         end
         state.updated_at = os.time()
         M.schedule_render()
-        notify_sidebar()
     end
 
     function M._attach_child(ctx, info)
@@ -3381,7 +3362,6 @@ local function new_session(on_wipe, on_sessions)
             ensure_buffer()
             M.render()
         end
-        notify_sidebar()
         return true
     end
 
@@ -4393,7 +4373,6 @@ local function new_session(on_wipe, on_sessions)
                     fail_init "agent exited before initialization"
                 end
                 if state.buf and vim.api.nvim_buf_is_valid(state.buf) then M.schedule_render() end
-                notify_sidebar()
             end,
         })
         if job <= 0 then
@@ -4473,7 +4452,6 @@ local function new_session(on_wipe, on_sessions)
                     if type(opts.on_ready) == "function" then pcall(opts.on_ready) end
                     flush_prompts()
                     M.list_sessions()
-                    notify_sidebar()
                 end)
             end)
         end)
@@ -4840,7 +4818,6 @@ local function new_session(on_wipe, on_sessions)
         if not closed and buf and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
             M.schedule_render()
         end
-        notify_sidebar()
     end
 
     function M.close()
@@ -4865,7 +4842,6 @@ local function new_session(on_wipe, on_sessions)
         if id and state.children then
             state.children[id] = nil
             state.updated_at = os.time()
-            notify_sidebar()
         end
     end
 

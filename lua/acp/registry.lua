@@ -10,11 +10,6 @@ local harness_options_cache = {}
 local session_list_cache = {}
 local last
 
-local function notify_sidebar()
-    local ok, sidebar = pcall(require, "acp_sidebar")
-    if ok and sidebar and sidebar.schedule_refresh then pcall(sidebar.schedule_refresh) end
-end
-
 local function configured_harnesses() return config.configured_harnesses() end
 local function harness_command(name) return config.harness_command(name) end
 local function normalize_cwd(path) return config.normalize_cwd(path) end
@@ -39,7 +34,6 @@ local function make_session()
             if candidate == closed then named_sessions[name] = nil end
         end
         pcall(require("acp.events").emit, "state_changed")
-        notify_sidebar()
     end, function(items) session_list_cache = items or {} end)
     tracked_sessions[session] = true
     return session
@@ -66,7 +60,6 @@ function M.create_child_session(parent, ctx, info)
         vim.notify("ACP: could not create child session: " .. tostring(attached or ok), vim.log.levels.WARN)
         return nil
     end
-    notify_sidebar()
     return child
 end
 
@@ -179,7 +172,6 @@ local function spawn_worker(name, harness, opts)
         end
         controller.ask(prompt)
     end
-    notify_sidebar()
     return controller
 end
 
@@ -263,67 +255,6 @@ for _, method in ipairs {
     "cancel_edit",
 } do
     M[method] = function(...) return selected()[method](...) end
-end
-
-function M.sidebar_sessions()
-    local out = {}
-    for _, session in ipairs(sessions) do
-        local ok, info = pcall(session.info)
-        if ok and type(info) == "table" then
-            out[#out + 1] = {
-                token = info.token,
-                session_id = info.session_id,
-                title = info.title or info.name,
-                name = info.name,
-                harness = info.harness,
-                root = info.root or (info.cwd and normalize_cwd(info.cwd)) or "",
-                cwd = info.cwd,
-                status = info.status,
-                working = info.working == true,
-                phase = info.phase,
-                background = info.background or 0,
-                children = info.children or 0,
-                subagents = info.subagents,
-                queue = info.queue or 0,
-                depth = info.depth or 0,
-                parent_token = info.parent_token,
-                parent_key = info.parent_token,
-                requires_action = info.requires_action == true,
-                failed = info.failed == true,
-                read_only = info.read_only == true,
-                buf = info.buf,
-                usage = info.usage,
-                started_at = info.started_at,
-                updated_at = info.updated_at,
-            }
-        end
-    end
-    return out
-end
-
-function M.current_session_token()
-    local cur = session_at(vim.api.nvim_get_current_buf())
-    if cur then
-        local ok, info = pcall(cur.info)
-        if ok and type(info) == "table" then return info.token end
-    end
-    if last then
-        local ok, info = pcall(last.info)
-        if ok and type(info) == "table" then return info.token end
-    end
-    return nil
-end
-
-function M.focus_session(token)
-    if token == nil then return false end
-    token = tostring(token)
-    for _, session in ipairs(sessions) do
-        local ok, info = pcall(session.info)
-        if ok and type(info) == "table" and (tostring(info.token) == token or tostring(info.session_id) == token) then
-            return session.focus(true)
-        end
-    end
-    return false
 end
 
 function M.pick_harness(on_choice)
@@ -713,7 +644,6 @@ function M.mcp_tool(name, args, ctx, respond)
             if candidate == controller then named_sessions[alias] = nil end
         end
         controller.close()
-        notify_sidebar()
         return mcp_result("Stopped " .. tostring(args.name) .. ".", false)
     end
     return mcp_result("Unknown tool: " .. tostring(name), true)

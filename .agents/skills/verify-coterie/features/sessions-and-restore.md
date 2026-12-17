@@ -30,7 +30,7 @@ $V wait sess1 'require("acp").info().turn_seq == 1 and not require("acp").info()
 $V rpc sess1 'vim.fn.expand("%:t")'
 $V send sess1 ':Acp new' Enter
 $V wait sess1 'require("acp").info().status == "ready"' 10
-$V rpc sess1 'vim.inspect(vim.tbl_map(function(i) return {id=i.session_id, token=i.token, buf=i.buf, status=i.status} end, require("acp").sidebar_sessions()))'
+$V rpc sess1 'vim.inspect(vim.tbl_map(function(s) local i=s.info(); return {id=i.session_id, token=i.token, buf=i.buf, status=i.status} end, require("acp.registry").all_sessions()))'
 $V send sess1 ':Acp reload' Enter
 ```
 
