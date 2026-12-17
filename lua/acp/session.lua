@@ -13,6 +13,16 @@ local function transport() return require "acp.transport" end
 local function rpc() return require "acp_rpc" end
 local function elicitation() return require "acp.elicitation" end
 
+local function clone_attachments(list)
+    local out = {}
+    for _, att in ipairs(list or {}) do
+        local copy = vim.tbl_extend("force", {}, att)
+        copy._img_id = nil
+        out[#out + 1] = copy
+    end
+    return out
+end
+
 local function normalize_cwd(path) return config.normalize_cwd(path) end
 local function harness_command(name) return config.harness_command(name) end
 local function fallback_main_window() return view().fallback_main_window() end
@@ -340,7 +350,7 @@ local function new_session(on_wipe, on_sessions)
     local function draft_range(buf) return view().draft_range(state, NS_REGION, buf) end
 
     local function set_lines(buf, first, last, lines)
-        return view().set_lines(buf, first, last, lines)
+        return view().set_lines(state, buf, first, last, lines)
     end
 
     local function draft_has_cursor(buf)
@@ -2133,6 +2143,8 @@ local function new_session(on_wipe, on_sessions)
         vim.bo[buf].undolevels = vim.bo[buf].undolevels
         state.undo_floor = undo_sequence(buf)
         state.render_undo = {}
+        local _, new_finish = draft_range(buf)
+        state.draft_bounds = { start, new_finish }
         if vim.api.nvim_get_current_buf() == buf then vim.api.nvim_win_set_cursor(0, { start + 1, 0 }) end
         update_input_decorations()
         M.schedule_render()
@@ -2182,12 +2194,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local lines = vim.split(item.text or "", "\n", { plain = true })
         if #lines == 0 then lines = { "" } end
-        local attachments = {}
-        for _, att in ipairs(item.attachments or {}) do
-            local copy = vim.tbl_extend("force", {}, att)
-            copy._img_id = nil
-            attachments[#attachments + 1] = copy
-        end
+        local attachments = clone_attachments(item.attachments)
         state.inline_edit = {
             queue_item = item,
             lines = lines,
@@ -2271,6 +2278,9 @@ local function new_session(on_wipe, on_sessions)
         local count = vim.v.count1
         local floor = edit.undo_floor or state.undo_floor
         local seq = undo_sequence(buf)
+        local before_nlines = edit.nlines or #edit.lines
+        state.undoing_inline = true
+        state.undo_inline_delta = 0
         while seq > floor and count > 0 do
             local rendered = state.render_undo[seq]
             vim.cmd "silent undo"
@@ -2279,19 +2289,37 @@ local function new_session(on_wipe, on_sessions)
             seq = previous
             if not rendered then count = count - 1 end
         end
-        local first, last = inline_range()
-        if first and last > first then
-            edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
-            edit.nlines = #edit.lines
-        elseif edit.first then
-            state.rendering = true
-            set_lines(buf, edit.first, edit.first, { "" })
-            state.rendering = false
-            edit.nlines = 1
-            edit.lines = { "" }
+        state.undoing_inline = false
+        local internal_delta = state.undo_inline_delta or 0
+        state.undo_inline_delta = nil
+        local new_nlines = math.max(0, before_nlines + internal_delta)
+        if internal_delta ~= 0 and edit.first and state.draft_bounds and edit.first < state.draft_bounds[1] then
+            local ds = state.draft_bounds[1] + internal_delta
+            local df = state.draft_bounds[2] + internal_delta
+            state.draft_bounds = { math.max(0, ds), math.max(0, df) }
+            mark_composer(buf, state.draft_bounds[1])
         end
+        if new_nlines < 1 and edit.first then
+            pcall(vim.cmd, "undojoin")
+            state.rendering = true
+            local ok = pcall(set_lines, buf, edit.first, edit.first, { "" })
+            state.rendering = false
+            if not ok then return end
+            new_nlines = 1
+            if state.draft_bounds and edit.first <= state.draft_bounds[1] then
+                local ds = state.draft_bounds[1] + 1
+                local df = state.draft_bounds[2] + 1
+                state.draft_bounds = { ds, df }
+                mark_composer(buf, ds)
+            end
+        end
+        edit.nlines = new_nlines
+        if edit.first then
+            edit.lines = vim.api.nvim_buf_get_lines(buf, edit.first, edit.first + new_nlines, false)
+        end
+        state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
         M.render()
-        first, last = inline_range()
+        local first, last = inline_range()
         if first and last and last > first and vim.api.nvim_get_current_buf() == buf then
             local cur = vim.api.nvim_win_get_cursor(0)
             local row = math.max(first + 1, math.min(last, cur[1]))
@@ -2332,6 +2360,8 @@ local function new_session(on_wipe, on_sessions)
             flush_prompts()
             M.render()
             focus_prompt(false)
+            state.undo_floor = undo_sequence(buf)
+            state.render_undo = {}
             vim.bo[buf].modified = table.concat(draft_lines(), "\n"):match "%S" ~= nil
             return
         end
@@ -2361,12 +2391,11 @@ local function new_session(on_wipe, on_sessions)
         state.inline_edit = nil
         machine().dispatch(state, "edit_cancel")
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
-            local undolevels = vim.bo[state.buf].undolevels
-            vim.bo[state.buf].undolevels = -1
             M.render()
-            vim.bo[state.buf].undolevels = undolevels
             state.undo_floor = undo_sequence(state.buf)
             state.render_undo = {}
+            local draft_text = table.concat(draft_lines(), "\n")
+            vim.bo[state.buf].modified = draft_text:match "%S" ~= nil or #state.attachments > 0
         end
         if was_queued then
             flush_prompts()
@@ -2509,22 +2538,6 @@ local function new_session(on_wipe, on_sessions)
             end
             if M.edit_turn(user_turn_at_cursor()) and vim.fn.mode() ~= "i" then vim.cmd "startinsert" end
         end
-        local function enter_inline_at_cursor()
-            if state.inline_edit then return true end
-            if state.read_only or state.rewind_pending then return false end
-            if in_draft() or pending_card_under_cursor() then return false end
-            local queued = queued_at_cursor()
-            if queued then
-                if not edit_queued(queued) then return false end
-                sync_editability(buf)
-                return true
-            end
-            local turn = user_turn_at_cursor()
-            if not turn then return false end
-            if not M.edit_turn(turn) then return false end
-            sync_editability(buf)
-            return true
-        end
         M.edit_at_cursor = edit_at_cursor
         M.rewind_at_cursor = function()
             local target = user_turn_at_cursor()
@@ -2541,18 +2554,16 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.keymap.set("n", "<Plug>(acp-edit-turn)", edit_at_cursor, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send-inline)", submit_inline_edit, opts)
-        -- Editing keys apply to transcript messages only by entering inline edit; elsewhere they stay native.
+        -- Native editing handles draft and editable message rows; i only needs to open rendered messages as raw text.
         vim.keymap.set("n", "i", function()
             sync_editability(buf)
-            if in_inline_edit(buf) then return "i" end
-            return (queued_at_cursor() or user_turn_at_cursor()) and "<Plug>(acp-edit-turn)" or "i"
+            if in_inline_edit(buf) or in_draft() or pending_card_under_cursor() then return "i" end
+            if queued_at_cursor() or user_turn_at_cursor() then
+                edit_at_cursor()
+                return ""
+            end
+            return "i"
         end, vim.tbl_extend("force", expr, { desc = "acp: edit a message or insert in draft" }))
-        for _, key in ipairs { "cc", "cw", "ciw", "ce", "c$", "C", "s", "S", "a", "A", "I", "o", "O" } do
-            vim.keymap.set("n", key, function()
-                if not state.inline_edit then enter_inline_at_cursor() end
-                vim.api.nvim_feedkeys(key, "n", false)
-            end, vim.tbl_extend("force", opts, { desc = "acp: edit a message inline" }))
-        end
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
         vim.keymap.set("n", "<Esc>", function()
             if state.inline_edit then
@@ -2587,32 +2598,6 @@ local function new_session(on_wipe, on_sessions)
             end
             return "<CR>"
         end, vim.tbl_extend("force", expr, { desc = "acp: accept completion or insert a newline" }))
-        for _, key in ipairs { "J", "gJ" } do
-            vim.keymap.set("n", key, function()
-                if in_inline_edit(buf) then
-                    local _, last = inline_range()
-                    if last and vim.api.nvim_win_get_cursor(0)[1] == last then return "" end
-                end
-                return key
-            end, vim.tbl_extend(
-                "force",
-                expr,
-                { desc = "acp: avoid joining an edited message with the transcript" }
-            ))
-        end
-        vim.keymap.set("i", "<Del>", function()
-            if in_inline_edit(buf) then
-                local _, last = inline_range()
-                local cur = vim.api.nvim_win_get_cursor(0)
-                local line = vim.api.nvim_get_current_line()
-                if last and cur[1] == last and cur[2] >= #line then return "" end
-            end
-            return "<Del>"
-        end, vim.tbl_extend(
-            "force",
-            expr,
-            { desc = "acp: avoid joining an edited message with the transcript" }
-        ))
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-image)", function() M.paste_image() end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-clipboard)", function() M.paste_clipboard() end, opts)
         for _, key in ipairs { "p", "P" } do
@@ -2642,11 +2627,10 @@ local function new_session(on_wipe, on_sessions)
                 local card_row = pending_card_under_cursor()
                 if card_row then
                     if remove_attachment(card_row.att) then M.render() end
-                    return
+                    return ""
                 end
-                if not state.inline_edit then enter_inline_at_cursor() end
-                vim.api.nvim_feedkeys(key, "n", false)
-            end, vim.tbl_extend("force", opts, { desc = "acp: remove pending image or edit/delete" }))
+                return key
+            end, vim.tbl_extend("force", expr, { desc = "acp: remove pending image" }))
         end
         vim.keymap.set({ "n", "i" }, "<C-c>", function()
             if state.prompt_in_flight then M.cancel() end
@@ -2703,6 +2687,7 @@ local function new_session(on_wipe, on_sessions)
         local _, target = ensure_draft(buf)
         local text = vim.api.nvim_buf_get_lines(buf, target - 1, target, false)[1] or ""
         vim.api.nvim_win_set_cursor(win, { target, #text })
+        state.normal_cursor_row = target
         sync_editability(buf)
         if insert ~= false and vim.fn.mode() ~= "i" then vim.cmd "startinsert!" end
     end
@@ -3202,6 +3187,10 @@ local function new_session(on_wipe, on_sessions)
 
     function M.render()
         if closed then return end
+        if state.pending_reject then
+            state.render_dirty = true
+            return
+        end
         local buf = ensure_buffer()
         if not buf then return end
         local completion = completion_snapshot(buf)
@@ -3267,6 +3256,11 @@ local function new_session(on_wipe, on_sessions)
         schedule_inline_refresh()
         state.render_dirty = false
         state.rendering = false
+        state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        state.last_undo_seq = undo_sequence(buf)
+        if vim.api.nvim_get_current_buf() == buf and not vim.fn.mode(1):match "^[iR]" then
+            state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
+        end
         if completion and vim.api.nvim_win_is_valid(completion_win) then
             local cur = vim.api.nvim_win_get_cursor(completion_win)
             local view = vim.fn.winsaveview()
@@ -3987,12 +3981,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local lines = vim.split(target.text or "", "\n", { plain = true })
         if #lines == 0 then lines = { "" } end
-        local attachments = {}
-        for _, att in ipairs(target.attachments or {}) do
-            local copy = vim.tbl_extend("force", {}, att)
-            copy._img_id = nil
-            attachments[#attachments + 1] = copy
-        end
+        local attachments = clone_attachments(target.attachments)
         state.inline_edit = {
             block = target,
             lines = lines,
@@ -5076,6 +5065,209 @@ local function new_session(on_wipe, on_sessions)
 
     setup_buffer_events = function(buf)
         local group = vim.api.nvim_create_augroup("acp_session_" .. buf, { clear = true })
+        local function shadow_lines()
+            if not state.shadow_lines then
+                state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+            end
+            return state.shadow_lines
+        end
+        local function refresh_shadow()
+            state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        end
+        local function update_shadow(first, last, new_last)
+            local shadow = shadow_lines()
+            local new_lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
+            local old_n = last - first
+            local new_n = new_last - first
+            if old_n == new_n then
+                for i = 1, new_n do shadow[first + i] = new_lines[i] end
+                return
+            end
+            local out = {}
+            for i = 1, first do out[i] = shadow[i] end
+            for i = 1, new_n do out[first + i] = new_lines[i] end
+            local shift = new_n - old_n
+            for i = last + 1, #shadow do out[i + shift] = shadow[i] end
+            state.shadow_lines = out
+        end
+        local function reject_change(message)
+            if state.pending_reject then return end
+            local old_lines = {}
+            for i, line in ipairs(shadow_lines()) do
+                old_lines[i] = line
+            end
+            local old_draft = state.draft_bounds and { state.draft_bounds[1], state.draft_bounds[2] } or nil
+            local token = {}
+            local target_row = state.normal_cursor_row
+            local target_col = 0
+            if vim.api.nvim_get_current_buf() == buf then target_col = vim.api.nvim_win_get_cursor(0)[2] end
+            state.pending_reject = token
+            vim.schedule(function()
+                if closed or state.pending_reject ~= token then return end
+                state.rendering = true
+                local ok = pcall(set_lines, buf, 0, -1, old_lines)
+                state.rendering = false
+                state.pending_reject = nil
+                refresh_shadow()
+                if ok and vim.api.nvim_buf_is_valid(buf) then
+                    if old_draft then
+                        mark_composer(buf, old_draft[1])
+                        if state.card_mark then
+                            local line_count = vim.api.nvim_buf_line_count(buf)
+                            local card_row = math.max(0, math.min(line_count, old_draft[2]))
+                            vim.api.nvim_buf_set_extmark(buf, NS_REGION, card_row, 0, {
+                                id = state.card_mark,
+                                right_gravity = false,
+                            })
+                        end
+                    end
+                    M.render()
+                    if target_row and vim.api.nvim_get_current_buf() == buf then
+                        local count = vim.api.nvim_buf_line_count(buf)
+                        local row = math.max(1, math.min(count, target_row))
+                        local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+                        vim.api.nvim_win_set_cursor(0, { row, math.min(target_col, #line) })
+                        state.normal_cursor_row = row
+                    end
+                    sync_editability(buf)
+                    vim.notify(message or "ACP: transcript rows are read-only", vim.log.levels.WARN)
+                end
+            end)
+        end
+        local function old_draft_bounds()
+            local b = state.draft_bounds
+            if b then return b[1], b[2] end
+            local ds, df = draft_range(buf)
+            return ds, df
+        end
+        local function shift_draft_bounds(delta)
+            if delta == 0 or not state.draft_bounds then return end
+            local start = math.max(0, state.draft_bounds[1] + delta)
+            local finish = math.max(start, state.draft_bounds[2] + delta)
+            state.draft_bounds = { start, finish }
+            mark_composer(buf, start)
+        end
+        local function map_range_start(map, row, target)
+            local r = row
+            while r > 1 and map[r - 1] == target do
+                r = r - 1
+            end
+            return r - 1
+        end
+        local function target_for_row(row)
+            if not row then return nil end
+            local ds, df = old_draft_bounds()
+            if row > ds and row <= df then
+                return { kind = "draft", start = ds, finish = df }
+            end
+            if state.inline_edit or state.rewind_pending or state.read_only then return nil end
+            local queued = state.queue_rows[row]
+            if queued then
+                local raw = vim.split(queued.text or "", "\n", { plain = true })
+                local start = map_range_start(state.queue_rows, row, queued)
+                return {
+                    kind = "queue",
+                    key = "queue_item",
+                    target = queued,
+                    start = start,
+                    count = #raw,
+                    finish = start + #raw,
+                    raw = raw,
+                }
+            end
+            local block = state.user_rows[row]
+            if block and view().user_edit_supported(state) then
+                local raw = vim.split(block.text or "", "\n", { plain = true })
+                local start = map_range_start(state.user_rows, row, block)
+                return {
+                    kind = "user",
+                    key = "block",
+                    target = block,
+                    start = start,
+                    count = #raw,
+                    finish = start + #raw,
+                    raw = raw,
+                }
+            end
+            return nil
+        end
+        local function change_within(info, first, last)
+            return info and first >= info.start and last <= info.finish
+        end
+        local function raw_matches(info)
+            local shadow = shadow_lines()
+            for i = 1, info.count do
+                if shadow[info.start + i] ~= info.raw[i] then return false end
+            end
+            return true
+        end
+        local function start_lazy_edit(info, first, last, new_last)
+            if not raw_matches(info) then return false end
+            local start = info.start
+            local old_count = info.count
+            local old_ds = old_draft_bounds()
+            local new_count = old_count + (new_last - last)
+            local lines
+            if new_count < 1 then
+                -- on_lines cannot edit the buffer; TextChanged repairs the empty range.
+                new_count = 0
+                lines = {}
+            else
+                lines = vim.api.nvim_buf_get_lines(buf, start, start + new_count, false)
+            end
+            if info.finish <= old_ds then shift_draft_bounds(new_count - old_count) end
+            local edit = {
+                lines = lines,
+                nlines = new_count,
+                attachments = clone_attachments(info.target.attachments),
+                original = info.target.text or "",
+                undo_floor = state.last_undo_seq or math.max(0, undo_sequence(buf) - 1),
+                first = start,
+                render_first = start,
+                render_count = old_count,
+            }
+            edit[info.key] = info.target
+            state.inline_edit = edit
+            machine().dispatch(state, "edit_start")
+            refresh_shadow()
+            return true
+        end
+        local function remap_after_edit(edit, base, old_count, new_count)
+            local delta = new_count - old_count
+            local old_end = base + old_count
+            local function remap(map, target)
+                local out = {}
+                for row, value in pairs(map or {}) do
+                    if row <= base then
+                        out[row] = value
+                    elseif row > old_end then
+                        out[row + delta] = value
+                    end
+                end
+                for row = base + 1, base + new_count do
+                    out[row] = target
+                end
+                return out
+            end
+            if edit.queue_item then
+                state.queue_rows = remap(state.queue_rows, edit.queue_item)
+            end
+            if edit.block then
+                state.user_rows = remap(state.user_rows, edit.block)
+            end
+            local tools = {}
+            for row, value in pairs(state.tool_rows or {}) do
+                if row <= base then
+                    tools[row] = value
+                elseif row > old_end then
+                    tools[row + delta] = value
+                end
+            end
+            state.tool_rows = tools
+            if state.queue_start and state.queue_start >= old_end then
+                state.queue_start = state.queue_start + delta
+            end
+        end
         vim.api.nvim_create_autocmd("BufWriteCmd", {
             group = group,
             buffer = buf,
@@ -5179,13 +5371,97 @@ local function new_session(on_wipe, on_sessions)
         })
         vim.api.nvim_buf_attach(buf, false, {
             on_lines = function(_, changed_buf, _, first, last, new_last)
-                if changed_buf ~= state.buf or state.rendering or not state.inline_edit then return end
+                if changed_buf ~= state.buf or state.rendering or (state.internal_write or 0) > 0 then return end
+                if state.pending_reject then return end
                 local edit = state.inline_edit
+                if state.undoing_inline then
+                    if not edit or not edit.first then return end
+                    local rs = edit.first
+                    local count = edit.nlines or #edit.lines
+                    local re = rs + count
+                    local delta = new_last - last
+                    local inside = (first < re and last > rs) or (first == last and first >= rs and first <= re)
+                    if inside then
+                        state.undo_inline_delta = (state.undo_inline_delta or 0) + delta
+                    elseif last <= rs then
+                        edit.first = math.max(0, rs + delta)
+                        if state.draft_bounds then
+                            local ds = math.max(0, state.draft_bounds[1] + delta)
+                            local df = math.max(ds, state.draft_bounds[2] + delta)
+                            state.draft_bounds = { ds, df }
+                            mark_composer(buf, ds)
+                        end
+                    end
+                    return
+                end
+                if not edit then
+                    local row = state.normal_cursor_row
+                    if not row and vim.api.nvim_get_current_buf() == buf then
+                        row = vim.api.nvim_win_get_cursor(0)[1]
+                    end
+                    local info = target_for_row(row)
+                    if not change_within(info, first, last) then
+                        info = nil
+                        for _, candidate in ipairs { first + 1, first, last } do
+                            local alt = target_for_row(candidate)
+                            if change_within(alt, first, last) then
+                                info = alt
+                                break
+                            end
+                        end
+                    end
+                    if not info then
+                        reject_change()
+                        return
+                    end
+                    local delta = new_last - last
+                    if info.kind == "draft" then
+                        update_shadow(first, last, new_last)
+                        if state.draft_bounds then
+                            state.draft_bounds[2] = math.max(state.draft_bounds[1], state.draft_bounds[2] + delta)
+                        end
+                        return
+                    end
+                    if not start_lazy_edit(info, first, last, new_last) then
+                        reject_change(
+                            info.kind == "user" and "ACP: press i to edit a rendered message" or nil
+                        )
+                    end
+                    return
+                end
                 if not edit.first then return end
                 local rs = edit.first
                 local count = edit.nlines or #edit.lines
                 local re = rs + count
                 local delta = new_last - last
+                local row = state.normal_cursor_row
+                if not row and vim.api.nvim_get_current_buf() == buf then
+                    row = vim.api.nvim_win_get_cursor(0)[1]
+                end
+                local ds, df = old_draft_bounds()
+                local in_draft, in_inline
+                if row and row > ds and row <= df then
+                    in_draft = first >= ds and last <= df
+                elseif row and row > rs and row <= re then
+                    in_inline = first >= rs and last <= re
+                else
+                    if first >= rs and last <= re then
+                        in_inline = true
+                    elseif first >= ds and last <= df then
+                        in_draft = true
+                    end
+                end
+                if not in_draft and not in_inline then
+                    reject_change()
+                    return
+                end
+                if in_draft then
+                    update_shadow(first, last, new_last)
+                    if state.draft_bounds then
+                        state.draft_bounds[2] = math.max(state.draft_bounds[1], state.draft_bounds[2] + delta)
+                    end
+                    return
+                end
                 if last <= rs then
                     if first == rs and last == rs then
                         edit.nlines = math.max(0, count + delta)
@@ -5202,22 +5478,37 @@ local function new_session(on_wipe, on_sessions)
                         edit.nlines = math.max(0, count + delta)
                     end
                 end
+                if re <= ds then shift_draft_bounds(delta) end
+                update_shadow(first, last, new_last)
             end,
         })
         vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "TextChangedP" }, {
             group = group,
             buffer = buf,
             callback = function()
+                if state.pending_reject or state.undoing_inline then return end
                 ensure_draft(buf)
                 local edit = state.inline_edit
                 if edit and edit.first and not state.rendering then
                     if (edit.nlines or 0) < 1 then
+                        pcall(vim.cmd, "undojoin")
                         state.rendering = true
                         local ok = pcall(set_lines, buf, edit.first, edit.first, { "" })
                         state.rendering = false
                         if not ok then return end
                         edit.nlines = 1
                         edit.lines = { "" }
+                        update_shadow(edit.first, edit.first, edit.first + 1)
+                        if state.draft_bounds and edit.first <= state.draft_bounds[1] then
+                            shift_draft_bounds(1)
+                        end
+                        if vim.api.nvim_get_current_buf() == buf then
+                            local row = edit.first + 1
+                            local cur = vim.api.nvim_win_get_cursor(0)
+                            if cur[1] < row or cur[1] > row then
+                                vim.api.nvim_win_set_cursor(0, { row, 0 })
+                            end
+                        end
                     else
                         local first, last = inline_range()
                         edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
@@ -5242,22 +5533,8 @@ local function new_session(on_wipe, on_sessions)
                             local old_count = edit.render_count
                             state.transcript = expected
                             edit.render_count = #edit.lines
-                            if edit.queue_item and old_count and old_count ~= #edit.lines then
-                                local base = edit.render_first
-                                local old_end = base + old_count
-                                local delta = #edit.lines - old_count
-                                local rows = {}
-                                for row, item in pairs(state.queue_rows) do
-                                    if row <= base then
-                                        rows[row] = item
-                                    elseif row > old_end then
-                                        rows[row + delta] = item
-                                    end
-                                end
-                                for row = base + 1, base + #edit.lines do
-                                    rows[row] = edit.queue_item
-                                end
-                                state.queue_rows = rows
+                            if old_count and old_count ~= #edit.lines then
+                                remap_after_edit(edit, edit.render_first, old_count, #edit.lines)
                             end
                             sync_rule(buf)
                             sync_winbar(buf)
@@ -5265,6 +5542,7 @@ local function new_session(on_wipe, on_sessions)
                             update_input_decorations()
                             sync_image_rows(buf)
                             refresh_inline_images()
+                            state.last_undo_seq = undo_sequence(buf)
                             return
                         end
                     end
@@ -5277,12 +5555,14 @@ local function new_session(on_wipe, on_sessions)
                 update_input_decorations()
                 sync_image_rows(buf)
                 refresh_inline_images()
+                state.last_undo_seq = undo_sequence(buf)
             end,
         })
         vim.api.nvim_create_autocmd("CursorMoved", {
             group = group,
             buffer = buf,
             callback = function()
+                state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
                 sync_editability(buf)
                 if state.preview then
                     local preview = state.preview
