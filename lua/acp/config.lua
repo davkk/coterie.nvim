@@ -34,8 +34,16 @@ function M.configured_harnesses()
     table.sort(names)
     for _, name in ipairs(names) do
         if type(name) == "string" and name ~= "" then
-            local cmd = normalize_harness_cmd(raw[name])
-            if cmd then list[#list + 1] = { name = name, cmd = cmd } end
+            local entry = raw[name]
+            local spec = type(entry) == "table" and entry.cmd ~= nil and entry or { cmd = entry }
+            local cmd = normalize_harness_cmd(spec.cmd)
+            if cmd then
+                list[#list + 1] = {
+                    name = name,
+                    cmd = cmd,
+                    client_meta = type(spec.client_meta) == "table" and spec.client_meta or nil,
+                }
+            end
         end
     end
     return list
@@ -46,6 +54,18 @@ function M.harness_command(name)
     for _, harness in ipairs(M.configured_harnesses()) do
         if harness.name == name then return vim.deepcopy(harness.cmd) end
     end
+end
+
+function M.harness_client_meta(name, cmd)
+    local match
+    for _, harness in ipairs(M.configured_harnesses()) do
+        if harness.name == name then return harness.client_meta end
+        if not name and vim.deep_equal(harness.cmd, cmd) then
+            if match then return nil end
+            match = harness
+        end
+    end
+    return match and match.client_meta
 end
 
 function M.normalize_cwd(path)

@@ -4097,6 +4097,7 @@ local function new_session(on_wipe, on_sessions)
         request("initialize", {
             protocolVersion = 1,
             clientCapabilities = {
+                _meta = config.harness_client_meta(opts.harness, cmd),
                 session = {
                     compaction = vim.empty_dict(),
                     notices = vim.empty_dict(),
