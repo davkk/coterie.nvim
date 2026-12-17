@@ -95,6 +95,7 @@ local function new_session(on_wipe, on_sessions)
                         state.activity_frame = state.activity_frame + 1
                         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
                             sync_winbar(state.buf)
+                            if state.activity == "thinking" and not state.loading then sync_rule(state.buf) end
                         end
                     end)
                 )
@@ -2949,8 +2950,14 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
         local start = state.queue_start or draft_range(buf)
         if start >= vim.api.nvim_buf_line_count(buf) then return end
+        local virt_lines = { {} }
+        if state.activity == "thinking" and not state.loading then
+            local dots = string.rep(".", (state.activity_frame or 0) % 3 + 1)
+            local text = "thinking" .. dots .. string.rep(" ", 3 - #dots)
+            virt_lines = { { { text, "AcpHint" } } }
+        end
         vim.api.nvim_buf_set_extmark(buf, NS_RULE, start, 0, {
-            virt_lines = { {} },
+            virt_lines = virt_lines,
             virt_lines_above = true,
         })
     end

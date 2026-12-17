@@ -5,7 +5,7 @@
 - Winbar shows only the left side: activity first, then `harness · model · effort` (no cwd/branch on the right).
 - Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; queued/editing states show text.
 - Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
-- Thinking state shows no visible placeholder row; sending a prompt does not scroll the transcript until content arrives.
+- Thinking state shows an animated `thinking...` indicator in the separator virtual line right below the sent prompt/above the message box (no transcript row shift).
 - Prompt background highlight changes while busy without adding indicator text.
 
 ## How to get to it (user POV)
