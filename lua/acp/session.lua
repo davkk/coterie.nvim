@@ -2067,7 +2067,11 @@ local function new_session(on_wipe, on_sessions)
         if not text:match "%S" and #state.attachments == 0 then return end
         local attachments = state.attachments
         if M.ask(text, attachments, { keep_draft = true }) then
-            if not state.pending_prompt then clear_draft() end
+            if state.pending_prompt then
+                vim.bo[buf].modified = false
+            else
+                clear_draft()
+            end
         end
     end
 
