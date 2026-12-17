@@ -248,14 +248,23 @@ function M.render_lines(env)
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
-    local function add_part(key, text, cards, gap, edit_lines)
+    local function add_part(key, text, cards, gap, edit_lines, label)
         parts[#parts + 1] = {
             key = key,
             text = text,
             cards = cards,
             gap = gap ~= false,
             edit_lines = edit_lines,
+            label = label,
         }
+    end
+    local function rule_line(label)
+        local width = math.max(1, rule_width())
+        local inner = " " .. label .. " "
+        if vim.api.nvim_strwidth(inner) >= width then return label end
+        local rest = width - vim.api.nvim_strwidth(inner)
+        local left = math.floor(rest / 2)
+        return string.rep("─", left) .. inner .. string.rep("─", rest - left)
     end
     local max_total_w = math.max(8, math.min(72, rule_width() - 2))
     local table_max_w = math.max(20, rule_width() - 2)
@@ -386,17 +395,12 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "separator" then
             local label = one_line(block.text or "", 240)
-            local width = math.max(1, rule_width())
-            local inner = " " .. label .. " "
-            local text
-            if vim.api.nvim_strwidth(inner) >= width then
-                text = label
-            else
-                local rest = width - vim.api.nvim_strwidth(inner)
-                local left = math.floor(rest / 2)
-                text = string.rep("─", left) .. inner .. string.rep("─", rest - left)
-            end
-            add_part(block, text)
+            add_part(block, rule_line(label), nil, nil, nil, label)
+            prev_tool = false
+        elseif block.kind == "turn_end" then
+            local reason = one_line(tostring(block.reason or "unknown"), 80)
+            local label = "turn ended: " .. reason
+            add_part(block, rule_line(label), nil, nil, nil, label)
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
