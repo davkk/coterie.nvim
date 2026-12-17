@@ -900,13 +900,23 @@ end
 function M.restore_buffer(buf, entry)
     if type(buf) ~= "number" or not vim.api.nvim_buf_is_valid(buf) then return nil end
     if type(entry) ~= "table" or type(entry.sessionId) ~= "string" or entry.sessionId == "" then return nil end
+    for _, existing in ipairs(sessions) do
+        local info = session_info(existing)
+        if info and info.buf == buf then return existing end
+    end
     local cmd = entry.cmd
     if type(cmd) ~= "table" or #cmd == 0 then cmd = harness_command(entry.harness) end
     if type(cmd) ~= "table" or #cmd == 0 then return nil end
+    local id = type(entry.id) == "string" and entry.id ~= "" and entry.id or nil
+    if not id and type(entry.buffer) == "string" then
+        local parsed = entry.buffer:match "^acp://(.+)$"
+        if parsed and parsed ~= "" then id = parsed end
+    end
     local session = add_session()
     last = session
     if type(entry.name) == "string" and entry.name ~= "" then named_sessions[entry.name] = session end
     local ok = session.start {
+        id = id,
         buffer = buf,
         cmd = cmd,
         cwd = entry.cwd,
