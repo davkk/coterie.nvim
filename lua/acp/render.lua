@@ -701,10 +701,10 @@ function M.render_lines(env)
                 add_part(block, render_markdown_tables(balance_markdown_fences(block.text), table_max_w))
             end
             prev_tool = false
-        elseif block.kind == "separator" then
+        elseif block.kind == "indicator" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
+            add_part(block, "[" .. text .. "]")
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"

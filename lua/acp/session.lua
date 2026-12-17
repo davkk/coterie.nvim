@@ -427,6 +427,14 @@ local function new_session(on_wipe, on_sessions)
         M.schedule_render()
     end
 
+    local function add_indicator(text)
+        text = tostring(text or "")
+        local last = state.blocks[#state.blocks]
+        if last and last.kind == "indicator" and last.text == text then return end
+        table.insert(state.blocks, { kind = "indicator", text = text })
+        M.schedule_render()
+    end
+
     local function flatten_config_options(option)
         local out = {}
         for _, item in ipairs(type(option.options) == "table" and option.options or {}) do
@@ -704,8 +712,8 @@ local function new_session(on_wipe, on_sessions)
         if label == "" then return false end
         local text = "Switched to " .. label
         local last = state.blocks[#state.blocks]
-        if last and last.kind == "separator" and last.text == text then return false end
-        table.insert(state.blocks, { kind = "separator", text = text })
+        if last and last.kind == "indicator" and last.text == text then return false end
+        table.insert(state.blocks, { kind = "indicator", text = text })
         state.updated_at = os.time()
         M.schedule_render()
         return true
@@ -3790,7 +3798,7 @@ local function new_session(on_wipe, on_sessions)
             if err then
                 add_system("prompt error: " .. json_text(err))
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
-                add_system("turn ended: " .. tostring(result.stopReason))
+                add_indicator("turn ended: " .. tostring(result.stopReason))
             end
             record_history()
             M.schedule_render()
@@ -4902,7 +4910,7 @@ local function new_session(on_wipe, on_sessions)
             return block.text or ""
         elseif block.kind == "tool" then
             return tool_summary(block, 120)
-        elseif block.kind == "system" or block.kind == "plan" or block.kind == "separator" then
+        elseif block.kind == "system" or block.kind == "plan" or block.kind == "indicator" then
             return block.text or ""
         elseif block.kind == "notice" then
             local text = block.title or "Notice"
