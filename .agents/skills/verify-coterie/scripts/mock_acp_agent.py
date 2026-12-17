@@ -52,10 +52,12 @@ SCENARIO_DIR = os.environ.get(
 _out_lock = threading.Lock()
 _log_lock = threading.Lock()
 _pending_lock = threading.Lock()
+_turn_lock = threading.Lock()
 _pending_responses = {}
 _cancel_events = {}
 _write_counter = {"n": 0}
 _sessions = {}
+_active_turns = {}
 _model = "mock-small"
 _effort = "medium"
 
@@ -108,6 +110,48 @@ def reply(req_id, result):
 
 def error(req_id, code, message):
     send({"id": req_id, "error": {"code": code, "message": message}})
+
+
+def scenario_flag(name):
+    return os.path.isfile(os.path.join(SCENARIO_DIR, name))
+
+
+def steering_supported():
+    return scenario_flag("steering.supported")
+
+
+def steering_delay_ms():
+    path = os.path.join(SCENARIO_DIR, "steering.delay_ms")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return max(0, int(fh.read().strip()))
+    except Exception:  # noqa: BLE001 - missing or invalid marker means no delay
+        return 0
+
+
+def mark_turn_active(session_id, req_id):
+    with _turn_lock:
+        _active_turns.setdefault(session_id, set()).add(req_id)
+
+
+def clear_turn_active(session_id, req_id):
+    with _turn_lock:
+        req_ids = _active_turns.get(session_id)
+        if req_ids is None:
+            return
+        req_ids.discard(req_id)
+        if not req_ids:
+            _active_turns.pop(session_id, None)
+
+
+def turn_is_active(session_id):
+    with _turn_lock:
+        return bool(_active_turns.get(session_id))
+
+
+def reply_prompt(req_id, session_id, result):
+    clear_turn_active(session_id, req_id)
+    reply(req_id, result)
 
 
 def config_options():
@@ -303,7 +347,7 @@ def run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, respo
     for step in steps:
         if cancel_event is not None and cancel_event.is_set():
             if not responded[0]:
-                reply(req_id, {"stopReason": "cancelled"})
+                reply_prompt(req_id, session_id, {"stopReason": "cancelled"})
                 responded[0] = True
             return
         if "sleep_ms" in step:
@@ -315,7 +359,7 @@ def run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, respo
         elif "permission" in step:
             request_client("session/request_permission", dict(step["permission"], sessionId=session_id))
         elif "respond" in step:
-            reply(req_id, step["respond"])
+            reply_prompt(req_id, session_id, step["respond"])
             responded[0] = True
         elif "notify" in step:
             send(step["notify"])
@@ -383,7 +427,7 @@ def run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, respo
         else:
             log("error", {"scenario": scenario_name, "unknown_step": step})
     if cancel_event is not None and cancel_event.is_set() and not responded[0]:
-        reply(req_id, {"stopReason": "cancelled"})
+        reply_prompt(req_id, session_id, {"stopReason": "cancelled"})
         responded[0] = True
 
 
@@ -396,14 +440,14 @@ def run_scenario(req_id, session_id, prompt_text, scenario_name):
             session_id,
             {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Mock scenario error: " + str(exc)}},
         )
-        reply(req_id, {"stopReason": "end_turn"})
+        reply_prompt(req_id, session_id, {"stopReason": "end_turn"})
         return
     cancel_event = _cancel_events.get(req_id)
     ctx = {"elicitations": {}, "pending_elicitations": {}, "last_response": None}
     responded = [False]
     run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, responded)
     if not responded[0]:
-        reply(req_id, {"stopReason": "end_turn"})
+        reply_prompt(req_id, session_id, {"stopReason": "end_turn"})
 
 
 def handle_prompt(req_id, params):
@@ -414,6 +458,7 @@ def handle_prompt(req_id, params):
     scenario_name = match.group(1) if match else "default"
     ev = threading.Event()
     _cancel_events[req_id] = ev
+    mark_turn_active(session_id, req_id)
     thread = threading.Thread(target=_prompt_thread, args=(req_id, session_id, prompt_text, scenario_name, ev), daemon=True)
     thread.start()
 
@@ -423,6 +468,24 @@ def _prompt_thread(req_id, session_id, prompt_text, scenario_name, ev):
         run_scenario(req_id, session_id, prompt_text, scenario_name)
     finally:
         _cancel_events.pop(req_id, None)
+        clear_turn_active(session_id, req_id)
+
+
+def handle_steering(req_id, params):
+    session_id = params.get("sessionId", "")
+    delay = steering_delay_ms()
+    if delay:
+        time.sleep(delay / 1000.0)
+    if not steering_supported():
+        error(req_id, -32601, "steering not supported")
+        return
+    if scenario_flag("steering.force_error"):
+        error(req_id, -32000, "mock steering error")
+        return
+    if scenario_flag("steering.force_prompt_required") or not turn_is_active(session_id):
+        reply(req_id, {"outcome": "promptRequired", "reason": "noRunningTurn"})
+        return
+    reply(req_id, {"outcome": "injected"})
 
 
 def handle_request(msg):
@@ -430,15 +493,18 @@ def handle_request(msg):
     req_id = msg.get("id")
     params = msg.get("params") or {}
     if method == "initialize":
+        capabilities = {
+            "loadSession": True,
+            "promptCapabilities": {"image": True, "audio": False, "embeddedContext": False},
+            "sessionCapabilities": {"resume": {}, "list": {}, "close": {}},
+        }
+        if steering_supported():
+            capabilities["_meta"] = {"steering": {"supported": True}}
         reply(
             req_id,
             {
                 "protocolVersion": 1,
-                "agentCapabilities": {
-                    "loadSession": True,
-                    "promptCapabilities": {"image": True, "audio": False, "embeddedContext": False},
-                    "sessionCapabilities": {"resume": {}, "list": {}, "close": {}},
-                },
+                "agentCapabilities": capabilities,
                 "agentInfo": {"name": "Mock ACP", "title": "Mock ACP Agent", "version": "0.1.0"},
                 "authMethods": [],
             },
@@ -449,6 +515,8 @@ def handle_request(msg):
         reply(req_id, {"sessionId": session_id, "configOptions": config_options(), "availableCommands": [{"name": "plan", "description": "Switch to plan mode"}]})
     elif method == "session/prompt":
         handle_prompt(req_id, params)
+    elif method == "_session/steering":
+        handle_steering(req_id, params)
     elif method == "session/cancel":
         _log_cancel(params)
         # session/cancel is a notification per ACP, but tolerate it as a request too.

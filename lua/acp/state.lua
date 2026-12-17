@@ -36,6 +36,7 @@ function M.new()
         pending = {},
         next_id = 0,
         prompt_queue = {},
+        steer_inflight = nil,
         queue_rows = {},
         queue_start = nil,
         undo_floor = 0,

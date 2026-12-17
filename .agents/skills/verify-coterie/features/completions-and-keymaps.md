@@ -4,7 +4,7 @@
 
 - Slash-command completion in the draft composer using the agent's `availableCommands` (`/plan` from the mock), shown in the completion popup (pum).
 - Skill/file-style completion (`@`/`$`/`/` tokens) and pum positioning as configured in the session buffer.
-- Draft editing: insert-mode editing, backspace boundaries, multiline drafts (`<C-j>` inside insert), native paste/visual keys (no `<C-v>` override; use `<Plug>(acp-paste-clipboard)` / `<Plug>(acp-paste-image)` to paste clipboard content or an image), native undo (`u`) in draft/inline edit, queued-message recall via `<Plug>(acp-recall-queued)` or `i` on the queued row.
+- Draft editing: insert-mode editing, backspace boundaries, multiline drafts (`<C-j>` inside insert), native paste/visual keys (no `<C-v>` override; use `<Plug>(acp-paste-clipboard)` / `<Plug>(acp-paste-image)` to paste clipboard content or an image), native undo (`u`) in draft/inline edit, queued-message recall via `<Plug>(acp-recall-queued)` or `i` on the queued row. Pending steering rows reject edit/recall with a notice until the steer request settles; fallback rows become normal editable queue rows.
 - Buffer-local keymaps: `<Plug>(acp-*)` plugs, inline turn editing (`cc`, `i`, etc.), native folds via `za`/`zo`/`zc` (normal `<CR>` is not remapped), `K` preview, `<C-c>` cancel, reasoning cycle via `<Plug>(acp-cycle-reasoning)` / `:Acp effort`, image remove (`x`, `dd` on card rows).
 - Completion popup positioning must stay attached to the typed token when the prompt line is near the bottom/edges of the window or after transcript scrolls.
 
