@@ -3881,22 +3881,15 @@ local function new_session(on_wipe, on_sessions)
         set_activity "loading"
         M.schedule_render()
 
-        request(method, {
-            sessionId = id,
-            cwd = state.cwd,
-            mcpServers = state.mcp_servers,
-            systemPrompt = session_system_prompt(),
-        }, function(err, result)
-            if state.session_id ~= id then return end
-            if err then
-                machine().dispatch(state, "fail")
-                set_activity(nil)
-                if unregister_view then unregister_view(id) end
-                state.session_id = nil
-                add_system(method .. " error: " .. json_text(err))
-                M.schedule_render()
-                return
-            end
+        local function active_writer_error(err)
+            if type(err) ~= "table" then return false end
+            local data = type(err.data) == "table" and err.data or nil
+            if data and data.reason == "thread_active_writer" then return true end
+            local details = data and data.details or ""
+            return type(details) == "string" and details:find("active writer", 1, true) ~= nil
+        end
+
+        local function on_attach_ok(result)
             machine().dispatch(state, "attach_ok")
             set_activity(nil)
             record_history()
@@ -3925,7 +3918,36 @@ local function new_session(on_wipe, on_sessions)
             else
                 finish_attach()
             end
-        end)
+        end
+
+        local function send_attach(attempt)
+            request(method, {
+                sessionId = id,
+                cwd = state.cwd,
+                mcpServers = state.mcp_servers,
+                systemPrompt = session_system_prompt(),
+            }, function(err, result)
+                if state.session_id ~= id then return end
+                if err and active_writer_error(err) and attempt < 8 then
+                    vim.defer_fn(function()
+                        if state.session_id == id then send_attach(attempt + 1) end
+                    end, 400)
+                    return
+                end
+                if err then
+                    machine().dispatch(state, "fail")
+                    set_activity(nil)
+                    if unregister_view then unregister_view(id) end
+                    state.session_id = nil
+                    add_system(method .. " error: " .. json_text(err))
+                    M.schedule_render()
+                    return
+                end
+                on_attach_ok(result)
+            end)
+        end
+
+        send_attach(1)
         return true
     end
 
@@ -4425,6 +4447,25 @@ local function new_session(on_wipe, on_sessions)
         return false
     end
 
+    local function stop_job(job, wait_ms)
+        if not job or job <= 0 then return end
+        pcall(vim.fn.jobstop, job)
+        if wait_ms and wait_ms > 0 then pcall(vim.fn.jobwait, { job }, wait_ms) end
+    end
+
+    local function release_agent(wait_ms)
+        wait_ms = wait_ms or 3000
+        local conn = state.connection
+        local is_child = state.read_only or (conn and conn.owner_state ~= state)
+        if is_child or not state.session_id or not transport_job() then return end
+        local id = state.session_id
+        local settled = false
+        request("session/close", { sessionId = id }, function()
+            settled = true
+        end)
+        vim.wait(wait_ms, function() return settled end, 50)
+    end
+
     local function cleanup_session()
         if closed then return end
         closed = true
@@ -4437,11 +4478,13 @@ local function new_session(on_wipe, on_sessions)
         on_wipe(M)
     end
 
-    function M.stop()
+    function M.stop(opts)
+        opts = type(opts) == "table" and opts or {}
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         local buf = state.buf
         local job = conn and conn.job or state.job
+        if not is_child and job then release_agent(opts.wait_ms) end
         state.job = nil
         if is_child then
             if state.session_id then unregister_view(state.session_id) end
@@ -4450,7 +4493,7 @@ local function new_session(on_wipe, on_sessions)
             end
         else
             if conn then conn.job = nil end
-            if job then pcall(vim.fn.jobstop, job) end
+            stop_job(job, opts.wait_ms)
             if conn then
                 conn.pending = {}
                 for _, view in pairs(conn.views or {}) do

@@ -153,12 +153,17 @@ end
 configure_treesitter_context()
 
 local restore_group = vim.api.nvim_create_augroup("acp_restore", { clear = true })
+
 vim.api.nvim_create_autocmd("SessionWritePre", {
     group = restore_group,
     callback = function()
         local ok, restore = pcall(require, "acp.restore")
         if ok then pcall(restore.refresh_history) end
     end,
+})
+vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = restore_group,
+    callback = function() require("acp.registry").shutdown_agents() end,
 })
 vim.api.nvim_create_autocmd("SessionLoadPost", {
     group = restore_group,

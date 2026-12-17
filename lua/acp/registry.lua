@@ -786,6 +786,16 @@ function M.resume(session_id, opts)
     local function attach_target(target, reuse_probe)
         local target_cwd = type(target) == "table" and target.cwd or opts.cwd
         local cmd, harness = resolve_launch(target)
+        local id = type(target) == "table" and target.sessionId or target
+        for _, session in ipairs(sessions) do
+            local info = session_info(session)
+            if info and info.session_id == id and same_agent(info, target, cmd, harness) then
+                if reuse_probe then reuse_probe.stop() end
+                last = session
+                if opts.show ~= false then return session.focus(opts.focus ~= false) end
+                return true
+            end
+        end
         if reuse_probe then
             sessions[#sessions + 1] = reuse_probe
             last = reuse_probe
@@ -911,6 +921,23 @@ vim.api.nvim_create_autocmd("BufEnter", {
 
 
 function M.all_sessions() return sessions end
+
+local agents_shutdown = false
+
+function M.shutdown_agents()
+    if agents_shutdown then return end
+    agents_shutdown = true
+    local active = {}
+    for _, session in ipairs(sessions) do
+        active[#active + 1] = session
+    end
+    for _, session in ipairs(active) do
+        if type(session.cancel) == "function" then pcall(session.cancel) end
+    end
+    for _, session in ipairs(active) do
+        if type(session.stop) == "function" then pcall(session.stop, { wait_ms = 2000 }) end
+    end
+end
 
 function M.restore_buffer(buf, entry)
     if type(buf) ~= "number" or not vim.api.nvim_buf_is_valid(buf) then return nil end
