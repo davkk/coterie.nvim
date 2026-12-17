@@ -1,7 +1,7 @@
 ## something to explore and think about:
 
 - [x] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
-- [ ] support question asking from agent
+- [x] support question asking from agent
 - [ ] can we set the message queue as steering by default instead of follow-up?
 
 ---
@@ -23,7 +23,7 @@
 - [x] get rid of enter to open folds; any non-standard native keymap should not exist in acp buffer — any keymap that shadows a native mapping with non-intuitive action should be removed or replaced; want native Neovim feel in acp buffer
 - [x] revamp `turn ended: cancelled` indicator. it should differ from tool call some how, idk how yet
 - [x] i should be able to view the whole untruncated command/tool call in hover popup window
-- [ ] image hover popup crops the image when hovering an image (show full image fit in hover window)
+- [x] image hover popup crops the image when hovering an image (show full image fit in hover window)
 - [ ] revamp buffer naming: use unique session ids instead of harness+project+name/seq (harness-agnostic, ready for server switch)
 - [ ] queued/inline message editing should support intuitive native editing everywhere like dw; avoid hand-simulated keymaps; delegate editing to Neovim where possible
 - [ ] allow sending/queueing a follow-up immediately after sending a prompt: keep sent prompt highlighted and show an editable message box below with cursor moved to it
