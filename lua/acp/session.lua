@@ -984,6 +984,7 @@ local function new_session(on_wipe, on_sessions)
         if block.subagent then return "subagent" end
         local raw = (block.name and tostring(block.name)) or (block.tool_kind and tostring(block.tool_kind)) or ""
         if raw == "" and block.title then raw = tostring(block.title) end
+        raw = one_line(raw, 10000)
         if raw == "" then return "Tool" end
         return raw
     end
