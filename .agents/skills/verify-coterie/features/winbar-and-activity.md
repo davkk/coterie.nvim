@@ -5,7 +5,7 @@
 - Winbar shows only the left side: activity first, then `harness · model · effort · context` when `usage_update` supplies a positive context size (no cwd/branch on the right).
 - Context fill renders `used/size` compactly right of effort, e.g. `12.3k/200k` or `1k/1M` (`AcpWinbarContext`); omitted when usage is missing or `size <= 0`.
 - Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields.
-- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; queued/editing states show text.
+- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; pending prompts show `N steer` while steering or `N queue` while queued, and editing shows `editing`.
 - Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
 - Thinking state shows an animated dots indicator (`.`, `...`, ` ..`, `  .`) in the separator virtual line right below the sent prompt/above the message box (no transcript row shift).
 - Prompt background highlight changes while busy without adding indicator text.
@@ -56,6 +56,8 @@ $V rpc wb1 'vim.wo.winbar'
 ```
 
 The `thinking` built-in scenario is also available (`[[mock:thinking]]`) but sleeps only 400 ms; prefer a custom slow scenario for captures.
+
+Pending prompt labels: write `steering.supported` into `/tmp/coterie-verify/wb1/scenarios/` before `:Acp mock` and `steering.delay_ms` (for example `2000`) plus a slow scenario; while a steer request is pending, `vim.wo.winbar` contains `1 steer` (or `2 steer` for two rapid messages). Without the marker (or after a forced fallback), it contains `1 queue`.
 
 ## Gotchas
 

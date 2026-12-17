@@ -3,6 +3,7 @@ local rewind = require "acp_rewind"
 local config = require "acp.config"
 local history = require "acp.history"
 local scheduler = require "acp.scheduler"
+local steering = require "acp.steering"
 local function winbar() return require "acp.winbar" end
 
 local function machine() return require "acp.machine" end
@@ -12,6 +13,10 @@ local function view() return require "acp.view" end
 local function transport() return require "acp.transport" end
 local function rpc() return require "acp_rpc" end
 local function elicitation() return require "acp.elicitation" end
+
+local function steer_lock_notice(action)
+    vim.notify("ACP: message is being steered; wait for it to settle before " .. action, vim.log.levels.WARN)
+end
 
 local function clone_attachments(list)
     local out = {}
@@ -2172,6 +2177,10 @@ local function new_session(on_wipe, on_sessions)
     local function edit_queued(item)
         local index = queue_index(item)
         if not index then return false end
+        if steering.is_pending(item) then
+            steer_lock_notice "editing"
+            return false
+        end
         if state.rewind_pending then return false end
         if state.inline_edit then
             if state.inline_edit.queue_item == item then
@@ -2224,6 +2233,10 @@ local function new_session(on_wipe, on_sessions)
     local function recall_queued(item)
         local index = queue_index(item)
         if not index then return end
+        if steering.is_pending(item) then
+            steer_lock_notice "recalling"
+            return
+        end
         if state.rewind_pending or state.inline_edit then
             vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
             return
@@ -2897,6 +2910,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function winbar_info(width)
         local queued = #state.prompt_queue
+        local steered = steering.count(state.prompt_queue)
         local kind = "idle"
         if state.loading or state.status == "loading" or state.status == "starting" then
             kind = "loading"
@@ -2904,12 +2918,18 @@ local function new_session(on_wipe, on_sessions)
             kind = "thinking"
         elseif state.activity then
             kind = "working"
+        elseif queued > 0 then
+            kind = "queued"
         end
         local status_text = nil
         if state.inline_edit then
             status_text = "editing"
+        elseif steered > 0 and steered == queued then
+            status_text = ("%d steer"):format(steered)
+        elseif steered > 0 then
+            status_text = ("%d steer, %d queue"):format(steered, queued - steered)
         elseif queued > 0 then
-            status_text = ("%d queued"):format(queued)
+            status_text = ("%d queue"):format(queued)
         end
         local model = option_label(model_option())
         return {
@@ -2917,6 +2937,7 @@ local function new_session(on_wipe, on_sessions)
             status = status_text,
             subagents = active_subagent_note(),
             queued = queued,
+            steer = steered,
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
@@ -3336,6 +3357,8 @@ local function new_session(on_wipe, on_sessions)
             handle_server_request = handle_server_request,
             on_connection_exit = function()
                 elicitation().dismiss(state, "connection_exit")
+                state.steer_inflight = nil
+                steering.demote(state.prompt_queue)
                 machine().dispatch(state, "exit")
                 set_activity(nil)
                 M.schedule_render()
@@ -3418,6 +3441,7 @@ local function new_session(on_wipe, on_sessions)
         state.pending = {}
         state.next_id = 0
         state.prompt_queue = {}
+        state.steer_inflight = nil
         state.queue_rows = {}
         state.queue_start = nil
         state.inline_edit = nil
@@ -3773,6 +3797,59 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
+    M._pump_steering = function()
+        if state.steer_inflight or state.rewind_pending then return end
+        local front = state.prompt_queue[1]
+        if not front or not steering.is_pending(front) then
+            steering.demote(state.prompt_queue)
+            return
+        end
+        if not state.prompt_in_flight or not steering.supported(state.agent_capabilities) then
+            steering.demote(state.prompt_queue)
+            return
+        end
+        if not transport_job() or not state.session_id then
+            steering.demote(state.prompt_queue)
+            return
+        end
+        if front.steer_state ~= "pending" then return end
+        front.steer_state = "inflight"
+        state.steer_inflight = front
+        local session_id = state.session_id
+        request(steering.METHOD, {
+            sessionId = session_id,
+            prompt = steering.prompt_content { front },
+        }, function(err, result)
+            if state.session_id ~= session_id or state.steer_inflight ~= front then return end
+            state.steer_inflight = nil
+            local outcome = type(result) == "table" and result.outcome or nil
+            if not err and outcome == "injected" then
+                local index = queue_index(front)
+                if index then table.remove(state.prompt_queue, index) end
+                front.steer_state = nil
+                close_tail_agent()
+                table.insert(state.blocks, {
+                    kind = "user",
+                    text = front.text or "",
+                    attachments = front.attachments,
+                    local_prompt = true,
+                })
+                state.updated_at = os.time()
+                record_history()
+            else
+                steering.demote(state.prompt_queue)
+            end
+            M.schedule_render()
+            if state.prompt_in_flight then
+                M._pump_steering()
+            else
+                steering.demote(state.prompt_queue)
+                flush_prompts()
+            end
+        end)
+        M.schedule_render()
+    end
+
     local function execute_queued_rewind()
         local edit = state.inline_edit
         if not edit or not edit.block or not edit.queued_rewind or state.rewind_pending then return false end
@@ -3782,9 +3859,10 @@ local function new_session(on_wipe, on_sessions)
     end
 
     flush_prompts = function()
-        if state.status ~= "ready" or state.prompt_in_flight then return end
+        if state.status ~= "ready" or state.prompt_in_flight or state.steer_inflight then return end
         if execute_queued_rewind() then return end
         if #state.prompt_queue == 0 then return end
+        steering.demote(state.prompt_queue)
         local take = #state.prompt_queue
         local editing_queue = state.inline_edit and state.inline_edit.queue_item
         if editing_queue then
@@ -3806,16 +3884,12 @@ local function new_session(on_wipe, on_sessions)
         state.plan_block = nil
         set_activity "thinking"
         emit_turn_config_separators()
-        local prompt = {}
         for _, item in ipairs(items) do
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
-            table.insert(state.blocks, { kind = "user", text = text, attachments = attachments, local_prompt = true })
-            if text ~= "" then table.insert(prompt, { type = "text", text = text }) end
-            for _, att in ipairs(attachments or {}) do
-                table.insert(prompt, { type = "image", mimeType = att.mime, data = att.data })
-            end
+            table.insert(state.blocks, { kind = "user", text = text or "", attachments = attachments, local_prompt = true })
         end
+        local prompt = steering.prompt_content(items)
         M.schedule_render()
         request("session/prompt", {
             sessionId = state.session_id,
@@ -4213,6 +4287,7 @@ local function new_session(on_wipe, on_sessions)
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
         state.inline_edit = nil
+        state.steer_inflight = nil
         state.queue_rows = {}
         state.queue_start = nil
         state.children = {}
@@ -4397,6 +4472,7 @@ local function new_session(on_wipe, on_sessions)
         state.pending = {}
         state.next_id = 0
         state.prompt_queue = {}
+        state.steer_inflight = nil
         state.queue_rows = {}
         state.queue_start = nil
         state.undo_floor = 0
@@ -4458,6 +4534,8 @@ local function new_session(on_wipe, on_sessions)
                 elicitation().dismiss(state, "connection_exit")
                 machine().dispatch(state, "exit")
                 set_activity(nil)
+                state.steer_inflight = nil
+                steering.demote(state.prompt_queue)
                 state.pending = {}
                 conn.pending = {}
                 for _, view in pairs(conn.views or {}) do
@@ -4794,8 +4872,18 @@ local function new_session(on_wipe, on_sessions)
         text = text or ""
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return false end
         local item = { text = text, attachments = attachments }
+        local steer = state.prompt_in_flight and steering.supported(state.agent_capabilities)
+        if steer then
+            local front = state.prompt_queue[1]
+            if front and front.steer_state == nil then steer = false end
+        end
+        if steer then item.steer_state = "pending" end
         table.insert(state.prompt_queue, item)
-        flush_prompts()
+        if steer then
+            M._pump_steering()
+        else
+            flush_prompts()
+        end
         if #state.prompt_queue > 0 then M.schedule_render() end
         return true
     end
@@ -4884,6 +4972,7 @@ local function new_session(on_wipe, on_sessions)
         local job = conn and conn.job or state.job
         elicitation().dismiss(state, "stop", { action = "decline" })
         state.prompt_queue = {}
+        state.steer_inflight = nil
         if not is_child then machine().dispatch(state, "stop") end
         if not is_child and job then release_agent(opts.wait_ms) end
         state.job = nil
@@ -5189,7 +5278,7 @@ local function new_session(on_wipe, on_sessions)
             end
             if state.inline_edit or state.rewind_pending or state.read_only then return nil end
             local queued = state.queue_rows[row]
-            if queued then
+            if queued and queued.steer_state == nil then
                 local raw = vim.split(queued.text or "", "\n", { plain = true })
                 local start = map_range_start(state.queue_rows, row, queued)
                 return {
@@ -5438,7 +5527,12 @@ local function new_session(on_wipe, on_sessions)
                         end
                     end
                     if not info then
-                        reject_change()
+                        local queue_item = row and state.queue_rows[row]
+                        if queue_item and queue_item.steer_state ~= nil then
+                            reject_change "ACP: message is being steered; wait for it to settle before editing"
+                        else
+                            reject_change()
+                        end
                         return
                     end
                     local delta = new_last - last

@@ -86,6 +86,14 @@ Elicitation steps: `{"elicitation": {"message": "...", "requestedSchema": {...}}
 
 The mock advertises a model option (`mock-small`, `mock-large`) and an effort option (`low`, `medium`, `high`) so `:Acp model`, `:Acp effort`, and winbar config fields work. The agent log at `/tmp/coterie-verify/<name>/agent.log` records every JSON-RPC message in both directions (`dir: in` from Neovim, `dir: out` from the mock).
 
+Steering behavior is controlled by marker files in the instance's `scenarios/` directory:
+
+- `steering.supported` (empty file) makes `initialize` advertise `agentCapabilities._meta.steering.supported = true`. Without it the mock advertises no steering capability, so the default mock exercises queue fallback.
+- `steering.delay_ms` (integer milliseconds) delays every `_session/steering` response, useful for capturing the `1 steer` winbar state.
+- `steering.force_prompt_required` returns `{outcome = "promptRequired", reason = "noRunningTurn"}`; `steering.force_error` returns a JSON-RPC error. Both exercise fallback to the `N queue` state even while a mock prompt turn is active.
+
+The mock handles `_session/steering` with `{outcome = "injected"}` when that session has an active `session/prompt` turn, otherwise `{outcome = "promptRequired", reason = "noRunningTurn"}`. Steering requests and replies appear in `agent.log` like any other protocol message.
+
 Useful direct-drive commands:
 
 ```bash
