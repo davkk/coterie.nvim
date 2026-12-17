@@ -99,7 +99,6 @@ end
 function M.sync_editability(state, ns, buf)
     if api.nvim_get_current_buf() == buf then
         vim.bo[buf].modifiable = not state.rewind_pending
-            and not state.pending_prompt
             and not state.read_only
             and (M.draft_has_cursor(state, ns, buf) or M.in_inline_edit(state, buf))
         if not state.inline_edit and not state.rewind_pending and not state.pending_prompt then
