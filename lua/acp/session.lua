@@ -1813,7 +1813,10 @@ local function new_session(on_wipe, on_sessions)
         M.schedule_render()
     end
 
-    local function clear_draft() replace_draft { "" } end
+    local function clear_draft()
+        replace_draft { "" }
+        vim.bo[state.buf].modified = false
+    end
 
     local function draft_lines()
         local start, finish = draft_range(state.buf)
@@ -1839,7 +1842,12 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         if not state.queue_edit then
-            state.queue_edit = { item = item, lines = draft_lines(), attachments = state.attachments }
+            state.queue_edit = {
+                item = item,
+                lines = draft_lines(),
+                attachments = state.attachments,
+                modified = vim.bo[state.buf].modified,
+            }
             replace_draft(vim.split(item.text, "\n", { plain = true }), vim.list_slice(item.attachments or {}))
             M.render()
         end
@@ -1850,6 +1858,7 @@ local function new_session(on_wipe, on_sessions)
         local edit = state.queue_edit
         state.queue_edit = nil
         replace_draft(edit.lines, edit.attachments)
+        vim.bo[state.buf].modified = edit.modified
         flush_prompts()
         M.render()
     end
@@ -1985,7 +1994,9 @@ local function new_session(on_wipe, on_sessions)
         local target = edit.block
         M.rewind_from(target, function()
             state.inline_edit = nil
-            M.ask(text, attachments)
+            if M.ask(text, attachments) then
+                vim.bo[buf].modified = table.concat(draft_lines(), "\n"):match "%S" ~= nil
+            end
         end)
     end
 
@@ -2100,7 +2111,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local keep_name = state.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
         vim.b[buf].acp_session = true
-        vim.bo[buf].buftype = "nofile"
+        vim.bo[buf].buftype = "acwrite"
         vim.bo[buf].bufhidden = "hide"
         vim.bo[buf].swapfile = false
         vim.bo[buf].filetype = "markdown"
@@ -2239,22 +2250,20 @@ local function new_session(on_wipe, on_sessions)
         )
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send)", submit_prompt, opts)
         vim.keymap.set("n", "<CR>", function()
-            if in_inline_edit(buf) then return "<Plug>(acp-send-inline)" end
-            if not in_draft() then
+            if not in_draft() and not in_inline_edit(buf) then
                 local row = vim.api.nvim_win_get_cursor(0)[1]
                 for _, fold in ipairs(state.tool_fold_ranges or {}) do
                     if fold.start == row then return "za" end
                 end
             end
-            return in_draft() and "<Plug>(acp-send)" or "<CR>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: send draft, toggle fold, or press Enter" }))
+            return "<CR>"
+        end, vim.tbl_extend("force", expr, { desc = "acp: toggle fold or press Enter" }))
         vim.keymap.set("i", "<CR>", function()
             if vim.fn.pumvisible() == 1 then
                 return vim.fn.complete_info({ "selected" }).selected < 0 and "<C-n><C-y>" or "<C-y>"
             end
-            if in_inline_edit(buf) then return "<Plug>(acp-send-inline)" end
-            return in_draft() and "<Plug>(acp-send)" or "<CR>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: accept completion or send draft" }))
+            return "<CR>"
+        end, vim.tbl_extend("force", expr, { desc = "acp: accept completion or insert a newline" }))
         for _, key in ipairs { "J", "gJ" } do
             vim.keymap.set("n", key, function()
                 if in_inline_edit(buf) then
@@ -4642,6 +4651,17 @@ local function new_session(on_wipe, on_sessions)
 
     setup_buffer_events = function(buf)
         local group = vim.api.nvim_create_augroup("acp_session_" .. buf, { clear = true })
+        vim.api.nvim_create_autocmd("BufWriteCmd", {
+            group = group,
+            buffer = buf,
+            callback = function()
+                if state.inline_edit then
+                    submit_inline_edit()
+                else
+                    submit_prompt()
+                end
+            end,
+        })
         vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
             group = group,
             callback = function()

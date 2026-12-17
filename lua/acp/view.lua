@@ -74,8 +74,10 @@ end
 
 function M.set_lines(buf, first, last, lines)
     local modifiable = vim.bo[buf].modifiable
+    local modified = vim.bo[buf].modified
     if not modifiable then vim.bo[buf].modifiable = true end
     local ok, err = pcall(api.nvim_buf_set_lines, buf, first, last, false, lines)
+    if not modified and vim.bo[buf].modified then vim.bo[buf].modified = false end
     if not modifiable then vim.bo[buf].modifiable = false end
     if not ok then error(err) end
 end
