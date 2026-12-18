@@ -1832,7 +1832,7 @@ local function new_session(on_wipe, on_sessions)
                         local label = count > 1 and (count .. " questions") or "Question"
                         if ctx.identity and ctx.identity ~= "" then label = label .. " · " .. ctx.identity end
                         if ctx.message and ctx.message ~= "" then
-                            label = label .. " — " .. one_line(ctx.message, 200)
+                            label = label .. " · " .. one_line(ctx.message, 200)
                         end
                         local lines = vim.deepcopy(record.rendered and record.rendered.lines or { "" })
                         if #lines == 0 then lines = { "" } end
@@ -1884,43 +1884,9 @@ local function new_session(on_wipe, on_sessions)
                         send_raw(payload)
                     end,
                     on_resolved = function(record, result)
-                        local parts = {}
-                        if result.action == "accept" then
-                            local fields = record.doc and record.doc.fields or {}
-                            for _, field in ipairs(fields) do
-                                local value = result.content[field.key]
-                                local note = field.note and result.content[field.note.key]
-                                if value ~= nil and value ~= vim.NIL then
-                                    local rendered
-                                    if type(value) == "table" then
-                                        local items = {}
-                                        for _, item in ipairs(value) do items[#items + 1] = tostring(item) end
-                                        rendered = table.concat(items, ", ")
-                                    elseif type(value) == "boolean" then
-                                        rendered = value and "yes" or "no"
-                                    else
-                                        rendered = tostring(value)
-                                    end
-                                    if note then rendered = rendered .. " (" .. note .. ")" end
-                                    parts[#parts + 1] = tostring(field.title) .. ": " .. rendered
-                                elseif note then
-                                    parts[#parts + 1] = tostring(field.title) .. ": " .. note
-                                end
-                            end
-                            parts = { "accepted" .. (#parts > 0 and (" — " .. table.concat(parts, "; ")) or "") }
-                        elseif result.action == "decline" then
-                            parts = { "declined" }
-                        else
-                            parts = { "cancelled" }
-                        end
-                        local message = one_line(record.message or "", 120)
-                        local description = message ~= "" and (message .. " — " .. parts[1]) or parts[1]
                         table.insert(state.blocks, {
-                            kind = "notice",
-                            severity = "info",
-                            title = "Question",
-                            description = description,
-                            details = message ~= "" and (record.message .. "\n\n" .. parts[1]) or parts[1],
+                            kind = "question_result",
+                            text = elicitation().result_text(record, result),
                         })
                         state.updated_at = os.time()
                         M.schedule_render()

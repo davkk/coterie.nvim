@@ -32,6 +32,8 @@ function M.message_preview(block, system_notification)
         field("Message ID", block.message_id)
     elseif block.kind == "agent" then
         title = "Session message"
+    elseif block.kind == "question_result" then
+        title = "Question"
     elseif block.kind == "notice" then
         title = "Notice"
         if block.severity ~= "info" then field("Severity", block.severity) end
@@ -379,6 +381,10 @@ function M.render_lines(env)
             if #qlines == 0 then qlines = { "" } end
             add_part({ kind = "question_header", block = block }, block.header or "<!-- Question -->")
             add_part(block, table.concat(qlines, "\n"), nil, false)
+            prev_tool = false
+        elseif block.kind == "question_result" then
+            local gap = block.text:find("\n", 1, true) and "\n" or " "
+            add_message(block, "<!--" .. gap .. comment_safe(block.text) .. gap .. "-->")
             prev_tool = false
         elseif block.kind == "agent" then
             if block.scope then

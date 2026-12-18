@@ -366,8 +366,7 @@ function M.normalize(params)
     return { message = message, fields = group_questions(fields), skipped = skipped }
 end
 
-local function default_text(field)
-    local value = field.default
+local function value_text(field, value)
     if value == nil then return "" end
     if field.type == "boolean" then return value and "yes" or "no" end
     if field.type == "array" then
@@ -391,7 +390,7 @@ end
 local function option_display(option)
     local text = tostring(option.label)
     if option.description and option.description ~= "" then
-        text = text .. " — " .. one_line(option.description)
+        text = text .. " · " .. one_line(option.description)
     end
     return text
 end
@@ -443,7 +442,30 @@ end
 local function input_line(field, label)
     local hint = render_answer_hint(field)
     if hint then label = label .. " (" .. hint .. ")" end
-    return label .. ": " .. default_text(field)
+    return label .. ": " .. value_text(field, field.default)
+end
+
+function M.result_text(record, result)
+    local parts = {}
+    if result.action == "accept" then
+        for _, field in ipairs(record.doc.fields) do
+            local value = result.content[field.key]
+            local note = field.note and result.content[field.note.key]
+            local lines = { "Question: " .. one_line(field.title) }
+            if value ~= nil and value ~= vim.NIL then
+                lines[#lines + 1] = "Answer: " .. value_text(field, value)
+            end
+            if note then lines[#lines + 1] = "Note: " .. note end
+            if #lines > 1 then parts[#parts + 1] = table.concat(lines, "\n") end
+        end
+    end
+    if #parts == 0 then
+        local status = ({ accept = "accepted", decline = "declined", cancel = "cancelled" })[result.action]
+        local message = one_line(record.message)
+        return "Question " .. status .. (message ~= "" and (": " .. message) or "")
+    end
+    if record.context.message ~= "" then table.insert(parts, 1, record.context.message) end
+    return table.concat(parts, "\n\n")
 end
 
 function M.render(doc, _context)
