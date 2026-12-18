@@ -2756,9 +2756,20 @@ local function new_session(on_wipe, on_sessions)
             end, vim.tbl_extend("force", expr, { desc = "acp: remove pending image" }))
         end
         vim.keymap.set({ "n", "i" }, "<C-c>", function()
-            if state.prompt_in_flight then M.cancel() end
+            local question_mgr = state._question_manager
+            local active_question = question_mgr and question_mgr.active
+            local editing_question = state.inline_edit
+                and state.inline_edit.block
+                and state.inline_edit.block.kind == "question"
+            if state.inline_edit and not (editing_question and active_question) then
+                cancel_inline_edit()
+            elseif active_question then
+                question_mgr:cancel_active()
+            elseif state.prompt_in_flight then
+                M.cancel()
+            end
             if vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
-        end, vim.tbl_extend("force", opts, { desc = "acp: interrupt turn" }))
+        end, vim.tbl_extend("force", opts, { desc = "acp: leave edit/question mode or interrupt turn" }))
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning)", function() M.cycle_reasoning(1) end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning-prev)", function() M.cycle_reasoning(-1) end, opts)
         vim.keymap.set("n", "<Plug>(acp-pick-reasoning)", function() M.set_reasoning() end, opts)
