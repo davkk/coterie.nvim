@@ -32,6 +32,7 @@ function M.new()
         session_title = nil,
         agent_info = nil,
         blocks = {},
+        cursors = {},
         tools = {},
         pending = {},
         next_id = 0,

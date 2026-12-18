@@ -103,14 +103,10 @@ function M.in_inline_edit(state, buf)
     return row >= first and row < last
 end
 
-function M.user_edit_supported(state)
-    if state.read_only or state.rewind_pending then return false end
-    if not state.cmd or not state.session_id then return false end
+function M.user_edit_supported(state, block)
+    if state.read_only or state.rewind_pending or not state.session_id or not block.rewind_cursor then return false end
     local conn = state.connection
-    local job = conn and conn.job or state.job
-    if not job then return false end
-    local ok, rewind = pcall(require, "acp_rewind")
-    return ok and rewind.supported(state.cmd, state.agent_capabilities)
+    return (conn and conn.job or state.job) ~= nil
 end
 
 function M.row_editable(state, row)
@@ -119,7 +115,8 @@ function M.row_editable(state, row)
     if state.question_rows and state.question_rows[row] then return true end
     if state.read_only then return false end
     if state.queue_rows and state.queue_rows[row] then return state.queue_rows[row].steer_state == nil end
-    if state.user_rows and state.user_rows[row] and M.user_edit_supported(state) then return true end
+    local block = state.user_rows and state.user_rows[row]
+    if block and M.user_edit_supported(state, block) then return true end
     return false
 end
 
