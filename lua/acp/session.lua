@@ -2688,15 +2688,6 @@ local function new_session(on_wipe, on_sessions)
             )
         end
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
-        vim.keymap.set("n", "<Esc>", function()
-            if state.inline_edit then
-                vim.schedule(function()
-                    if state.inline_edit and not state.rewind_pending then cancel_inline_edit() end
-                end)
-                return ""
-            end
-            return "<Esc>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: cancel message edit or press Escape" }))
         -- Plugin renders add undo entries; skip them so u undoes draft/inline edits and stays native elsewhere.
         vim.keymap.set("n", "u", function()
             if state.rewind_pending then return end
@@ -2705,7 +2696,7 @@ local function new_session(on_wipe, on_sessions)
                 return
             end
             if state.inline_edit then
-                vim.notify("ACP: finish the current edit first (Esc or :Acp cancel-edit)", vim.log.levels.WARN)
+                vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
                 return
             end
             if in_draft() then
@@ -3643,7 +3634,7 @@ local function new_session(on_wipe, on_sessions)
         }
         local popts = { buffer = buf, nowait = true, silent = true }
         vim.keymap.set("n", "q", function() close_preview() end, popts)
-        vim.keymap.set("n", "<Esc>", function() close_preview() end, popts)
+        vim.keymap.set("n", "<C-c>", function() close_preview() end, popts)
         vim.keymap.set("n", "K", function() close_preview() end, popts)
     end
 
