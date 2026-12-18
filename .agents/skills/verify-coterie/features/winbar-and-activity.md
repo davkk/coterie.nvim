@@ -3,7 +3,7 @@
 ## Sub-features
 
 - Winbar shows activity first on the left, then `harness · model · effort · context` when `usage_update` supplies a positive context size (no cwd/branch).
-- When editing a past or queued message inline, yellow caps `EDIT` (`AcpWinbarEdit`) appears right-aligned at the far right of the winbar instead of the old left-side `editing` note.
+- When editing a past or queued message inline, yellow caps `EDIT` (`AcpWinbarEdit`) appears right-aligned at the far right of the winbar instead of the old left-side `editing` note. Editing an inline question keeps the left-side `question` note and does not show `EDIT`.
 - Context fill renders `used/size` compactly right of effort, e.g. `12.3k/200k` or `1k/1M` (`AcpWinbarContext`); omitted when usage is missing or `size <= 0`.
 - Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields, reserving space for `EDIT` while editing.
 - Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; pending prompts show `N steer` while steering or `N queue` while queued.
