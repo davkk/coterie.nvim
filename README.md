@@ -17,7 +17,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Answer forms inline. With the cursor inside `[ ]`, press `rx` to mark a choice. Type after `Answer:` or the optional `Note:` under a choice list, then use `:w` to submit the form. Each session shows one form at a time. `QUESTION +2` means two more forms are waiting. Submitting, declining (`:Acp question decline`), or cancelling (`:Acp question cancel`) opens the next form in arrival order.
 - Toggle inline edit diffs with `:Acp diff` or set them with `:Acp diff on` or `:Acp diff off` (default). `:Acp diffs` is an alias. Diffs stay visible at any verbosity when enabled.
 - Changing verbosity or diffs updates the current ACP buffer and saves the setting for new buffers across Neovim restarts. Other open buffers keep their settings. Outside an ACP buffer, these commands change only the saved defaults.
-- The separator above the draft shows `[Compacting...]` during compaction and `[Compacted]` when it finishes.
+- Each compaction has its own transcript comment, initially `<!-- Compacting context… -->` and then `<!-- Context compacted -->` on success. Use `zo` on the comment to see its ID, status and any summary or error the agent supplied. Compaction folds start closed at every verbosity.
 - Press `K` on a system notification, session message, tool call, or compaction indicator to see its full details. Press `K` again to focus the preview and `q` to close it.
 - Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
