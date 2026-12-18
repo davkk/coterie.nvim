@@ -2709,10 +2709,8 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set("n", "<Plug>(acp-prev-tool)", function() M.prev_tool() end, opts)
         vim.keymap.set("n", "<Plug>(acp-next-tool)", function() M.next_tool() end, opts)
         vim.keymap.set("n", "<Plug>(acp-toggle-diffs)", function()
-            local ok, registry = pcall(require, "acp.registry")
-            if not ok then return end
-            local enabled = registry.toggle_diffs()
-            vim.notify("ACP: edit diffs for new buffers " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+            local enabled = M.toggle_diffs()
+            vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
         end, opts)
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
         -- Plugin renders add undo entries; skip them so u undoes draft/inline edits and stays native elsewhere.
@@ -3355,6 +3353,29 @@ local function new_session(on_wipe, on_sessions)
                 refresh_completion(completion)
             end
         end
+    end
+
+    function M.toggle_diffs(force)
+        if force == nil then force = not state.show_diffs end
+        local enabled = config.set_show_edit_diffs(force)
+        if enabled ~= state.show_diffs then
+            state.show_diffs = enabled
+            M.render()
+        end
+        return enabled
+    end
+
+    function M.set_verbosity(value)
+        if value == nil then return state.verbosity end
+        local level = config.set_verbosity(value)
+        if level and level ~= state.verbosity then
+            state.verbosity = level
+            M.render()
+            for _, win in ipairs(vim.fn.win_findbuf(state.buf)) do
+                regions.setup_window(win, true)
+            end
+        end
+        return level
     end
 
     function M.schedule_render(segment)

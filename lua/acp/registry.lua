@@ -216,10 +216,14 @@ local function format_session_item(item, current_id)
 end
 
 function M.toggle_diffs(force)
+    local session = session_at(vim.api.nvim_get_current_buf())
+    if session then return session.toggle_diffs(force) end
     return config.set_show_edit_diffs(force)
 end
 
 function M.set_verbosity(value)
+    local session = session_at(vim.api.nvim_get_current_buf())
+    if session then return session.set_verbosity(value) end
     if value == nil then return config.verbosity() end
     return config.set_verbosity(value)
 end
