@@ -1,6 +1,8 @@
 local SUBCOMMANDS = {
     "new",
     "resume",
+    "agent",
+    "agents",
     "model",
     "effort",
     "reasoning",
@@ -62,6 +64,9 @@ local function complete(arglead, cmdline, _)
             return acp and acp.complete_session(lead, { harness = sub }) or {}
         end
         return {}
+    elseif sub == "agent" then
+        local acp = loaded_acp()
+        return acp and acp.complete_agent(lead) or {}
     elseif sub == "model" then
         local acp = loaded_acp()
         return acp and acp.complete_model(lead) or {}
@@ -102,6 +107,8 @@ local function show_help()
             ":Acp <harness> <session> resume a session with that harness",
             ":Acp new [harness|cmd]   new thread in the current window",
             ":Acp resume [session]    resume a session",
+            ":Acp agent <name|bufnr>  switch to an agent",
+            ":Acp agents              list agent buffers and their status",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
@@ -155,6 +162,10 @@ local function run(args)
         acp.new_thread(opts)
     elseif sub == "resume" then
         acp.resume(rest ~= "" and rest or nil)
+    elseif sub == "agents" or (sub == "agent" and rest == "") then
+        acp.list_agents()
+    elseif sub == "agent" then
+        acp.switch_agent(rest)
     elseif sub == "model" then
         acp.set_model(rest ~= "" and rest or nil)
     elseif sub == "effort" or sub == "reasoning" then

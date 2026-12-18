@@ -3,6 +3,14 @@ local regions = require "acp.regions"
 
 local M = {}
 
+function M.setup_window(win)
+    local opts = vim.wo[win][0]
+    opts.wrap = true
+    opts.number = false
+    opts.relativenumber = false
+    regions.setup_window(win)
+end
+
 function M.normal_window(win)
     if type(win) ~= "number" or not api.nvim_win_is_valid(win) then return false end
     local cfg = api.nvim_win_get_config(win)

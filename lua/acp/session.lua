@@ -1642,7 +1642,6 @@ local function new_session(on_wipe, on_sessions)
                         root = state.root,
                         harness = state.harness or (state.agent_info and state.agent_info.name),
                         depth = (state.depth or 0) + 1,
-                        open = state.connection.owner_state.conn ~= "loading",
                     }
                     child = require("acp.registry").create_child_session(M, ctx, update)
                     if child then state.children[child_id] = child end
@@ -1783,6 +1782,21 @@ local function new_session(on_wipe, on_sessions)
         return nil
     end
 
+    function M.focus_question()
+        local record = state._question_manager and state._question_manager.active
+        local block = record and record.block
+        local buf = state.buf
+        if not block or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode(1):match "^[iR]" then return end
+        if state.render_dirty then M.render() end
+        local field = record.doc.fields[1]
+        local offset = field and block.answer_rows[field.key] or 1
+        local row = math.max(1, math.min(vim.api.nvim_buf_line_count(buf), (block.first or 0) + offset))
+        local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+        vim.api.nvim_win_set_cursor(0, { row, field and field.options and 3 or #line })
+        state.normal_cursor_row = row
+        sync_editability(buf)
+    end
+
     local function handle_server_request(msg)
         if vim.in_fast_event() then
             vim.schedule(function() handle_server_request(msg) end)
@@ -1826,24 +1840,8 @@ local function new_session(on_wipe, on_sessions)
                         table.insert(state.blocks, block)
                         state.updated_at = os.time()
                         M.render()
-                        local buf = state.buf
-                        if
-                            buf
-                            and vim.api.nvim_buf_is_valid(buf)
-                            and vim.api.nvim_get_current_buf() == buf
-                            and not vim.fn.mode(1):match "^[iR]"
-                        then
-                            local first_field = record.doc.fields and record.doc.fields[1]
-                            local rel_row = first_field and block.answer_rows[first_field.key] or 1
-                            local row = (block.first or 0) + rel_row
-                            local count = vim.api.nvim_buf_line_count(buf)
-                            row = math.max(1, math.min(count, row))
-                            local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
-                            local col = first_field and first_field.options and 3 or #line
-                            pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
-                            state.normal_cursor_row = row
-                            sync_editability(buf)
-                        end
+                        state._on_change()
+                        M.focus_question()
                     end,
                     hide_ui = function(record)
                         local block = record.block
@@ -1861,6 +1859,7 @@ local function new_session(on_wipe, on_sessions)
                             focus_draft = row >= block.first + 1 and row <= block.last
                         end
                         remove_block(block)
+                        state._on_change()
                         if state.inline_edit and state.inline_edit.block == block then
                             state.inline_edit = nil
                             machine().dispatch(state, "edit_cancel")
@@ -2875,19 +2874,13 @@ local function new_session(on_wipe, on_sessions)
         local wins = vim.fn.win_findbuf(buf)
         if wins[1] then
             state.host_win = wins[1]
-            vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = wins[1] })
-            vim.api.nvim_set_option_value("number", false, { scope = "local", win = wins[1] })
-            vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = wins[1] })
-            regions.setup_window(wins[1])
+            view().setup_window(wins[1])
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
         local win = fallback_main_window()
         vim.api.nvim_win_set_buf(win, buf)
-        vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("number", false, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = win })
-        regions.setup_window(win)
+        view().setup_window(win)
         state.host_win = win
         return win
     end
@@ -3084,7 +3077,10 @@ local function new_session(on_wipe, on_sessions)
         local model = option_label(model_option())
         return {
             activity = kind,
-            subagents = active_subagent_note(),
+            status = not state.read_only and state.name or nil,
+            subagents = (state.agent_count or 0) == 0 and active_subagent_note() or nil,
+            agent_count = state.agent_count,
+            agent_alert = state.agent_alert,
             queued = queued,
             steer = steered,
             question = question_mgr and question_mgr.active and true or false,
@@ -3142,16 +3138,19 @@ local function new_session(on_wipe, on_sessions)
     end
 
     sync_winbar = function(buf)
-        if state.winbar_last == nil then state.winbar_last = {} end
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             if vim.api.nvim_win_is_valid(win) then
                 local rendered = winbar().render(winbar_info(vim.api.nvim_win_get_width(win)), state.activity_frame)
-                if state.winbar_last[win] ~= rendered then
-                    state.winbar_last[win] = rendered
-                    vim.wo[win].winbar = rendered
-                end
+                local opts = vim.wo[win][0]
+                if opts.winbar ~= rendered then opts.winbar = rendered end
             end
         end
+    end
+
+    function M.set_agent_summary(count, alert)
+        if state.agent_count == count and state.agent_alert == alert then return end
+        state.agent_count, state.agent_alert = count, alert
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
     end
 
     local function patch_lines(buf, first, last, lines, before_write)
@@ -3429,6 +3428,7 @@ local function new_session(on_wipe, on_sessions)
 
     M.apply_subagent_update = function(update)
         if type(update) ~= "table" then return end
+        state.replayed = state.connection.owner_state.conn == "loading"
         if update.title ~= nil then
             state.session_title = update.title == vim.NIL and nil or tostring(update.title)
             if state.read_only then state.name = state.session_title end
@@ -3515,12 +3515,8 @@ local function new_session(on_wipe, on_sessions)
         end
         register_view(info.sessionId)
         M.apply_subagent_update(info)
-        if ctx.open ~= false and #vim.api.nvim_list_uis() > 0 then
-            M.open_split { focus = false }
-        else
-            ensure_buffer()
-            M.render()
-        end
+        ensure_buffer()
+        state.render_dirty = true
         return true
     end
 
@@ -3541,26 +3537,15 @@ local function new_session(on_wipe, on_sessions)
         if #vim.api.nvim_list_uis() == 0 then return nil end
         local anchor = opts.win and vim.api.nvim_win_is_valid(opts.win) and opts.win or fallback_main_window()
         local tab = anchor and vim.api.nvim_win_get_tabpage(anchor) or 0
-        local target = rightmost_normal_window(tab)
+        local target = opts.win or rightmost_normal_window(tab)
         if not target or target == 0 then target = anchor or vim.api.nvim_get_current_win() end
         local enter = opts.focus == true
         local ok, win = pcall(vim.api.nvim_open_win, buf, enter, {
             split = opts.direction or "right",
             win = target,
         })
-        if not ok or not win then
-            if enter then
-                pcall(vim.cmd, "vsplit")
-            else
-                pcall(vim.cmd, "botright vsplit")
-            end
-            win = vim.api.nvim_get_current_win()
-            vim.api.nvim_win_set_buf(win, buf)
-        end
-        vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("number", false, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = win })
-        regions.setup_window(win)
+        if not ok or not win then return nil end
+        view().setup_window(win)
         state.host_win = win
         state.preferred_win = win
         M.render()
@@ -3978,7 +3963,7 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "The nvim_agent MCP tools manage named ACP sessions in Neovim splits.",
+            "The nvim_agent MCP tools manage named ACP sessions in Neovim buffers.",
         }
         if state.name then
             parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "."
@@ -4313,7 +4298,8 @@ local function new_session(on_wipe, on_sessions)
         state.turn_effort_value = nil
         state.turn_effort_label = nil
         state.turn_seq = 0
-        state.parent_address = nil
+        state.parent_address = type(target) == "table" and target.parentAddress or nil
+        state.parent_token = nil
         state.session_id = id
         state.session_title = type(target) == "table" and type(target.title) == "string" and target.title or nil
         if type(target) == "table" and type(target.cwd) == "string" and target.cwd ~= "" then set_cwd(target.cwd) end
@@ -4450,7 +4436,8 @@ local function new_session(on_wipe, on_sessions)
         state.subagent_capabilities = nil
         state.subagent_description = nil
         state.parent_controller = nil
-        state.parent_token = nil
+        state.parent_token = opts.parent_token
+        state.exit_failed = nil
         state.turn_model_value = nil
         state.turn_model_label = nil
         state.turn_effort_value = nil
@@ -4503,6 +4490,7 @@ local function new_session(on_wipe, on_sessions)
             mark_composer(state.buf, 0)
             state.undo_floor = undo_sequence(state.buf)
         end
+        if opts.name and opts.show == false then ensure_buffer() end
         if opts.show ~= false then
             if show_buffer() then
                 M.render()
@@ -4542,6 +4530,7 @@ local function new_session(on_wipe, on_sessions)
                 local conn = state.connection
                 conn.job = nil
                 state.job = nil
+                state.exit_failed = code ~= 0
                 elicitation().dismiss(state, "connection_exit")
                 machine().dispatch(state, "exit")
                 set_activity(nil)
@@ -5172,15 +5161,8 @@ local function new_session(on_wipe, on_sessions)
         return config_choices()
     end
 
-    function M.info()
-        local model_opt = model_option()
-        local effort_opt = reasoning_option()
+    function M.agent_info()
         local background = vim.tbl_count(state.background_tasks)
-        local children = 0
-        for _, child in pairs(state.children or {}) do
-            local info = type(child) == "table" and type(child.info) == "function" and child.info() or nil
-            if info and info.status ~= "dead" and info.status ~= "error" then children = children + 1 end
-        end
         local working = state.activity ~= nil
             or state.prompt_in_flight
             or state.status == "busy"
@@ -5190,47 +5172,61 @@ local function new_session(on_wipe, on_sessions)
             or background > 0
         return {
             status = state.status,
-            conn = state.conn,
-            turn = state.turn,
-            editor = state.editor,
             session_id = state.session_id,
-            agent = state.agent_info,
-            busy = state.prompt_in_flight or state.status == "busy" or state.loading,
             working = working,
             buf = state.buf,
             token = state.token,
             name = state.name,
             harness = state.harness,
-            cmd = state.cmd,
             title = state.session_title,
+            read_only = state.read_only,
+            parent_token = state.parent_token,
+            parent_address = state.parent_address,
+            background = background,
+            subagent_state = state.subagent_state,
+            requires_action = state.status == "requires_action" or state.subagent_state == "requires_action",
+            failed = state.status == "error" or state.status == "dead",
+            exit_failed = state.exit_failed,
+            replayed = state.replayed,
+            questions = elicitation().summary(state),
+        }
+    end
+
+    function M.info()
+        local model_opt = model_option()
+        local effort_opt = reasoning_option()
+        local children = 0
+        for _, child in pairs(state.children or {}) do
+            local info = type(child) == "table" and type(child.agent_info) == "function" and child.agent_info() or nil
+            if info and info.status ~= "dead" and info.status ~= "error" then children = children + 1 end
+        end
+        return vim.tbl_extend("force", M.agent_info(), {
+            conn = state.conn,
+            turn = state.turn,
+            editor = state.editor,
+            agent = state.agent_info,
+            busy = state.prompt_in_flight or state.status == "busy" or state.loading,
+            cmd = state.cmd,
             session_title = state.session_title,
             cwd = state.cwd,
             root = state.root,
-            read_only = state.read_only,
             parent_session_id = state.parent_session_id,
-            parent_token = state.parent_token,
-            parent_address = state.parent_address,
             model = model_opt and model_opt.currentValue or nil,
             model_label = model_opt and option_label(model_opt) or nil,
             effort = effort_opt and effort_opt.currentValue or nil,
             effort_label = effort_opt and option_label(effort_opt) or nil,
             show_diffs = config.show_edit_diffs(),
             depth = state.depth or 0,
-            background = background,
             children = children,
             subagents = builtin_subagents(),
             usage = state.usage,
-            subagent_state = state.subagent_state,
-            requires_action = state.status == "requires_action" or state.subagent_state == "requires_action",
-            failed = state.status == "error" or state.status == "dead",
             phase = state.activity,
             queue = #(state.prompt_queue or {}),
             steering = steering.count(state.prompt_queue),
-            questions = elicitation().summary(state),
             turn_seq = state.turn_seq,
             updated_at = state.updated_at,
             started_at = state.started_at,
-        }
+        })
     end
 
     function M.focus(focus)
@@ -5439,7 +5435,10 @@ local function new_session(on_wipe, on_sessions)
                 sync_editability(buf)
                 sync_rule(buf)
                 sync_winbar(buf)
-                if vim.api.nvim_get_current_buf() == buf then regions.setup_window(vim.api.nvim_get_current_win()) end
+                if ev.event == "BufWinEnter" and vim.api.nvim_get_current_buf() == buf then
+                    state.host_win = vim.api.nvim_get_current_win()
+                    view().setup_window(state.host_win)
+                end
                 if state.render_dirty then M.schedule_render() end
             end,
         })

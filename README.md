@@ -17,6 +17,14 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Press `K` on a system notification, session message, tool call, or compaction indicator to see its full details. Press `K` again to focus the preview and `q` to close it.
 - Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
+## Working with agents
+
+Coterie opens up to three ACP windows per tab, including the main chat. Additional named workers keep running in hidden buffers. Workers launched from a hidden buffer and built-in subagents start hidden too. Manual splits are unrestricted.
+
+Use `:Acp agent <Tab>` to complete an agent name or buffer number. The menu shows the harness and current activity. `:Acp agent reviewer` focuses a visible reviewer or reuses a worker window for a hidden one. The previous worker keeps running. The parent winbar shows the agent count or a notice such as `reviewer asks` or `reviewer failed`.
+
+`:Acp agents` prints a plain list of buffer numbers, names, harnesses and states. Use `:b 12` to open a buffer in the current window or `:sbuffer 12` to split it yourself.
+
 ## Harness configuration
 Set `vim.g.coterie` to a map of harness names to command strings, argument lists, or tables with `cmd` and optional `client_meta` fields.
 
@@ -80,7 +88,7 @@ The CLI reads those environment variables by default, so inside a coterie sessio
 
 The CLI output is the same text returned by the MCP tools. It exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list.
 
-`send` and `ask` use the same steering and queue behavior as the chat buffer. `send` returns immediately and reports whether the message was sent, is being steered, or was queued. `ask` waits for the turn that receives the message to finish. `launch` returns once the worker opens, and `wait` waits for workers to become idle.
+`send` and `ask` use the same steering and queue behavior as the chat buffer. `send` returns immediately and reports whether the message was sent, is being steered, or was queued. `ask` waits for the turn that receives the message to finish. `launch` reports whether the worker started in a split or a hidden buffer, and `wait` waits for workers to become idle.
 
 `set-model NAME MODEL` and the MCP tool `set_agent_model` (with `name` and `model`) match a model name or ID against the target's advertised ACP choices. Both send the request immediately, including during an active turn, and keep the existing session. The harness decides when to switch. A confirmed setting can still apply only to the next turn.
 

@@ -1,6 +1,7 @@
 local config = require "acp.config"
 local history = require "acp.history"
 local session_mod = require "acp.session"
+local agents = require "acp.agents"
 
 local M = {}
 local sessions = {}
@@ -151,20 +152,18 @@ local function spawn_worker(name, harness, opts)
         model = opts.model,
         effort = opts.effort,
         parent_address = opts.caller_address,
+        parent_token = opts.caller and opts.caller.token,
         show = false,
         focus = false,
         on_ready = function() remember_harness_options(controller, harness) end,
     }
     if not ok then
         named_sessions[name] = nil
-        remove_session(controller)
+        controller.close()
         return nil, "Could not start the ACP worker."
     end
-    if #vim.api.nvim_list_uis() > 0 then
-        controller.open_split { focus = false }
-    else
-        controller.buffer()
-    end
+    local anchor = agents.split_target(opts.caller)
+    if anchor then controller.open_split { win = anchor, focus = false } end
     local prompt = opts.prompt
     if type(prompt) == "string" and prompt ~= "" then
         if type(opts.caller_address) == "string" and opts.caller_address ~= "" then
@@ -179,6 +178,10 @@ local function selected()
     last = session_at(vim.api.nvim_get_current_buf()) or last or add_session()
     return last
 end
+
+function M.complete_agent(lead) return agents.complete(sessions, lead) end
+function M.list_agents() return agents.list(sessions) end
+function M.switch_agent(name) return agents.switch(sessions, name) end
 
 -- Items come in two shapes: history records (updatedAt is epoch seconds,
 -- harness/cwd present) and raw session/list items (updatedAt is an ISO
@@ -426,6 +429,18 @@ end
 local events = require "acp.events"
 local uv = vim.uv or vim.loop
 
+local refresh_pending = false
+local function refresh_agents()
+    if refresh_pending then return end
+    refresh_pending = true
+    vim.schedule(function()
+        refresh_pending = false
+        agents.refresh(sessions)
+    end)
+end
+
+events.on("state_changed", refresh_agents)
+
 local function wait_until(predicate, timeout, callback)
     local finished = false
     local unsubscribe
@@ -518,11 +533,14 @@ function M.mcp_tool(name, args, ctx, respond)
             prompt = args.prompt,
             model = args.model,
             effort = args.effort,
+            caller = caller_info,
             caller_address = session_address(caller_info),
         })
         if not controller then return mcp_result(err or "Could not launch agent.", true) end
         local info = session_info(controller) or {}
-        local text = ("Opened %s (%s) in a Neovim split."):format(tostring(wname), tostring(harness))
+        local visible = info.buf and #vim.fn.win_findbuf(info.buf) > 0
+        local location = visible and "a Neovim split" or "a hidden Neovim buffer"
+        local text = ("Started %s (%s) in %s."):format(wname, harness, location)
         if type(args.model) == "string" and args.model ~= "" then
             text = text .. " Model requested: " .. args.model .. "."
         end
@@ -932,6 +950,12 @@ vim.api.nvim_create_autocmd("BufEnter", {
     callback = function(ev) last = session_at(ev.buf) or last end,
 })
 
+vim.api.nvim_create_autocmd({ "BufWinEnter", "BufWinLeave" }, {
+    group = "acp_sessions",
+    callback = function(ev)
+        if vim.b[ev.buf].acp_session then refresh_agents() end
+    end,
+})
 
 function M.all_sessions() return sessions end
 
@@ -993,7 +1017,7 @@ function M.restore_buffer(buf, entry)
         parent_address = entry.parentAddress,
         show = #vim.fn.win_findbuf(buf) > 0,
         focus = false,
-        resume = { sessionId = entry.sessionId },
+        resume = { sessionId = entry.sessionId, parentAddress = entry.parentAddress },
     }
     if not ok then
         pcall(session.stop)

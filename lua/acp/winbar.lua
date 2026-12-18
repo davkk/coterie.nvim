@@ -134,6 +134,12 @@ function M.render(info, frame_idx)
         local label = waiting > 0 and ("QUESTION +" .. waiting) or "QUESTION"
         badges[#badges + 1] = hl("AcpWinbarQuestion", label)
     end
+    if info.agent_alert then
+        badges[#badges + 1] = hl("AcpWinbarQuestion", info.agent_alert)
+    elseif (info.agent_count or 0) > 0 then
+        local label = info.agent_count == 1 and "1 agent" or (info.agent_count .. " agents")
+        badges[#badges + 1] = hl("AcpWinbarQueue", label)
+    end
     local steer = tonumber(info.steer) or 0
     local queued = tonumber(info.queued) or 0
     local queue = math.max(0, queued - steer)

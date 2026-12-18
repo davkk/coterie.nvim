@@ -16,7 +16,7 @@ local function usage()
         "  wait [name...] [--any] [--timeout N] Wait for agents to become idle",
         "  read <name> [--all]                Read the latest reply or full transcript",
         "  list                               List live agents",
-        "  stop <name>                        Stop an agent and close its split",
+        "  stop <name>                        Stop an agent and close its buffer",
         "",
         "Options:",
         "  --socket <addr>   Neovim socket (default: $COTERIE_RPC_SOCKET, then $NVIM)",
