@@ -43,14 +43,41 @@ local function status(info)
     return "idle"
 end
 
+function M.display_name(name)
+    name = vim.trim((name:gsub("%s+", " ")))
+    if vim.fn.strchars(name) > 40 then return vim.fn.strcharpart(name, 0, 37) .. "..." end
+    return name
+end
+
+function M.linked_session(state, block)
+    if not block or not state.connection then return end
+    local id, direction
+    if block.kind == "session_message" then
+        if type(block.sender) == "string" and block.sender ~= state.session_id then
+            id, direction = block.sender, "from"
+        end
+        if type(block.recipient) == "string" and block.recipient ~= state.session_id then
+            if id then return end
+            id, direction = block.recipient, "to"
+        end
+    elseif block.kind == "tool" and type(block.content) == "table" then
+        for _, item in ipairs(block.content) do
+            if type(item) == "table" and item.type == "session" and item.sessionId ~= state.session_id then
+                if id and id ~= item.sessionId then return end
+                id = item.sessionId
+            end
+        end
+    end
+    local peer = state.connection.views[id]
+    if peer and peer.state.buf then return peer.state, direction end
+end
+
 local function entries(sessions)
     local out = {}
     for _, session in ipairs(sessions) do
         local info = session.agent_info()
         if info.buf and api.nvim_buf_is_valid(info.buf) and (info.status ~= "dead" or info.exit_failed) then
-            local name = info.name or info.title or info.harness or "agent"
-            name = vim.trim((name:gsub("%s+", " ")))
-            if vim.fn.strchars(name) > 40 then name = vim.fn.strcharpart(name, 0, 37) .. "..." end
+            local name = M.display_name(info.name or info.title or info.harness or "agent")
             local number = tostring(info.buf)
             local word = not info.read_only and not info.failed and info.name or nil
             if not word or word:find("%s") or word:match("^%d+$") then word = number end
