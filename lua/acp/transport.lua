@@ -11,7 +11,8 @@ function M.send_raw(state, msg)
     if not job then return false end
     local ok, encoded = pcall(vim.json.encode, msg)
     if not ok then return false end
-    return vim.fn.chansend(job, encoded .. "\n") > 0
+    local sent, count = pcall(vim.fn.chansend, job, encoded .. "\n")
+    return sent and count > 0
 end
 
 function M.request(state, method, params, on_result)
@@ -22,7 +23,14 @@ function M.request(state, method, params, on_result)
         target.pending = target.pending or {}
         target.pending[id] = on_result
     end
-    M.send_raw(state, { jsonrpc = "2.0", id = id, method = method, params = params })
+    local sent = M.send_raw(state, { jsonrpc = "2.0", id = id, method = method, params = params })
+    if not sent and on_result then
+        vim.schedule(function()
+            if target.pending[id] ~= on_result then return end
+            target.pending[id] = nil
+            on_result({ message = "Could not send " .. method .. " to the ACP agent" })
+        end)
+    end
     return id
 end
 
