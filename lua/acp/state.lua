@@ -60,6 +60,7 @@ function M.new()
         user_rows = {},
         question_rows = {},
         tool_rows = {},
+        message_rows = {},
         tool_fold_ranges = {},
         expanded_tool_runs = {},
         inline_edit = nil,

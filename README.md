@@ -8,6 +8,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
 - Messages sent during an active turn use ACP steering (`_session/steering`) when the agent advertises `_meta.steering.supported` on the initialize result or under `agentCapabilities`. If steering is unavailable or fails, Coterie queues the message for the next turn. Right-aligned winbar indicators show `N steer` / `N queue`, purple `QUESTION` for pending questions, and yellow `EDIT` while editing a message.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
+- Press `K` on a system notification, session message, or tool call to see its full details. Press `K` again to focus the preview and `q` to close it.
 - Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
 ## Harness configuration
