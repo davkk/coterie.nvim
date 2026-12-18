@@ -3050,7 +3050,8 @@ local function new_session(on_wipe, on_sessions)
             model_short = model and (model:match ".*/%s*(.+)$" or model),
             effort = reasoning_label(),
             context = winbar().format_context(state.usage),
-            editing = state.inline_edit ~= nil,
+            editing = state.inline_edit ~= nil
+                and not (state.inline_edit.block and state.inline_edit.block.kind == "question"),
             width = width,
         }
     end
