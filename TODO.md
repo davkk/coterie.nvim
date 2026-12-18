@@ -37,7 +37,7 @@
 - [ ] bring back threads sidebar (we dropped it for now; revisit once core ACP client features are done)
 - [ ] it is not clear that the next save will rewind and resend past message that you hit `i` on
 - [x] make editing a past message obvious: right-aligned yellow `EDIT` in the winbar (the inline cue was removed because it conflicted with the inline question UI)
-- [ ] after compaction: do not show compaction result, just indicator and allow for hover to view full content
+- [x] after compaction: do not show compaction result, just indicator and allow for hover to view full content
 - [ ] annotation/reply to content tool in the ui after selecting any content in output area
 - [ ] I should be able to switch acp server mid convo along with model etc. with the same separator indicator of switch (+ context handoff?)
 - [ ] autocomplete for files? fuzzy find. idk if needed over c-x c-f builtin

@@ -7,6 +7,15 @@ function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 local comment_safe = M.comment_safe
 
 function M.message_preview(block, system_notification)
+    if block.kind == "compactions" then
+        local lines = {}
+        for _, item in ipairs(block.items) do
+            local _, details = M.message_preview(item, system_notification)
+            if #lines > 0 then lines[#lines + 1] = "" end
+            vim.list_extend(lines, details)
+        end
+        return "Compactions", lines
+    end
     local title, body = "System message", block.text or ""
     local fields = {}
     local function field(label, value)
@@ -628,6 +637,26 @@ function M.render_lines(env)
         add_part("message", text)
         parts[#parts].message = block
     end
+    local function add_indicator(label, message)
+        local part = parts[#parts]
+        if not (part and part.indicator) then
+            add_part("indicator", "", nil, false)
+            part = parts[#parts]
+            part.indicator = label
+        elseif message then
+            part.indicator = label .. " " .. part.indicator
+        else
+            part.indicator = part.indicator .. " " .. label
+        end
+        if not message then return end
+        if not part.message then
+            part.message = message
+        elseif part.message.kind == "compactions" then
+            table.insert(part.message.items, 1, message)
+        else
+            part.message = { kind = "compactions", items = { message, part.message } }
+        end
+    end
     local max_total_w = math.max(8, math.min(72, width - 2))
     local table_max_w = math.max(20, width - 2)
     local max_card_w, max_card_h = 5, 2
@@ -748,14 +777,7 @@ function M.render_lines(env)
         elseif block.kind == "indicator" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            local label = "[" .. text .. "]"
-            local previous = parts[#parts]
-            if previous and previous.indicator then
-                previous.indicator = previous.indicator .. " " .. label
-            else
-                add_part(block, "", nil, false)
-                parts[#parts].indicator = label
-            end
+            add_indicator("[" .. text .. "]")
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
@@ -774,14 +796,10 @@ function M.render_lines(env)
             add_message(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "compaction" then
-            local label = "Compaction · " .. tostring(block.status or "updated")
-            if block.error and block.error ~= "" then label = label .. " · " .. tostring(block.error) end
-            label = one_line(label, 300)
-            local text = "<!-- " .. comment_safe(label) .. " -->"
-            if block.summary and block.summary ~= "" then
-                text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.summary), table_max_w)
-            end
-            add_message(block, text)
+            local label = "Compaction " .. one_line(block.status, 40)
+            if block.status == "in_progress" then label = "Compacting..." end
+            if block.status == "completed" then label = "Compacted" end
+            add_indicator("[" .. label .. "]", block)
             prev_tool = false
         elseif block.kind == "session_message" then
             local header = "<!-- Session message"
