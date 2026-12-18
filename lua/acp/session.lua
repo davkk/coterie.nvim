@@ -3319,7 +3319,7 @@ local function new_session(on_wipe, on_sessions)
         local streaming = stream and stream.target == segment and not state.render_dirty and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
         if streaming then
-            local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
+            local lines = vim.split(render().agent_text(segment), "\n", { plain = true })
             patch_lines(buf, stream.first, stream.last, lines, before_write)
             regions.resize(state, stream, stream.first + #lines)
             if edit then edit.first = edit.range.first end
