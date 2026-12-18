@@ -278,6 +278,33 @@ local function normalize_property(key, raw, required)
     return field
 end
 
+local function note_parent(field)
+    if field.required or field.type ~= "string" or field.options then return end
+    local meta = field.raw._meta
+    if type(meta) == "table" then
+        for _, tag in pairs(meta) do
+            if type(tag) == "table" and tag.role == "user_note" then return tag.questionId end
+        end
+    end
+    if field.title == "Additional answer or note" then return field.key:match "^(.+)_note%d*$" end
+end
+
+local function group_questions(fields)
+    local choices, questions = {}, {}
+    for _, field in ipairs(fields) do
+        if field.options then choices[field.key] = field end
+    end
+    for _, field in ipairs(fields) do
+        local parent = choices[note_parent(field)]
+        if parent and not parent.note then
+            parent.note = field
+        else
+            questions[#questions + 1] = field
+        end
+    end
+    return questions
+end
+
 function M.normalize(params)
     if type(params) ~= "table" then return nil, "malformed elicitation params" end
     if params.mode ~= "form" then
@@ -336,7 +363,7 @@ function M.normalize(params)
         end
     end
     local message = type(params.message) == "string" and params.message or ""
-    return { message = message, fields = fields, skipped = skipped }
+    return { message = message, fields = group_questions(fields), skipped = skipped }
 end
 
 local function default_text(field)
@@ -413,6 +440,12 @@ local function render_answer_hint(field)
     return nil
 end
 
+local function input_line(field, label)
+    local hint = render_answer_hint(field)
+    if hint then label = label .. " (" .. hint .. ")" end
+    return label .. ": " .. default_text(field)
+end
+
 function M.render(doc, _context)
     local lines, answer_rows = {}, {}
     for index, field in ipairs(doc.fields or {}) do
@@ -432,15 +465,13 @@ function M.render(doc, _context)
                 if first_option_row == nil then first_option_row = #lines end
             end
             answer_rows[field.key] = first_option_row
-        else
-            local hint = render_answer_hint(field)
-            local answer_line
-            if hint and hint ~= "" then
-                answer_line = "Answer (" .. hint .. "): " .. default_text(field)
-            else
-                answer_line = "Answer: " .. default_text(field)
+            if field.note then
+                if field.note.description then lines[#lines + 1] = one_line(field.note.description) end
+                lines[#lines + 1] = input_line(field.note, "Note")
+                answer_rows[field.note.key] = #lines
             end
-            lines[#lines + 1] = answer_line
+        else
+            lines[#lines + 1] = input_line(field, "Answer")
             answer_rows[field.key] = #lines
         end
         if index < #doc.fields then lines[#lines + 1] = "" end
@@ -640,6 +671,13 @@ local function read_block(field, block)
             sel.answer_text = vim.trim(answer)
             sel.answer_row = line.row
         end
+        if field.note then
+            local note = line.text:match "^%s*Note:%s*(.*)$" or line.text:match "^%s*Note %b():%s*(.*)$"
+            if note then
+                sel.note_text = vim.trim(note)
+                sel.note_row = line.row
+            end
+        end
     end
     return sel
 end
@@ -737,6 +775,14 @@ local function parse_content(fields, blocks, content)
         else
             assignments, errs = resolve_answer(field, block, sel)
         end
+        if field.note and sel.note_text and sel.note_text ~= "" then
+            local value, err = validate_string_value(field.note, sel.note_text)
+            if err then
+                errs[#errs + 1] = choice_error(field.note, sel.note_row, err)
+            else
+                add_assignment(assignments, field.note.key, value)
+            end
+        end
         for _, err in ipairs(errs) do
             errors[#errors + 1] = err
         end
@@ -749,14 +795,10 @@ local function parse_content(fields, blocks, content)
     return errors
 end
 
-local function is_question_header(line)
-    return line:match "^%d+%.%s+%*%*" or line:match "^%-%s+%[[ xX]%]%s+%*%*" or false
-end
-
 function M.parse(doc, lines)
     local blocks = {}
     for i, line in ipairs(lines or {}) do
-        if is_question_header(line) then
+        if line:match "^%d+%.%s+%*%*" then
             blocks[#blocks + 1] = { header_row = i, lines = {} }
         elseif #blocks > 0 then
             local block = blocks[#blocks]
@@ -775,7 +817,7 @@ function M.parse(doc, lines)
             {
                 {
                     row = row,
-                    message = ("expected %d question items, found %d checklist items"):format(#fields, #blocks),
+                    message = ("expected %d question headings, found %d"):format(#fields, #blocks),
                 },
             }
     end
@@ -794,15 +836,22 @@ local function build_context(opts, record)
     if not agent_name or agent_name == "" then agent_name = ctx.harness or "agent" end
     local session = ctx.name or ctx.session_title or ctx.session_id or ctx.token
     local parts = { tostring(agent_name) }
-    if ctx.harness and tostring(ctx.harness) ~= "" and tostring(ctx.harness) ~= tostring(agent_name) then
-        parts[#parts + 1] = tostring(ctx.harness)
-    end
+    local harness = tostring(ctx.harness or "")
+    if harness ~= "" and harness:lower() ~= parts[1]:lower() then parts[#parts + 1] = harness end
     if session and tostring(session) ~= "" then parts[#parts + 1] = tostring(session) end
+    local message = one_line(record.message)
+    local summary = message:gsub(" %(%+%d+ more%)$", "")
+    for _, field in ipairs(record.doc.fields) do
+        if summary == one_line(field.title) then
+            message = ""
+            break
+        end
+    end
     return {
         identity = table.concat(parts, " · "),
         token = ctx.token,
         session = session and tostring(session) or "",
-        message = record.message or "",
+        message = message,
     }
 end
 
