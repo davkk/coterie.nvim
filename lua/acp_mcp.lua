@@ -54,6 +54,19 @@ M.tools = {
         },
     },
     {
+        name = "set_agent_model",
+        description = "Request a model change in a running ACP session, even during an active turn. Reports confirmation when available. The harness controls when the model takes effect.",
+        inputSchema = {
+            type = "object",
+            properties = {
+                name = { type = "string", description = "Target agent name, session id, or token." },
+                model = { type = "string", description = "Model name or id matched against the harness's advertised choices." },
+            },
+            required = { "name", "model" },
+            additionalProperties = false,
+        },
+    },
+    {
         name = "send_agent",
         description = "Send a task or reply by agent name or session id without waiting for a reply. Steers an active turn when supported and queues the message if steering is unavailable. Sender identity is attached automatically.",
         inputSchema = {
@@ -170,6 +183,7 @@ local function jsonrpc_response(msg, ctx)
                 "The nvim_agent MCP tools manage named ACP sessions in Neovim splits.",
                 "Use list_harnesses to inspect configured harnesses and known model/effort choices;",
                 "launch_agent_ui spawns a named worker with optional model and effort;",
+                "set_agent_model requests a model change in a running session;",
                 "send_agent and ask_agent message any agent by name or session id;",
                 "wait_agent, read_agent, list_agents, and stop_agent manage work.",
             }, " "),
