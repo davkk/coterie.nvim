@@ -1,0 +1,106 @@
+local api = vim.api
+local ns = api.nvim_create_namespace "acp_regions"
+local M = {}
+
+-- Rows are zero-based, end-exclusive. Keep a snapshot for on_lines, which
+-- describes the old range after Neovim has already moved the extmarks.
+function M.at(state, row, kind)
+    local ranges = state.regions
+    local lo, hi = 1, #ranges
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local range = ranges[mid]
+        if row <= range.first then
+            hi = mid - 1
+        elseif row > range.last then
+            lo = mid + 1
+        else
+            if not kind or range.kind == kind then return range end
+            return nil
+        end
+    end
+end
+
+function M.target(state, row, kind)
+    local range = M.at(state, row, kind)
+    return range and range.target
+end
+
+local function mark(buf, range)
+    local opts = { id = range.id, end_row = range.last, end_col = 0, undo_restore = false }
+    if range.kind == "user" then
+        opts.hl_group = "AcpUser"
+        opts.hl_eol = true
+    elseif range.kind == "queue" then
+        opts.hl_group = "AcpHint"
+        opts.priority = 200
+    end
+    range.id = api.nvim_buf_set_extmark(buf, ns, range.first, 0, opts)
+end
+
+local function sync(range)
+    if range.kind == "question" then
+        range.target.first, range.target.last = range.first, range.last
+    elseif range.kind == "cards" then
+        for _, card in ipairs(range.target) do
+            card.top = range.first + card.offset + 1
+            card.line = card.top + 1
+        end
+    end
+end
+
+local function fold_levels(ranges)
+    local levels = {}
+    for _, range in ipairs(ranges) do
+        if range.kind == "tool_summary" then
+            levels[tostring(range.first + 1)] = ">1"
+            for row = range.first + 2, range.last + range.target.hidden do
+                levels[tostring(row)] = 1
+            end
+        end
+    end
+    return levels
+end
+
+function M.set_folds(buf, ranges)
+    vim.b[buf].acp_folds = fold_levels(ranges)
+end
+
+function M.setup_window(win)
+    local opts = vim.wo[win][0]
+    local expr = "get(get(b:, 'acp_folds', {}), v:lnum, 0)"
+    if opts.foldmethod == "expr" and opts.foldexpr == expr then return end
+    opts.foldexpr = expr
+    opts.foldtext = ""
+    opts.foldlevel = 0
+    opts.foldmethod = "expr"
+    opts.foldenable = true
+end
+
+function M.replace(state, ranges)
+    api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
+    state.regions = ranges
+    for _, range in ipairs(ranges) do
+        mark(state.buf, range)
+        sync(range)
+    end
+end
+
+function M.resize(state, range, last)
+    local moved = range.last ~= last
+    range.last = last
+    mark(state.buf, range)
+    sync(range)
+    if not moved then return end
+    -- Only the edited range needs explicit boundary affinity. All subsequent
+    -- messages, including adjacent queue entries, move with their extmarks.
+    for i = range.index + 1, #state.regions do
+        local next_range = state.regions[i]
+        local pos = api.nvim_buf_get_extmark_by_id(state.buf, ns, next_range.id, { details = true })
+        next_range.first, next_range.last = pos[1], pos[3].end_row
+        sync(next_range)
+    end
+    if range.kind ~= "stream" and range.kind ~= "queue" then M.set_folds(state.buf, state.regions) end
+end
+
+return M

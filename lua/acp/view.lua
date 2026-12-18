@@ -1,4 +1,5 @@
 local api = vim.api
+local regions = require "acp.regions"
 
 local M = {}
 
@@ -64,6 +65,19 @@ function M.draft_range(state, ns, buf)
     return start, finish
 end
 
+-- Replace [first, last) without copying the untouched history above it.
+function M.splice(shadow, first, last, lines)
+    local delta = #lines - (last - first)
+    local count = #shadow
+    if delta > 0 then
+        for i = count, last + 1, -1 do shadow[i + delta] = shadow[i] end
+    elseif delta < 0 then
+        for i = last + 1, count do shadow[i + delta] = shadow[i] end
+        for i = count + delta + 1, count do shadow[i] = nil end
+    end
+    for i, line in ipairs(lines) do shadow[first + i] = line end
+end
+
 function M.set_lines(state, buf, first, last, lines)
     local modifiable = vim.bo[buf].modifiable
     local modified = vim.bo[buf].modified
@@ -109,41 +123,28 @@ function M.user_edit_supported(state, block)
     return (conn and conn.job or state.job) ~= nil
 end
 
-function M.row_editable(state, row)
-    if state.rewind_pending then return false end
-    if state.inline_edit then return false end
-    if state.question_rows and state.question_rows[row] then return true end
-    if state.read_only then return false end
-    if state.queue_rows and state.queue_rows[row] then return state.queue_rows[row].steer_state == nil end
-    local block = state.user_rows and state.user_rows[row]
-    if block and M.user_edit_supported(state, block) then return true end
-    return false
+function M.editable_region(state, row)
+    if state.rewind_pending or state.inline_edit then return end
+    local region = regions.at(state, row)
+    if not region then return end
+    if region.kind == "question" then return region end
+    if state.read_only then return end
+    if region.kind == "queue" and region.target.steer_state == nil then return region end
+    if region.kind == "user" and M.user_edit_supported(state, region.target) then return region end
 end
 
 function M.sync_editability(state, ns, buf)
-    if api.nvim_get_current_buf() == buf then
-        local row = api.nvim_win_get_cursor(0)[1]
-        local question_row = state.question_rows and state.question_rows[row] or nil
-        local in_question = question_row ~= nil
-            and (not state.inline_edit or state.inline_edit.block == question_row)
-        local editable = not state.rewind_pending
-            and (
-                in_question
-                or M.in_inline_edit(state, buf)
-                or (
-                    not state.read_only
-                    and (M.draft_has_cursor(state, ns, buf) or M.row_editable(state, row))
-                )
-            )
-        vim.bo[buf].modifiable = editable
-        local start, finish = M.draft_range(state, ns, buf)
-        state.draft_bounds = { start, finish }
-        if not state.inline_edit and not state.rewind_pending then
-            local text = table.concat(api.nvim_buf_get_lines(buf, start, finish, false), "\n")
-            if not text:match "%S" and #(state.attachments or {}) == 0 and vim.bo[buf].modified then
-                vim.bo[buf].modified = false
-            end
-        end
+    if api.nvim_get_current_buf() ~= buf then return end
+    local row = api.nvim_win_get_cursor(0)[1]
+    local start, finish = M.draft_range(state, ns, buf)
+    state.draft_bounds = { start, finish }
+    local draft = not state.read_only and row > start and row <= finish
+    local editable = not state.rewind_pending
+        and (draft or M.in_inline_edit(state, buf) or M.editable_region(state, row) ~= nil)
+    if vim.bo[buf].modifiable ~= editable then vim.bo[buf].modifiable = editable end
+    if not state.inline_edit and not state.rewind_pending and vim.bo[buf].modified and #state.attachments == 0 then
+        local text = table.concat(api.nvim_buf_get_lines(buf, start, finish, false), "\n")
+        if not text:match "%S" then vim.bo[buf].modified = false end
     end
 end
 

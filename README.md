@@ -6,7 +6,9 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
-- Press `i` on a sent prompt with an ACP rewind point, edit it, then use `:w` to replace that turn and discard later conversation history. Restoring the original text automatically cancels the edit. You can also use `:Acp cancel-edit`. `:Acp rewind` removes the selected turn and later turns without resending. Codex keeps file changes and provides rewind points for eligible turn starts after the first prompt.
+- Use normal Neovim commands such as `i`, `o`, or `dw` to edit queued messages and sent prompts with an ACP rewind point. The first change activates `EDIT`. Restoring the original text or running `:Acp cancel-edit` cancels the edit.
+- Use `:w` to update a queued message. **Saving an edited sent prompt replaces that turn and discards later conversation history.** `:Acp rewind` removes the selected turn and later turns without resending. Codex keeps file changes and provides rewind points for eligible turn starts after the first prompt.
+- Use `zo`, `zc`, and `za` to open, close, and toggle tool folds in each window.
 - Messages sent during an active turn use ACP steering (`_session/steering`) when the agent advertises `_meta.steering.supported` on the initialize result or under `agentCapabilities`. If steering is unavailable or fails, Coterie queues the message for the next turn. Right-aligned winbar indicators show `N steer` / `N queue`, purple `QUESTION` for pending questions, and yellow `EDIT` while editing a message.
 - Answer forms inline. With the cursor inside `[ ]`, press `rx` to mark a choice. Type after `Answer:` or the optional `Note:` under a choice list, then use `:w` to submit the form. Each session shows one form at a time. `QUESTION +2` means two more forms are waiting. Submitting, declining (`:Acp question decline`), or cancelling (`:Acp question cancel`) opens the next form in arrival order.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
@@ -29,6 +31,8 @@ vim.g.coterie = {
 `client_meta` is sent as `initialize.params.clientCapabilities._meta` on a new connection. A command launched without a harness name uses that metadata only if its arguments exactly match a single configured harness.
 
 ## Clipboard images
+
+In the draft, use `"+p` or `"+P` to attach an image from the system clipboard. With `clipboard=unnamedplus`, plain `p` and `P` work too. Puts from other registers, such as `"ap`, always use Neovim's normal behavior. You can also map `<Plug>(acp-paste-image)` explicitly.
 
 Neovim's clipboard provider only exposes text through registers; there is no universal API for typed/image clipboard contents. coterie uses the system pasteboard on macOS and Windows, and detects `wl-paste`/`xclip` on Linux/Wayland/X11 (honoring a configured `vim.g.clipboard` paste command when it is one of those tools). If you use another clipboard manager, provide a reader via `vim.g.acp_clipboard_image`:
 
