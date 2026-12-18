@@ -3171,9 +3171,10 @@ local function new_session(on_wipe, on_sessions)
             if part.indicator then indicators[first] = part.indicator end
             if part.message then
                 add("message", part.message, first)
-            elseif part.cards then
-                add("cards", part.cards, first)
-                for _, card in ipairs(part.cards) do
+            elseif part.cards or key == "attachment" then
+                local cards = part.cards or {}
+                add(key == "attachment" and "attachment" or "cards", cards, first)
+                for _, card in ipairs(cards) do
                     card.card = true
                     state.image_cards[#state.image_cards + 1] = card
                 end
@@ -5622,6 +5623,19 @@ local function new_session(on_wipe, on_sessions)
                 end
             end,
         })
+        -- Terminal placements belong to the screen, even when another split has focus.
+        local function hide_images()
+            reset_inline_images()
+            if state.preview and state.preview.img_id then close_preview() end
+        end
+        vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = hide_images })
+        vim.api.nvim_create_autocmd("BufWinLeave", { group = group, buffer = buf, callback = hide_images })
+        vim.api.nvim_create_autocmd("TabEnter", {
+            group = group,
+            callback = function()
+                if vim.fn.bufwinid(buf) ~= -1 then schedule_inline_refresh() end
+            end,
+        })
         vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
             group = group,
             callback = function()
@@ -5661,9 +5675,12 @@ local function new_session(on_wipe, on_sessions)
                 sync_editability(buf)
                 sync_rule(buf)
                 sync_winbar(buf)
-                if ev.event == "BufWinEnter" and vim.api.nvim_get_current_buf() == buf then
-                    state.host_win = vim.api.nvim_get_current_win()
-                    view().setup_window(state.host_win)
+                if ev.event == "BufWinEnter" then
+                    schedule_inline_refresh()
+                    if vim.api.nvim_get_current_buf() == buf then
+                        state.host_win = vim.api.nvim_get_current_win()
+                        view().setup_window(state.host_win)
+                    end
                 end
                 if state.render_dirty then M.schedule_render() end
             end,
