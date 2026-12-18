@@ -3086,6 +3086,8 @@ local function new_session(on_wipe, on_sessions)
 
     sync_rule = function(buf)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
+        -- Virtual lines above the draft make Neovim anchor the pum one row too high.
+        if vim.fn.pumvisible() == 1 then return end
         local start = state.queue_start or draft_range(buf)
         if start >= vim.api.nvim_buf_line_count(buf) then return end
         local virt_lines = { {} }
@@ -5523,19 +5525,31 @@ local function new_session(on_wipe, on_sessions)
                 vim.api.nvim_feedkeys(keys, "in", false)
             end,
         })
+        vim.api.nvim_create_autocmd("CompleteChanged", {
+            group = group,
+            buffer = buf,
+            callback = function()
+                if vim.fn.pumvisible() == 1 then
+                    vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
+                end
+            end,
+        })
         vim.api.nvim_create_autocmd("CompleteDone", {
             group = group,
             buffer = buf,
             callback = function()
                 if not completion_refresh then
                     completion_restore = nil
-                    return
+                else
+                    vim.schedule(function()
+                        if completion_refresh then
+                            completion_refresh = nil
+                            completion_restore = nil
+                        end
+                    end)
                 end
                 vim.schedule(function()
-                    if completion_refresh then
-                        completion_refresh = nil
-                        completion_restore = nil
-                    end
+                    if not closed and vim.api.nvim_buf_is_valid(buf) then sync_rule(buf) end
                 end)
             end,
         })
