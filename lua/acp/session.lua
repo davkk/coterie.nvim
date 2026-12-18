@@ -2874,7 +2874,11 @@ local function new_session(on_wipe, on_sessions)
             vim.keymap.set("n", key, function()
                 local card_row = pending_card_under_cursor()
                 if card_row then
-                    if remove_attachment(card_row.att) then M.render() end
+                    if remove_attachment(card_row.att) then
+                        vim.schedule(function()
+                            if not closed then M.render() end
+                        end)
+                    end
                     return ""
                 end
                 return key
