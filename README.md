@@ -24,7 +24,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 Coterie opens up to three ACP windows per tab, including the main chat. Additional named workers keep running in hidden buffers. Workers launched from a hidden buffer and built-in subagents start hidden too. Manual splits are unrestricted.
 
-Press `gf` or `gd` anywhere in a session message to open the other agent. The header shows its name and buffer number. Both keys also work on tool calls that link to a single agent.
+Session headers and tool calls that link to a single agent show its `acp://` buffer name. Place the cursor on that name and press `gf` to open it in the current window or `Ctrl-W f` to open it in a split.
 
 Use `:Acp agent <Tab>` to complete an agent name or buffer number. The menu shows the harness and current activity. `:Acp agent reviewer` focuses a visible reviewer or reuses a worker window for a hidden one. The previous worker keeps running. The parent winbar shows the agent count or a notice such as `reviewer asks` or `reviewer failed`.
 

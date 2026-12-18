@@ -1195,10 +1195,10 @@ local function new_session(on_wipe, on_sessions)
         return line .. suffix
     end
 
-    local function tool_line(block, full)
-        local max_cols = math.max(20, rule_width() - 9)
-        local summary = tool_summary(block, full and nil or max_cols, true)
-        return "<!-- " .. summary .. " -->"
+    local function tool_line(block, buffer)
+        local link = buffer and (" · " .. buffer) or ""
+        local max_cols = math.max(20, rule_width() - 9 - vim.api.nvim_strwidth(link))
+        return "<!-- " .. tool_summary(block, max_cols, true) .. link .. " -->"
     end
 
     local function tool_diff_block(block)
@@ -2744,13 +2744,6 @@ local function new_session(on_wipe, on_sessions)
                 end
                 return M.paste_image() and "" or key
             end, vim.tbl_extend("force", opts, { expr = true, desc = "acp: attach clipboard image or paste" }))
-        end
-        for _, key in ipairs { "gf", "gd" } do
-            vim.keymap.set("n", key, function()
-                local peer = require("acp.agents").linked_session(state, preview_at_cursor())
-                if peer then return "<Cmd>Acp agent " .. peer.buf .. "<CR>" end
-                return key
-            end, vim.tbl_extend("force", expr, { desc = "acp: follow a linked agent or use native " .. key }))
         end
         vim.keymap.set(
             "n",

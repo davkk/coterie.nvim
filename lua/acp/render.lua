@@ -9,7 +9,8 @@ local function session_message_header(state, block)
     local peer, direction = agents.linked_session(state, block)
     if peer then
         local name = agents.display_name(peer.name or peer.session_title or peer.subagent_description or "agent")
-        return ("<!-- Session message · %s %s (#%d) -->"):format(direction, comment_safe(name), peer.buf)
+        local buffer = vim.api.nvim_buf_get_name(peer.buf)
+        return ("<!-- Session message · %s %s · %s -->"):format(direction, comment_safe(name), buffer)
     end
     local header = "<!-- Session message"
     local function endpoint(direction, id)
@@ -616,7 +617,8 @@ function M.render_lines(env)
                 }, "<!-- " .. comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
                 gap = false
             end
-            local line = tool_line(block)
+            local peer = agents.linked_session(state, block)
+            local line = tool_line(block, peer and vim.api.nvim_buf_get_name(peer.buf))
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
                 line = line:gsub("^<!%-%-%s*", "<!-- " .. short_session_id(scope_name) .. " · ", 1)
