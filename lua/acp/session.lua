@@ -56,6 +56,11 @@ local function sync_row_decorations(state, buf)
     end
 end
 
+local function edit_restored(edit, submitted_text)
+    if edit.block and edit.block.kind == "question" then return false end
+    return edit.original == submitted_text or edit.original == table.concat(edit.lines, "\n")
+end
+
 local function new_session(on_wipe, on_sessions)
     local M = {}
     local uv = vim.uv or vim.loop
@@ -897,7 +902,6 @@ local function new_session(on_wipe, on_sessions)
         return value
     end
 
-    -- Builtin subagent launches arrive as tool calls (Cursor "Task", Claude "Agent", OpenCode "task").
     tool_subagent = function(block)
         local raw = type(block.rawInput) == "table" and block.rawInput or {}
         local block_meta = type(block._meta) == "table" and block._meta or {}
@@ -1497,8 +1501,11 @@ local function new_session(on_wipe, on_sessions)
         local update = params and params.update
         if type(update) ~= "table" then return end
         if params.sessionId ~= state.session_id then return end
-        if state.rewind_pending then return end
         local kind = update.sessionUpdate
+        if kind == "session_rewound" then
+            if state.rewind_pending then state.rewind_pending.rewound_to = update.cursorId end
+            return
+        end
 
         if kind == "user_message_chunk" then
             close_agent_blocks()
@@ -1756,13 +1763,8 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "prompt_suggestions_update" then
             state.prompt_suggestions = update.suggestions
         elseif kind == "cursor_update" then
-            state.cursors = state.cursors or {}
-            if update.cursorId then
-                local cursor = state.cursors[update.cursorId] or {}
-                if update.anchor ~= nil then cursor.anchor = update.anchor end
-                if update.capabilities ~= nil then cursor.capabilities = update.capabilities end
-                state.cursors[update.cursorId] = cursor
-            end
+            rewind.update_cursor(state, update)
+            sync_editability(state.buf)
         elseif kind ~= nil then
             local summary = one_line(json_text(update), 240)
             table.insert(state.blocks, {
@@ -2422,6 +2424,7 @@ local function new_session(on_wipe, on_sessions)
         if edit.first then
             edit.lines = vim.api.nvim_buf_get_lines(buf, edit.first, edit.first + new_nlines, false)
         end
+        if edit_restored(edit) then return cancel_inline_edit() end
         state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
         M.render()
         local first, last = inline_range()
@@ -2509,6 +2512,7 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
+        if edit_restored(edit, text) then return cancel_inline_edit() end
         local attachments = edit.attachments
         if not text:match "%S" and #(attachments or {}) == 0 then return end
         if edit.queue_item then
@@ -2546,6 +2550,7 @@ local function new_session(on_wipe, on_sessions)
         if state.rewind_pending then return end
         local edit = state.inline_edit
         if not edit then return end
+        if in_inline_edit(state.buf) and vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
         if edit.block and edit.block.kind == "question" and state.buf and vim.api.nvim_buf_is_valid(state.buf) then
             local first, last = inline_range()
             if first and last and last > first then
@@ -4160,11 +4165,13 @@ local function new_session(on_wipe, on_sessions)
         state.plan_block = nil
         set_activity "thinking"
         emit_turn_config_separators()
-        for _, item in ipairs(items) do
+        for i, item in ipairs(items) do
             if type(item) == "table" then item.delivered = true end
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
-            table.insert(state.blocks, { kind = "user", text = text or "", attachments = attachments, local_prompt = true })
+            local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
+            if i == 1 then state.turn_prompt = block end
+            table.insert(state.blocks, block)
         end
         local prompt = steering.prompt_content(items)
         M.schedule_render()
@@ -4172,6 +4179,7 @@ local function new_session(on_wipe, on_sessions)
             sessionId = state.session_id,
             prompt = prompt,
         }, function(err, result)
+            state.turn_prompt = nil
             machine().dispatch(state, "prompt_done")
             local tail = state.blocks[#state.blocks]
             if tail and tail.kind == "agent" then tail.closed = true end
@@ -4318,8 +4326,10 @@ local function new_session(on_wipe, on_sessions)
     local function can_rewind(target)
         if not target then
             vim.notify("ACP: place the cursor on a sent message", vim.log.levels.WARN)
-        elseif not rewind.supported(state.cmd, state.agent_capabilities) then
-            vim.notify("ACP: the connected agent does not support history rewrites", vim.log.levels.WARN)
+        elseif state.read_only then
+            vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
+        elseif not target.rewind_cursor then
+            vim.notify("ACP: the agent provided no rewind point for this message", vim.log.levels.WARN)
         elseif state.rewind_pending then
             vim.notify("ACP: a rewind is already in progress", vim.log.levels.WARN)
         else
@@ -4329,10 +4339,6 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.edit_turn(target)
-        if state.read_only then
-            vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
-            return false
-        end
         if not can_rewind(target) then return false end
         if not transport_job() or not state.session_id then
             vim.notify("ACP: no active session", vim.log.levels.WARN)
@@ -4384,70 +4390,39 @@ local function new_session(on_wipe, on_sessions)
 
     function M.rewind_from(target, on_success)
         if not can_rewind(target) then return end
-        if state.inline_edit and not on_success then
-            state.inline_edit = nil
-            M.render()
-        end
         if state.status ~= "ready" or state.prompt_in_flight or #state.prompt_queue > 0 then
             vim.notify("ACP: wait for the current turn and queue to finish before rewinding", vim.log.levels.WARN)
             return
         end
-        local prompts, position, ordinal = {}, nil, nil
-        for i, block in ipairs(state.blocks) do
-            if block.kind == "user" and not system_notification(block) then
-                prompts[#prompts + 1] = block.text
-                if block == target then
-                    position, ordinal = i, #prompts
-                end
-            end
-        end
-        if not position then return end
-        local token = {}
+        if not transport_job() or not state.session_id then return end
+        if system_notification(target) or not vim.list_contains(state.blocks, target) then return end
+        local token = { cursor_id = target.rewind_cursor }
         state.rewind_pending = token
         machine().dispatch(state, "rewind_start")
         if vim.api.nvim_get_mode().mode:match "^[iR]" then vim.cmd "stopinsert" end
         sync_editability(state.buf)
         set_activity "rewinding"
-        local finished = false
-        local finish
-        local timer = vim.uv.new_timer()
-        token.timer = timer
-        timer:start(
-            90000,
-            0,
-            vim.schedule_wrap(function()
-                if state.rewind_pending ~= token then return end
-                finish "rewind timed out"
-            end)
-        )
-        finish = function(err)
-            if finished then return end
-            finished = true
-            if token.timer then
-                pcall(token.timer.stop, token.timer)
-                pcall(token.timer.close, token.timer)
-                token.timer = nil
-            end
-            if state.rewind_pending == token then state.rewind_pending = nil end
+        local timer
+        local function finish(err)
+            if state.rewind_pending ~= token then return end
+            if not timer:is_closing() then timer:close() end
+            state.rewind_pending = nil
             machine().dispatch(state, "rewind_done")
             set_activity(nil)
             sync_editability(state.buf)
             if err then vim.notify("ACP: " .. err, vim.log.levels.WARN) end
         end
-        rewind.rewrite(state.cmd, state.cwd, state.session_id, prompts, ordinal, function(info, err)
-            if state.rewind_pending ~= token or not vim.api.nvim_buf_is_valid(state.buf) then return end
-            if not info then
-                finish(err)
-                return
+        timer = vim.defer_fn(function() finish "rewind timed out" end, 90000)
+        request("session/rewind", { sessionId = state.session_id, cursorId = token.cursor_id }, function(err, result)
+            if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
+            if err then return finish(type(err) == "table" and err.message or json_text(err)) end
+            if not result then return finish "rewind failed" end
+            if token.rewound_to and token.rewound_to ~= token.cursor_id then
+                return finish "the agent rewound to a different cursor. Reload the session"
             end
-            for i = #state.blocks, position, -1 do
-                state.blocks[i] = nil
-            end
-            state.plan_block = nil
-            state.tools = {}
-                state.inline_edit = nil
+            if not rewind.truncate(state, target) then return finish "history changed. Reload the session" end
+            state.inline_edit = nil
             finish()
-            machine().dispatch(state, "rewind_done")
             local undolevels = vim.bo[state.buf].undolevels
             vim.bo[state.buf].undolevels = -1
             if on_success then on_success() end
@@ -4493,12 +4468,7 @@ local function new_session(on_wipe, on_sessions)
             local raw = type(result) == "table" and type(result.sessions) == "table" and result.sessions or {}
             local items = {}
             for _, item in ipairs(raw) do
-                local meta = type(item) == "table" and type(item._meta) == "table" and item._meta or nil
-                if
-                    type(item) == "table"
-                    and type(item.sessionId) == "string"
-                    and not (meta and meta["opencode/child-session"])
-                then
+                if type(item) == "table" and type(item.sessionId) == "string" then
                     items[#items + 1] = item
                 end
             end
@@ -4546,6 +4516,8 @@ local function new_session(on_wipe, on_sessions)
 
         clear_all_images()
         state.blocks = {}
+        state.cursors = {}
+        state.turn_prompt = nil
         state.tools = {}
         state.plan_block = nil
         state.config_options = {}
@@ -4749,6 +4721,8 @@ local function new_session(on_wipe, on_sessions)
         state.inline_edit = nil
         state.rewind_pending = nil
         state.blocks = {}
+        state.cursors = {}
+        state.turn_prompt = nil
         state.tools = {}
         state.pending = {}
         state.next_id = 0
@@ -4865,6 +4839,7 @@ local function new_session(on_wipe, on_sessions)
                     notices = vim.empty_dict(),
                     promptSuggestions = vim.empty_dict(),
                     cursors = vim.empty_dict(),
+                    rewind = vim.empty_dict(),
                 },
                 subagents = vim.empty_dict(),
                 plan = vim.empty_dict(),
@@ -5603,7 +5578,7 @@ local function new_session(on_wipe, on_sessions)
                 }
             end
             local block = state.user_rows[row]
-            if block and view().user_edit_supported(state) then
+            if block and view().user_edit_supported(state, block) then
                 local raw = vim.split(block.text or "", "\n", { plain = true })
                 local start = map_range_start(state.user_rows, row, block)
                 return {
@@ -5648,6 +5623,7 @@ local function new_session(on_wipe, on_sessions)
                 nlines = new_count,
                 attachments = clone_attachments(info.target.attachments),
                 original = info.target.text or "",
+                changed = true,
                 undo_floor = state.last_undo_seq or math.max(0, undo_sequence(buf) - 1),
                 first = start,
                 render_first = start,
@@ -5895,6 +5871,7 @@ local function new_session(on_wipe, on_sessions)
                     end
                     return
                 end
+                edit.changed = true
                 if last <= rs then
                     if first == rs and last == rs then
                         edit.nlines = math.max(0, count + delta)
@@ -5946,6 +5923,7 @@ local function new_session(on_wipe, on_sessions)
                         local first, last = inline_range()
                         edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
                     end
+                    if edit.changed and edit_restored(edit) then return cancel_inline_edit() end
                 end
                 local start = draft_range(buf)
                 local buffer_transcript = vim.api.nvim_buf_get_lines(buf, 0, start, false)

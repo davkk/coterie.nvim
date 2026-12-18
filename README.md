@@ -6,6 +6,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
+- Press `i` on a sent prompt with an ACP rewind point, edit it, then use `:w` to replace that turn and discard later conversation history. Restoring the original text automatically cancels the edit. You can also use `:Acp cancel-edit`. `:Acp rewind` removes the selected turn and later turns without resending. Codex keeps file changes and provides rewind points for eligible turn starts after the first prompt.
 - Messages sent during an active turn use ACP steering (`_session/steering`) when the agent advertises `_meta.steering.supported` on the initialize result or under `agentCapabilities`. If steering is unavailable or fails, Coterie queues the message for the next turn. Right-aligned winbar indicators show `N steer` / `N queue`, purple `QUESTION` for pending questions, and yellow `EDIT` while editing a message.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
 - Press `K` on a system notification, session message, or tool call to see its full details. Press `K` again to focus the preview and `q` to close it.
