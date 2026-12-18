@@ -3020,6 +3020,7 @@ local function new_session(on_wipe, on_sessions)
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
+        local question_mgr = state._question_manager
         local kind = "idle"
         if state.loading or state.status == "loading" or state.status == "starting" then
             kind = "loading"
@@ -3027,24 +3028,14 @@ local function new_session(on_wipe, on_sessions)
             kind = "thinking"
         elseif state.activity then
             kind = "working"
-        elseif queued > 0 then
-            kind = "queued"
-        end
-        local status_text = nil
-        if steered > 0 and steered == queued then
-            status_text = ("%d steer"):format(steered)
-        elseif steered > 0 then
-            status_text = ("%d steer, %d queue"):format(steered, queued - steered)
-        elseif queued > 0 then
-            status_text = ("%d queue"):format(queued)
         end
         local model = option_label(model_option())
         return {
             activity = kind,
-            status = status_text,
             subagents = active_subagent_note(),
             queued = queued,
             steer = steered,
+            question = question_mgr and question_mgr.active and true or false,
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
