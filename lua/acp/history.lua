@@ -9,6 +9,7 @@
 -- (last writer still wins within the read-write window).
 
 local M = {}
+local uv = vim.uv or vim.loop
 
 local MAX_ENTRIES = 500
 
@@ -106,18 +107,20 @@ local function load()
     return out, false
 end
 
-local function write_all(path, list)
-    local dir = vim.fs.dirname(path)
-    if dir and dir ~= "" then vim.fn.mkdir(dir, "p") end
-    local tmp = path .. ".tmp"
-    local file = assert(io.open(tmp, "w"))
-    file:write(vim.json.encode(list))
-    file:close()
-    local ok, err = os.rename(tmp, path)
-    if not ok then
-        os.remove(tmp)
-        error("could not replace " .. path .. ": " .. tostring(err))
+function M.write_file(template, data, destination)
+    local fd, path = uv.fs_mkstemp(template)
+    assert(fd, path)
+    local written, err = uv.fs_write(fd, data, 0)
+    local closed, close_err = uv.fs_close(fd)
+    if written ~= #data or not closed then
+        uv.fs_unlink(path)
+        error(err or close_err or "incomplete write to " .. path)
     end
+    if not destination then return path end
+    local renamed, rename_err = uv.fs_rename(path, destination)
+    if renamed then return destination end
+    uv.fs_unlink(path)
+    error(rename_err)
 end
 
 local function merge_into(list, entry)
@@ -184,7 +187,9 @@ function M.record_many(entries)
         while #list > MAX_ENTRIES do
             table.remove(list)
         end
-        write_all(path, list)
+        local dir = vim.fs.dirname(path)
+        if dir and dir ~= "" then vim.fn.mkdir(dir, "p") end
+        M.write_file(path .. ".tmp-XXXXXX", vim.json.encode(list), path)
     end)
     if not ok then
         if not warned then

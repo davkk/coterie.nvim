@@ -4288,24 +4288,28 @@ local function new_session(on_wipe, on_sessions)
         end
         local id = type(target) == "table" and target.sessionId or target
         if type(id) ~= "string" or id == "" then return false end
-        elicitation().dismiss(state, "attach", { action = "decline" })
         local caps = state.agent_capabilities or {}
         local sc = type(caps.sessionCapabilities) == "table" and caps.sessionCapabilities or {}
         local method = caps.loadSession and "session/load" or (type(sc.resume) == "table" and "session/resume" or nil)
-        local thread = type(target) == "table" and target.conversation or nil
-        if thread ~= state.conversation then
-            clear_all_images()
-            state.conversation = thread
-            state.archived = conversation.restore(thread and thread.segments)
-        end
         if not method then
-            machine().dispatch(state, "fail")
-            add_system "agent does not support resuming sessions"
+            if not state.session_id then
+                machine().dispatch(state, "fail")
+                add_system "agent does not support resuming sessions"
+            end
             vim.notify("ACP: agent does not support resuming sessions", vim.log.levels.WARN)
             return false
         end
 
+        elicitation().dismiss(state, "attach", { action = "decline" })
         clear_all_images()
+        local thread = type(target) == "table" and target.conversation or nil
+        local saved_blocks
+        if thread ~= state.conversation then
+            state.conversation = thread
+            state.archived = conversation.restore(thread and thread.segments)
+        elseif thread and thread.activeSnapshot and not state.session_id then
+            saved_blocks = state.blocks
+        end
         state.blocks = {}
         state.cursors = {}
         state.turn_prompt = nil
@@ -4365,10 +4369,30 @@ local function new_session(on_wipe, on_sessions)
             return type(details) == "string" and details:find("active writer", 1, true) ~= nil
         end
 
+        local function restore_turns()
+            local first_message
+            for i, block in ipairs(state.blocks) do
+                if (block.kind == "user" and not system_notification(block)) or block.kind == "agent" then
+                    first_message = i
+                    break
+                end
+            end
+            if not first_message and thread and thread.activeSnapshot then
+                local saved = saved_blocks or conversation.restore { { snapshot = thread.activeSnapshot } }
+                state.blocks = vim.list_extend(saved, state.blocks)
+            elseif thread and thread.label then
+                table.insert(state.blocks, first_message or 1, {
+                    kind = "indicator",
+                    text = "Switched to " .. thread.label,
+                    harness_switch = true,
+                })
+            elseif method == "session/resume" and #state.blocks == 0 then
+                add_system "resumed session (agent does not replay history)"
+            end
+        end
+
         local function on_attach_ok(result)
-            machine().dispatch(state, "attach_ok")
-            set_activity(nil)
-            record_history()
+            restore_turns()
             result = type(result) == "table" and result or {}
             if type(result.configOptions) == "table" then state.config_options = result.configOptions end
             if type(result.availableCommands) == "table" then
@@ -4376,25 +4400,10 @@ local function new_session(on_wipe, on_sessions)
             end
             local function finish_attach()
                 capture_turn_config_baseline()
-                if method == "session/resume" and #state.blocks == 0 and thread and thread.activeSnapshot then
-                    state.blocks = conversation.restore { { snapshot = thread.activeSnapshot } }
-                else
-                    local empty_replay = #state.blocks == 0
-                    if thread and thread.label then
-                        local first = 1
-                        for i, block in ipairs(state.blocks) do
-                            if block.kind == "user" and not system_notification(block) then
-                                first = i
-                                break
-                            end
-                        end
-                        table.insert(state.blocks, first, { kind = "indicator", text = "Switched to " .. thread.label })
-                    end
-                    if method == "session/resume" and empty_replay then
-                        add_system "resumed session (agent does not replay history)"
-                    end
-                end
                 if thread and thread.label then state.turn_seq = 1 end
+                set_activity(nil)
+                machine().dispatch(state, "attach_ok")
+                record_history()
                 local buf = ensure_buffer()
                 local undolevels = vim.bo[buf].undolevels
                 vim.bo[buf].undolevels = -1
@@ -4412,7 +4421,9 @@ local function new_session(on_wipe, on_sessions)
             end
         end
 
+        local connection = state.connection
         local function send_attach(attempt)
+            if state.connection ~= connection or not connection.job or state.session_id ~= id then return end
             request(method, {
                 sessionId = id,
                 cwd = state.cwd,
@@ -4421,9 +4432,7 @@ local function new_session(on_wipe, on_sessions)
             }, function(err, result)
                 if state.session_id ~= id then return end
                 if err and active_writer_error(err) and attempt < 8 then
-                    vim.defer_fn(function()
-                        if state.session_id == id then send_attach(attempt + 1) end
-                    end, 400)
+                    vim.defer_fn(function() send_attach(attempt + 1) end, 400)
                     return
                 end
                 if err then
@@ -4431,6 +4440,7 @@ local function new_session(on_wipe, on_sessions)
                     set_activity(nil)
                     if unregister_view then unregister_view(id) end
                     state.session_id = nil
+                    if thread then restore_turns() end
                     add_system(method .. " error: " .. json_text(err))
                     M.schedule_render()
                     return
@@ -4444,6 +4454,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function connection_exited(conn, code)
+        if state.conversation and state.conn == "ready" then M.record_history() end
         conn.job = nil
         state.job = nil
         state.exit_failed = code ~= 0
@@ -5234,6 +5245,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.stop(opts)
+        if state.conversation and state.conn == "ready" then M.record_history() end
         if state.switching then
             state.switching.pending = {}
             stop_job(state.switching.job)
@@ -5295,7 +5307,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.record_history()
         local thread = state.conversation
-        if thread and state.session_id and not state.loading and not (state.agent_capabilities or {}).loadSession then
+        if thread and state.session_id and state.conn == "ready" then
             local ok, snapshot = pcall(conversation.archive, state.blocks, thread.activeSnapshot)
             if ok then
                 thread.activeSnapshot = snapshot
