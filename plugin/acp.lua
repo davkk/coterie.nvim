@@ -1,6 +1,7 @@
 local SUBCOMMANDS = {
     "new",
     "resume",
+    "id",
     "agent",
     "agents",
     "harness",
@@ -110,6 +111,7 @@ local function show_help()
             ":Acp <harness> <session> resume a session with that harness",
             ":Acp new [harness|cmd]   new thread in the current window",
             ":Acp resume [session]    resume a session",
+            ":Acp id                  show the current session ID and resume command",
             ":Acp agent <name|bufnr>  switch to an agent",
             ":Acp agents              list agent buffers and their status",
             ":Acp harness [name]      switch harness in this conversation",
@@ -168,6 +170,8 @@ local function run(args)
         acp.new_thread(opts)
     elseif sub == "resume" then
         acp.resume(rest ~= "" and rest or nil)
+    elseif sub == "id" then
+        acp.show_session_id()
     elseif sub == "agents" or (sub == "agent" and rest == "") then
         acp.list_agents()
     elseif sub == "agent" then

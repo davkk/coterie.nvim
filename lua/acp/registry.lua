@@ -183,6 +183,17 @@ function M.complete_agent(lead) return agents.complete(sessions, lead) end
 function M.list_agents() return agents.list(sessions) end
 function M.switch_agent(name) return agents.switch(sessions, name) end
 
+function M.show_session_id()
+    local session = session_at(vim.api.nvim_get_current_buf())
+    local info = session and session.agent_info()
+    local id = info and info.session_id
+    if type(id) ~= "string" or id == "" then
+        return vim.notify("ACP: no session ID for this buffer", vim.log.levels.WARN)
+    end
+    local prefix = info.read_only and "Read-only subagent: " or ":Acp resume "
+    vim.api.nvim_echo({ { prefix .. id } }, true, {})
+end
+
 -- Items come in two shapes: history records (updatedAt is epoch seconds,
 -- harness/cwd present) and raw session/list items (updatedAt is an ISO
 -- string, no harness). Handles both.
@@ -200,7 +211,7 @@ local function format_session_item(item, current_id)
     if title == "" then title = "(untitled)" end
     if #title > 60 then title = title:sub(1, 57) .. "..." end
     local id = tostring(item.sessionId or "")
-    local short_id = #id > 12 and id:sub(1, 12) or id
+    local short_id = history.short_id(id) or ""
     local context = {}
     if type(item.harness) == "string" and item.harness ~= "" then context[#context + 1] = item.harness end
     if type(item.cwd) == "string" and item.cwd ~= "" then

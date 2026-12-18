@@ -205,6 +205,10 @@ function M.record(entry)
     return M.record_many({ entry })
 end
 
+function M.short_id(id)
+    if type(id) == "string" and id ~= "" then return vim.fn.strcharpart(id, 0, 12) end
+end
+
 --- Exact sessionId match, else a unique prefix match (min length 4).
 function M.find(id, harness)
     if type(id) ~= "string" or id == "" then return nil end

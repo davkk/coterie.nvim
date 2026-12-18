@@ -3065,6 +3065,7 @@ local function new_session(on_wipe, on_sessions)
             model_short = model and (model:match ".*/%s*(.+)$" or model),
             effort = reasoning_label(),
             context = winbar().format_context(state.usage),
+            session_id = history.short_id(state.session_id),
             read_only = state.read_only,
             editing = state.inline_edit ~= nil
                 and not (state.inline_edit.block and state.inline_edit.block.kind == "question"),
