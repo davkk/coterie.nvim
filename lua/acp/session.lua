@@ -40,6 +40,23 @@ local NS_USER = vim.api.nvim_create_namespace "acp_user"
 local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
 
+local function sync_row_decorations(state, buf)
+    vim.api.nvim_buf_clear_namespace(buf, NS_USER, 0, -1)
+    for row in pairs(state.user_rows or {}) do
+        vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
+    end
+    vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
+    vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
+    for row in pairs(state.queue_rows or {}) do
+        vim.api.nvim_buf_set_extmark(buf, NS_QUEUE, row - 1, 0, {
+            end_row = row,
+            end_col = 0,
+            hl_group = "AcpHint",
+            priority = 200,
+        })
+    end
+end
+
 local function new_session(on_wipe, on_sessions)
     local M = {}
     local uv = vim.uv or vim.loop
@@ -3335,20 +3352,7 @@ local function new_session(on_wipe, on_sessions)
         state.queue_start = #state.prompt_queue > 0 and queue_start or nil
         state.separator_row = separator_row
         state.queue_rows = queue_rows
-        vim.api.nvim_buf_clear_namespace(buf, NS_USER, 0, -1)
-        for row in pairs(user_rows) do
-            vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
-        end
-        vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
-        vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
-        for row in pairs(queue_rows) do
-            vim.api.nvim_buf_set_extmark(buf, NS_QUEUE, row - 1, 0, {
-                end_row = row,
-                end_col = 0,
-                hl_group = "AcpHint",
-                priority = 200,
-            })
-        end
+        sync_row_decorations(state, buf)
         return tool_folds
     end
 
@@ -5919,6 +5923,7 @@ local function new_session(on_wipe, on_sessions)
                                 remap_after_edit(edit, edit.render_first, old_count, #edit.lines)
                             end
                             sync_rule(buf)
+                            sync_row_decorations(state, buf)
                             sync_winbar(buf)
                             sync_editability(buf)
                             update_input_decorations()
