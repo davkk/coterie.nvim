@@ -6,6 +6,7 @@ local M = {}
 function M.setup_window(win)
     local opts = vim.wo[win][0]
     opts.wrap = true
+    opts.conceallevel = 0
     opts.number = false
     opts.relativenumber = false
     regions.setup_window(win)
