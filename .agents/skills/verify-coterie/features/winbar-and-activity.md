@@ -2,10 +2,11 @@
 
 ## Sub-features
 
-- Winbar shows only the left side: activity first, then `harness · model · effort · context` when `usage_update` supplies a positive context size (no cwd/branch on the right).
+- Winbar shows activity first on the left, then `harness · model · effort · context` when `usage_update` supplies a positive context size (no cwd/branch).
+- When editing a past or queued message inline, yellow caps `EDIT` (`AcpWinbarEdit`) appears right-aligned at the far right of the winbar instead of the old left-side `editing` note.
 - Context fill renders `used/size` compactly right of effort, e.g. `12.3k/200k` or `1k/1M` (`AcpWinbarContext`); omitted when usage is missing or `size <= 0`.
-- Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields.
-- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; pending prompts show `N steer` while steering or `N queue` while queued, and editing shows `editing`.
+- Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields, reserving space for `EDIT` while editing.
+- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame; pending prompts show `N steer` while steering or `N queue` while queued.
 - Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
 - Thinking state shows an animated dots indicator (`.`, `...`, ` ..`, `  .`) in the separator virtual line right below the sent prompt/above the message box (no transcript row shift).
 - Prompt background highlight changes while busy without adding indicator text.

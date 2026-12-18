@@ -2927,9 +2927,7 @@ local function new_session(on_wipe, on_sessions)
             kind = "queued"
         end
         local status_text = nil
-        if state.inline_edit then
-            status_text = "editing"
-        elseif steered > 0 and steered == queued then
+        if steered > 0 and steered == queued then
             status_text = ("%d steer"):format(steered)
         elseif steered > 0 then
             status_text = ("%d steer, %d queue"):format(steered, queued - steered)
@@ -2948,6 +2946,7 @@ local function new_session(on_wipe, on_sessions)
             model_short = model and (model:match ".*/%s*(.+)$" or model),
             effort = reasoning_label(),
             context = winbar().format_context(state.usage),
+            editing = state.inline_edit ~= nil,
             width = width,
         }
     end

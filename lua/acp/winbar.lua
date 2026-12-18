@@ -26,6 +26,15 @@ local function ensure_hl()
             nocombine = true,
         })
     end
+    local warn = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })
+    local warning = vim.api.nvim_get_hl(0, { name = "WarningMsg", link = false })
+    vim.api.nvim_set_hl(0, "AcpWinbarEdit", {
+        fg = (warn and warn.fg) or (warning and warning.fg) or 0xe5c07b,
+        bg = rule.bg,
+        sp = rule.sp,
+        bold = false,
+        nocombine = true,
+    })
 end
 
 local function esc(text)
@@ -122,12 +131,16 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, status, subagents, harness, model, model_short, effort, context, width }
+--- info: { activity, queued, steer, status, subagents, harness, model, model_short, effort, context, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
     info = info or {}
     local width = info.width or 0
+    local editing = info.editing and true or false
+    local right = editing and ("%=" .. " " .. hl("AcpWinbarEdit", "EDIT")) or ""
+    local reserved = editing and 5 or 0
+    local avail = width > 0 and math.max(0, width - reserved) or 0
 
     local activity_str = M.activity(info, frame_idx)
     local activity_w = plain_width(activity_str)
@@ -166,7 +179,7 @@ function M.render(info, frame_idx)
         if a.context and a.context ~= "" then parts[#parts + 1] = a.context end
         local cw = config_width(parts)
         local left_w = activity_w + (cw > 0 and (activity_sep_w + cw) or 0)
-        if width == 0 or left_w <= width then
+        if width == 0 or left_w <= avail then
             chosen = a
             break
         end
@@ -190,7 +203,7 @@ function M.render(info, frame_idx)
     if #config > 0 then
         left = left .. activity_sep .. table.concat(config, hl("AcpWinbarSep", " · "))
     end
-    return left
+    return left .. right
 end
 
 return M
