@@ -2424,14 +2424,17 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function accept_question_block(block, lines)
+    local function accept_question_block(block, lines, saved_view)
         local record = block and block.record
         local mgr = state._question_manager
         if not record or not mgr then return false end
         if #lines == 0 then lines = { "" } end
         block.lines = lines
         local ok, errors = mgr:accept(record, lines)
-        if ok then return true end
+        if ok then
+            if saved_view then M.render(saved_view) end
+            return true
+        end
         if errors then
             local messages = {}
             for _, error in ipairs(errors) do
@@ -2441,7 +2444,8 @@ local function new_session(on_wipe, on_sessions)
             local first = errors[1]
             local buf = state.buf
             if
-                first
+                not saved_view
+                and first
                 and buf
                 and vim.api.nvim_buf_is_valid(buf)
                 and vim.api.nvim_get_current_buf() == buf
@@ -2459,15 +2463,15 @@ local function new_session(on_wipe, on_sessions)
         return false
     end
 
-    local function submit_question(block)
+    local function submit_question(block, saved_view)
         local buf = state.buf
         if not block or not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
         if not block.first or not block.last then return end
         local lines = vim.api.nvim_buf_get_lines(buf, block.first, block.last, false)
-        accept_question_block(block, lines)
+        accept_question_block(block, lines, saved_view)
     end
 
-    submit_prompt = function()
+    submit_prompt = function(saved_view)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
         local start, finish = draft_range(buf)
@@ -2475,10 +2479,13 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if not text:match "%S" and #state.attachments == 0 then return end
         local attachments = state.attachments
-        if M.ask(text, attachments) then clear_draft() end
+        if M.ask(text, attachments) then
+            clear_draft()
+            if saved_view then M.render(saved_view) end
+        end
     end
 
-    submit_inline_edit = function()
+    submit_inline_edit = function(saved_view)
         local edit = state.inline_edit
         local buf = state.buf
         if not edit or not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
@@ -2488,7 +2495,7 @@ local function new_session(on_wipe, on_sessions)
         edit.lines = lines
         edit.nlines = #lines
         if edit.block and edit.block.kind == "question" then
-            accept_question_block(edit.block, lines)
+            accept_question_block(edit.block, lines, saved_view)
             return
         end
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
@@ -2500,8 +2507,8 @@ local function new_session(on_wipe, on_sessions)
             state.inline_edit = nil
             machine().dispatch(state, "edit_cancel")
             flush_prompts()
-            M.render()
-            focus_prompt(false)
+            M.render(saved_view)
+            if not saved_view then focus_prompt(false) end
             state.undo_floor = undo_sequence(buf)
             state.render_undo = {}
             vim.bo[buf].modified = table.concat(draft_lines(), "\n"):match "%S" ~= nil
@@ -3448,7 +3455,7 @@ local function new_session(on_wipe, on_sessions)
         state.tool_fold_ranges = ranges
     end
 
-    function M.render()
+    function M.render(saved_view)
         if closed then return end
         if state.pending_reject then
             state.render_dirty = true
@@ -3456,6 +3463,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local buf = ensure_buffer()
         if not buf then return end
+        if saved_view then state.render_pending = false end
         local completion = completion_snapshot(buf)
         local completion_win, completion_view, completion_pos, completion_tick
         if completion then
@@ -3513,6 +3521,10 @@ local function new_session(on_wipe, on_sessions)
         sync_image_rows(buf)
         sync_rule(buf)
         sync_winbar(buf)
+        if saved_view and vim.api.nvim_get_current_buf() == buf then
+            state.focus_draft_after_render = nil
+            vim.fn.winrestview(saved_view)
+        end
         sync_editability(buf)
         update_input_decorations()
         refresh_inline_images()
@@ -3558,6 +3570,7 @@ local function new_session(on_wipe, on_sessions)
         end
         state.render_pending = true
         scheduler.defer(state, function()
+            if not state.render_pending then return end
             state.render_pending = false
             if closed then return end
             local target = state.buf
@@ -5651,12 +5664,13 @@ local function new_session(on_wipe, on_sessions)
             group = group,
             buffer = buf,
             callback = function()
+                local saved_view = vim.fn.winsaveview()
                 if state.inline_edit then
-                    submit_inline_edit()
+                    submit_inline_edit(saved_view)
                 elseif question_at_cursor() then
-                    submit_question(question_at_cursor())
+                    submit_question(question_at_cursor(), saved_view)
                 else
-                    submit_prompt()
+                    submit_prompt(saved_view)
                 end
             end,
         })
