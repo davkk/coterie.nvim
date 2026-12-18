@@ -1216,7 +1216,7 @@ local function new_session(on_wipe, on_sessions)
     local function preview_at_cursor()
         local row = vim.api.nvim_win_get_cursor(0)[1]
         local range = regions.at(state, row)
-        if range and (range.kind == "tool" or range.kind == "message" or range.kind == "separator") then
+        if range and (range.kind == "tool" or range.kind == "message") then
             return range.target
         end
     end
@@ -1311,7 +1311,6 @@ local function new_session(on_wipe, on_sessions)
         if id == "" then return end
         local key = scope and (scope .. ":" .. id) or id
         local block = state.compactions[key]
-        local previous_status = block and block.status
         if not block then
             close_tail_agent(scope)
             block = { kind = "compaction", compaction_id = id, scope = scope, status = "in_progress", summary = "" }
@@ -1321,14 +1320,16 @@ local function new_session(on_wipe, on_sessions)
         if update.sessionUpdate == "compaction_summary_chunk" then
             block.summary = block.summary .. message_text(update.content)
         else
-            if update.status ~= nil then block.status = tostring(update.status) end
+            if update.status ~= nil then
+                block.status = update.status == vim.NIL and "in_progress" or tostring(update.status)
+            end
             if update.summary ~= nil then block.summary = message_text(update.summary) end
             if update.error ~= nil then
                 block.error = update.error ~= vim.NIL and tostring(update.error) or nil
             end
         end
         state.updated_at = os.time()
-        if block.status ~= previous_status then M.schedule_render() end
+        M.schedule_render()
     end
 
     local TERMINAL_TASK_STATES = {
@@ -3171,7 +3172,7 @@ local function new_session(on_wipe, on_sessions)
             local kind = type(key) == "table" and key.kind
             if part.indicator then indicators[first] = part.indicator end
             if part.message then
-                add("message", part.message, first)
+                add("message", part.message, first).fold = key == "compaction"
             elseif part.cards or key == "attachment" then
                 local cards = part.cards or {}
                 add(key == "attachment" and "attachment" or "cards", cards, first)
@@ -3187,8 +3188,9 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if #lines > 0 or separator then
+            if separator and separator.gap then lines[#lines + 1] = "" end
             lines[#lines + 1] = ""
-            state.separator = add("separator", separator and separator.message, #lines - 1)
+            state.separator = add("separator", nil, #lines - 1)
             state.separator.indicator = separator and separator.indicator
         end
         for _, item in ipairs(state.prompt_queue) do

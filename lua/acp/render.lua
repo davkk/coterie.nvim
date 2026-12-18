@@ -24,15 +24,6 @@ local function session_message_header(state, block)
 end
 
 function M.message_preview(block, system_notification)
-    if block.kind == "compactions" then
-        local lines = {}
-        for _, item in ipairs(block.items) do
-            local _, details = M.message_preview(item, system_notification)
-            if #lines > 0 then lines[#lines + 1] = "" end
-            vim.list_extend(lines, details)
-        end
-        return "Compactions", lines
-    end
     local title, body = "System message", block.text or ""
     local fields = {}
     local function field(label, value)
@@ -75,9 +66,13 @@ function M.message_preview(block, system_notification)
         end
     elseif block.kind == "compaction" then
         title = "Compaction"
+        field("Compaction ID", block.compaction_id)
         field("Status", block.status)
         field("Error", block.error)
         body = block.summary or ""
+        if block.status ~= "in_progress" and not body:find "%S" then
+            body = "The agent did not provide a compaction summary."
+        end
     end
     if body ~= "" and body ~= vim.NIL then
         if #fields > 0 then fields[#fields + 1] = "" end
@@ -413,31 +408,22 @@ function M.render_lines(env)
             key = key,
             text = text,
             cards = cards,
-            gap = gap ~= false and not (previous and previous.indicator),
+            gap = key == "compaction"
+                or (previous and previous.key == "compaction")
+                or (gap ~= false and not (previous and previous.indicator)),
         }
     end
     local function add_message(block, text)
         add_part("message", text)
         parts[#parts].message = block
     end
-    local function add_indicator(label, message)
+    local function add_indicator(label)
         local part = parts[#parts]
-        if not (part and part.indicator) then
-            add_part("indicator", "", nil, false)
-            part = parts[#parts]
-            part.indicator = label
-        elseif message then
-            part.indicator = label .. " " .. part.indicator
-        else
+        if part and part.indicator then
             part.indicator = part.indicator .. " " .. label
-        end
-        if not message then return end
-        if not part.message then
-            part.message = message
-        elseif part.message.kind == "compactions" then
-            table.insert(part.message.items, 1, message)
         else
-            part.message = { kind = "compactions", items = { message, part.message } }
+            add_part("indicator", "", nil, false)
+            parts[#parts].indicator = label
         end
     end
     local max_total_w = math.max(8, math.min(72, width - 2))
@@ -584,9 +570,13 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "compaction" then
             local label = "Compaction " .. one_line(block.status, 40)
-            if block.status == "in_progress" then label = "Compacting..." end
-            if block.status == "completed" then label = "Compacted" end
-            add_indicator("[" .. label .. "]", block)
+            if block.status == "in_progress" then label = "Compacting context…" end
+            if block.status == "completed" then label = "Context compacted" end
+            local header = "<!-- " .. comment_safe(label) .. " -->"
+            local _, details = M.message_preview(block, system_notification)
+            local body = M.agent_text({ text = table.concat(details, "\n") }, width)
+            add_part("compaction", header .. "\n" .. body)
+            parts[#parts].message = block
             prev_tool = false
         elseif block.kind == "session_message" then
             local text = session_message_header(state, block)

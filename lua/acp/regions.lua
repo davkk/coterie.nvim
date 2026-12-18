@@ -52,8 +52,8 @@ end
 function M.set_folds(buf, ranges)
     local levels, last = {}, 0
     for _, range in ipairs(ranges) do
-        if range.kind == "tool_summary" then
-            last = range.last + range.target.hidden
+        if range.kind == "tool_summary" or range.fold then
+            last = range.last + (range.target.hidden or 0)
             levels[tostring(range.first + 1)] = ">1"
             for row = range.first + 2, last do
                 levels[tostring(row)] = 1
