@@ -48,13 +48,10 @@ function M.truncate(state, target)
     for id, cursor in pairs(state.cursors) do
         if removed[cursor.target] then state.cursors[id] = nil end
     end
-    for _, index in pairs { state.tools, state.plans, state.session_messages } do
+    for _, index in pairs { state.tools, state.plans, state.session_messages, state.compactions } do
         for id, block in pairs(index) do
             if removed[block] then index[id] = nil end
         end
-    end
-    for id, compaction in pairs(state.compactions) do
-        if removed[compaction.block] then state.compactions[id] = nil end
     end
     state.plan_block = nil
     state.prompt_suggestions = nil

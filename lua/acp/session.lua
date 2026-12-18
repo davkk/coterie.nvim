@@ -1213,7 +1213,10 @@ local function new_session(on_wipe, on_sessions)
 
     local function preview_at_cursor()
         local row = vim.api.nvim_win_get_cursor(0)[1]
-        return regions.target(state, row, "tool") or regions.target(state, row, "message")
+        local range = regions.at(state, row)
+        if range and (range.kind == "tool" or range.kind == "message" or range.kind == "separator") then
+            return range.target
+        end
     end
 
     maybe_track_background = function(block)
@@ -1301,23 +1304,29 @@ local function new_session(on_wipe, on_sessions)
         if state.plan_block == block then state.plan_block = nil end
     end
 
-    local function ensure_compaction(id)
-        state.compactions = state.compactions or {}
-        local compaction = state.compactions[id]
-        if not compaction then
-            close_tail_agent()
-            local block = { kind = "compaction", compaction_id = id, status = "in_progress", summary = "" }
-            compaction = { id = id, status = "in_progress", summary_text = "", block = block }
-            state.compactions[id] = compaction
+    local function apply_compaction(update, scope)
+        local id = tostring(update.compactionId or "")
+        if id == "" then return end
+        local key = scope and (scope .. ":" .. id) or id
+        local block = state.compactions[key]
+        local previous_status = block and block.status
+        if not block then
+            close_tail_agent(scope)
+            block = { kind = "compaction", compaction_id = id, scope = scope, status = "in_progress", summary = "" }
+            state.compactions[key] = block
             table.insert(state.blocks, block)
         end
-        return compaction
-    end
-
-    local function sync_compaction(compaction)
-        compaction.block.status = compaction.status
-        compaction.block.summary = compaction.summary_text
-        compaction.block.error = compaction.error
+        if update.sessionUpdate == "compaction_summary_chunk" then
+            block.summary = block.summary .. message_text(update.content)
+        else
+            if update.status ~= nil then block.status = tostring(update.status) end
+            if update.summary ~= nil then block.summary = message_text(update.summary) end
+            if update.error ~= nil then
+                block.error = update.error ~= vim.NIL and tostring(update.error) or nil
+            end
+        end
+        state.updated_at = os.time()
+        if block.status ~= previous_status then M.schedule_render() end
     end
 
     local TERMINAL_TASK_STATES = {
@@ -1440,25 +1449,7 @@ local function new_session(on_wipe, on_sessions)
             }
             table.insert(state.blocks, block)
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
-            local id = tostring(update.compactionId or "?")
-            local block = { kind = "notice", severity = "info", scope = scope, update = update }
-            if kind == "compaction_update" then
-                block.title = "Compaction · " .. tostring(update.status or "updated")
-                local summary = update.summary
-                if type(summary) == "table" then
-                    local parts = {}
-                    for _, item in ipairs(summary) do
-                        parts[#parts + 1] = chunk_text(item)
-                    end
-                    block.description = one_line(table.concat(parts), 400)
-                elseif update.error then
-                    block.description = one_line(update.error, 400)
-                end
-            else
-                block.title = "Compaction summary"
-                block.description = one_line(chunk_text(update.content), 400)
-            end
-            table.insert(state.blocks, block)
+            return apply_compaction(update, scope)
         else
             local summary = one_line(json_text(update), 240)
             table.insert(state.blocks, {
@@ -1634,45 +1625,8 @@ local function new_session(on_wipe, on_sessions)
             table.insert(state.blocks, block)
             state.updated_at = os.time()
             M.schedule_render()
-        elseif kind == "compaction_update" then
-            local id = tostring(update.compactionId or "")
-            if id ~= "" then
-                local compaction = ensure_compaction(id)
-                if update.status ~= nil then compaction.status = tostring(update.status) end
-                if update.summary ~= nil then
-                    if update.summary == vim.NIL or (type(update.summary) == "table" and #update.summary == 0) then
-                        compaction.summary_text = ""
-                    elseif type(update.summary) == "table" then
-                        local parts = {}
-                        for _, item in ipairs(update.summary) do
-                            parts[#parts + 1] = chunk_text(item)
-                        end
-                        compaction.summary_text = table.concat(parts)
-                    end
-                end
-                if update.error ~= nil then
-                    if update.error == vim.NIL then
-                        compaction.error = nil
-                    else
-                        compaction.error = tostring(update.error)
-                    end
-                end
-                sync_compaction(compaction)
-                state.updated_at = os.time()
-                M.schedule_render()
-            end
-        elseif kind == "compaction_summary_chunk" then
-            local id = tostring(update.compactionId or "")
-            if id ~= "" then
-                local compaction = ensure_compaction(id)
-                local text = chunk_text(update.content)
-                if text ~= "" then
-                    compaction.summary_text = compaction.summary_text .. text
-                    sync_compaction(compaction)
-                    state.updated_at = os.time()
-                    M.schedule_render()
-                end
-            end
+        elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
+            apply_compaction(update)
         elseif kind == "subagent_update" then
             local child_id = update.sessionId
             if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
@@ -3174,9 +3128,12 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
         local row = state.separator and state.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
-        if state.activity == "thinking" and not state.loading then
+        local text = state.separator.indicator
+        if not text and state.activity == "thinking" and not state.loading then
             local frames = { ".", "...", " ..", "  ." }
-            local text = frames[(state.activity_frame or 0) % #frames + 1]
+            text = frames[(state.activity_frame or 0) % #frames + 1]
+        end
+        if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
                 virt_text = { { text, "AcpHint" } },
                 virt_text_pos = "overlay",
@@ -3227,15 +3184,16 @@ local function new_session(on_wipe, on_sessions)
             end
             return range
         end
-        for i, part in ipairs(parts) do
+        local tail = parts[#parts]
+        local separator = tail and tail.indicator and table.remove(parts)
+        for _, part in ipairs(parts) do
             if part.gap and #lines > 0 then lines[#lines + 1] = "" end
             local first = #lines
             vim.list_extend(lines, vim.split(part.text, "\n", { plain = true }))
             local key = part.key
             local kind = type(key) == "table" and key.kind
-            if part.indicator then
-                indicators[first] = part.indicator
-            elseif part.message then
+            if part.indicator then indicators[first] = part.indicator end
+            if part.message then
                 add("message", part.message, first)
             elseif part.cards then
                 add("cards", part.cards, first)
@@ -3246,13 +3204,14 @@ local function new_session(on_wipe, on_sessions)
             elseif kind == "user" or kind == "question" or kind == "tool" or kind == "tool_summary" then
                 add(kind, key, first)
                 if kind == "tool" then tool_rows[key] = first + 1 end
-            elseif i == #parts and type(key) == "table" and key.type == "text" then
+            elseif part == tail and type(key) == "table" and key.type == "text" then
                 state.stream = add("stream", key, first)
             end
         end
-        if #lines > 0 and not indicators[#lines - 1] then
+        if #lines > 0 or separator then
             lines[#lines + 1] = ""
-            state.separator = add("separator", nil, #lines - 1)
+            state.separator = add("separator", separator and separator.message, #lines - 1)
+            state.separator.indicator = separator and separator.indicator
         end
         for _, item in ipairs(state.prompt_queue) do
             local first = #lines
