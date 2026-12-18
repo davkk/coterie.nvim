@@ -396,7 +396,10 @@ local function status_line(info)
     end
     if info.parent_address then parts[#parts + 1] = "parent=" .. tostring(info.parent_address) end
     if (info.background or 0) > 0 then parts[#parts + 1] = ("background=%d"):format(info.background) end
-    if (info.queue or 0) > 0 then parts[#parts + 1] = ("queued=%d"):format(info.queue) end
+    local steering = info.steering or 0
+    local queued = (info.queue or 0) - steering
+    if steering > 0 then parts[#parts + 1] = ("steering=%d"):format(steering) end
+    if queued > 0 then parts[#parts + 1] = ("queued=%d"):format(queued) end
     if (info.children or 0) > 0 then parts[#parts + 1] = ("children=%d"):format(info.children) end
     if info.working and not info.busy then parts[#parts + 1] = "active" end
     return table.concat(parts, " · ")
@@ -484,17 +487,18 @@ local function wait_result(respond, timeout, predicate, on_done)
     return nil, true
 end
 
-local function ask_agent_reply(respond, controller, before_turn, timeout)
+local function ask_agent_reply(respond, controller, item, timeout)
     local function predicate()
         local info = session_info(controller)
         if not info then return true end
-        local turn = tonumber(info.turn_seq) or 0
-        return turn > before_turn and not worker_busy(info)
+        if item.delivered then return not info.busy end
+        return not worker_busy(info)
     end
     local function on_done(ok)
         local info = session_info(controller)
         if not info then return mcp_result("Agent exited before replying.", true) end
         if not ok then return mcp_result("Timed out waiting for agent:\n" .. status_line(info), true) end
+        if not item.delivered then return mcp_result("Message was removed before delivery.", true) end
         local text = controller.transcript_text(false)
         if text == "" then text = "(no reply)" end
         return mcp_result(text, false)
@@ -551,33 +555,27 @@ function M.mcp_tool(name, args, ctx, respond)
         end
         if #lines == 0 then return mcp_result("No harnesses configured in vim.g.coterie.", true) end
         return mcp_result(table.concat(lines, "\n"), false)
-    elseif name == "send_agent" then
+    elseif name == "send_agent" or name == "ask_agent" then
         local controller, target_info = session_by_address(args.name)
         if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
         if type(args.message) ~= "string" or args.message == "" then
             return mcp_result("message must be a non-empty string.", true)
         end
         local message = agent_message_text(caller_info, target_info, args.message)
-        if not controller.ask(message) then
-            return mcp_result("Could not queue the message for " .. tostring(args.name) .. ".", true)
+        local item = controller.submit_message(message)
+        if not item then
+            return mcp_result("Could not send the message to " .. tostring(args.name) .. ".", true)
         end
-        return mcp_result("Queued message for " .. tostring(args.name) .. ".", false)
-    elseif name == "ask_agent" then
-        local controller, target_info = session_by_address(args.name)
-        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
-        if type(args.message) ~= "string" or args.message == "" then
-            return mcp_result("message must be a non-empty string.", true)
-        end
-        local before_turn = tonumber(target_info and target_info.turn_seq) or 0
-        local message = agent_message_text(caller_info, target_info, args.message)
-        if not controller.ask(message) then
-            return mcp_result("Could not queue the message for " .. tostring(args.name) .. ".", true)
+        if name == "send_agent" then
+            if item.steer_state then
+                return mcp_result("Steering the active turn for " .. tostring(args.name) .. ".", false)
+            end
+            local action = item.delivered and "Sent" or "Queued"
+            return mcp_result(action .. " message for " .. tostring(args.name) .. ".", false)
         end
         local timeout = tonumber(args.timeout_seconds) or 600
         timeout = math.max(1, math.min(timeout, 3600))
-        local result, pending = ask_agent_reply(respond, controller, before_turn, timeout)
-        if pending then return nil, true end
-        return result
+        return ask_agent_reply(respond, controller, item, timeout)
     elseif name == "wait_agent" then
         local names = args.names
         local targets = {}

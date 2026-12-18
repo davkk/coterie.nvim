@@ -6,7 +6,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
-- Messages sent during an active turn use ACP steering (`_session/steering`) when the agent advertises `agentCapabilities._meta.steering.supported`, and fall back to the normal prompt queue otherwise or on error/unavailable-turn responses. Right-aligned winbar indicators show `N steer` / `N queue`, purple `QUESTION` for pending questions, and yellow `EDIT` while editing a message.
+- Messages sent during an active turn use ACP steering (`_session/steering`) when the agent advertises `_meta.steering.supported` on the initialize result or under `agentCapabilities`. If steering is unavailable or fails, Coterie queues the message for the next turn. Right-aligned winbar indicators show `N steer` / `N queue`, purple `QUESTION` for pending questions, and yellow `EDIT` while editing a message.
 - Toggle inline edit diffs below tool calls with `:Acp diffs` (or `:Acp diffs on|off`).
 - Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
 
@@ -68,7 +68,9 @@ The CLI reads those environment variables by default, so inside a coterie sessio
 "$COTERIE_RPC_CLI" stop reviewer
 ```
 
-The CLI output is the same text returned by the MCP tools; it exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list. `send` and `launch` return as soon as a message or worker is queued; `ask` and `wait` poll the Neovim side until the tool result is ready, so the Neovim UI is not blocked.
+The CLI output is the same text returned by the MCP tools. It exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list.
+
+`send` and `ask` use the same steering and queue behavior as the chat buffer. `send` returns immediately and reports whether the message was sent, is being steered, or was queued. `ask` waits for the turn that receives the message to finish. `launch` returns once the worker opens, and `wait` waits for workers to become idle.
 
 From a shell outside the spawned job, pass `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` (or `--socket` and `--token`):
 

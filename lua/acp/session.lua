@@ -4053,7 +4053,7 @@ local function new_session(on_wipe, on_sessions)
             steering.demote(state.prompt_queue)
             return
         end
-        if not state.prompt_in_flight or not steering.supported(state.agent_capabilities) then
+        if state.turn ~= "running" or not state.steering_supported then
             steering.demote(state.prompt_queue)
             return
         end
@@ -4068,14 +4068,17 @@ local function new_session(on_wipe, on_sessions)
         request(steering.METHOD, {
             sessionId = session_id,
             prompt = steering.prompt_content { front },
+            -- Keep ownership of the fallback prompt if the turn ends during delivery.
+            _meta = { steering = { idleBehavior = "promptRequired" } },
         }, function(err, result)
             if state.session_id ~= session_id or state.steer_inflight ~= front then return end
             state.steer_inflight = nil
             local outcome = type(result) == "table" and result.outcome or nil
-            if not err and outcome == "injected" then
+            if not err and (outcome == "injected" or outcome == "startedNewTurn") then
                 local index = queue_index(front)
                 if index then table.remove(state.prompt_queue, index) end
                 front.steer_state = nil
+                front.delivered = true
                 close_tail_agent()
                 table.insert(state.blocks, {
                     kind = "user",
@@ -4085,6 +4088,8 @@ local function new_session(on_wipe, on_sessions)
                 })
                 state.updated_at = os.time()
                 record_history()
+                -- The prompt may have finished before the steering acknowledgement.
+                state._on_change()
             else
                 steering.demote(state.prompt_queue)
             end
@@ -4134,6 +4139,7 @@ local function new_session(on_wipe, on_sessions)
         set_activity "thinking"
         emit_turn_config_separators()
         for _, item in ipairs(items) do
+            if type(item) == "table" then item.delivered = true end
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             table.insert(state.blocks, { kind = "user", text = text or "", attachments = attachments, local_prompt = true })
@@ -4700,6 +4706,7 @@ local function new_session(on_wipe, on_sessions)
         state.session_title = nil
         state.agent_info = nil
         state.agent_capabilities = nil
+        state.steering_supported = false
         clear_all_images()
         state.config_options = {}
         state.slash_items = {}
@@ -4847,6 +4854,7 @@ local function new_session(on_wipe, on_sessions)
             init_settled = true
             state.agent_info = result and result.agentInfo or nil
             state.agent_capabilities = result and result.agentCapabilities or nil
+            state.steering_supported = steering.supported(result) or steering.supported(state.agent_capabilities)
             if not state.custom_mcp then state.mcp_servers = session_mcp_servers(state.agent_capabilities) end
             if opts.on_init then
                 opts.on_init()
@@ -5111,18 +5119,18 @@ local function new_session(on_wipe, on_sessions)
         return M.set_config_option(option_id(opt), choices[next_idx].value)
     end
 
-    function M.ask(text, attachments)
-        if state.rewind_pending then return false end
+    function M.submit_message(text, attachments)
+        if state.rewind_pending then return nil end
         if state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
-            return false
+            return nil
         end
         local has_images = attachments and #attachments > 0
-        if (not text or text == "") and not has_images then return false end
+        if (not text or text == "") and not has_images then return nil end
         text = text or ""
-        if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return false end
+        if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
         local item = { text = text, attachments = attachments }
-        local steer = state.prompt_in_flight and steering.supported(state.agent_capabilities)
+        local steer = state.turn == "running" and state.steering_supported
         if steer then
             local front = state.prompt_queue[1]
             if front and front.steer_state == nil then steer = false end
@@ -5135,8 +5143,10 @@ local function new_session(on_wipe, on_sessions)
             flush_prompts()
         end
         if #state.prompt_queue > 0 then M.schedule_render() end
-        return true
+        return item
     end
+
+    function M.ask(text, attachments) return M.submit_message(text, attachments) ~= nil end
 
     function M.prompt(text) return M.ask(text) end
 
@@ -5413,6 +5423,7 @@ local function new_session(on_wipe, on_sessions)
             failed = state.status == "error" or state.status == "dead",
             phase = state.activity,
             queue = #(state.prompt_queue or {}),
+            steering = steering.count(state.prompt_queue),
             questions = elicitation().summary(state),
             turn_seq = state.turn_seq,
             updated_at = state.updated_at,
