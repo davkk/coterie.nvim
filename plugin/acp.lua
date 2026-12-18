@@ -84,7 +84,7 @@ local function complete(arglead, cmdline, _)
         return out
     elseif sub == "question" then
         local out = {}
-        for _, value in ipairs { "cancel" } do
+        for _, value in ipairs { "cancel", "decline" } do
             if vim.startswith(value, lead) then out[#out + 1] = value end
         end
         return out
@@ -107,6 +107,7 @@ local function show_help()
             ":Acp cancel-edit         cancel inline edit or clear draft",
             ":Acp rewind              rewind to the user message under cursor",
             ":Acp question cancel     cancel the active agent question",
+            ":Acp question decline    decline the active agent question",
             ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
@@ -162,8 +163,10 @@ local function run(line)
         local action = vim.trim(rest):lower()
         if action == "cancel" then
             acp.cancel_question()
+        elseif action == "decline" then
+            acp.decline_question()
         else
-            vim.notify("ACP: usage: :Acp question cancel", vim.log.levels.WARN)
+            vim.notify("ACP: usage: :Acp question cancel|decline", vim.log.levels.WARN)
         end
     elseif sub == "reload" then
         acp.reload()

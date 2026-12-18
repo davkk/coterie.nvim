@@ -273,6 +273,17 @@ function M.cancel_question()
     return false
 end
 
+function M.decline_question()
+    local current = vim.api.nvim_get_current_buf()
+    local ok, elic = pcall(require, "acp.elicitation")
+    if ok and type(elic.decline_buffer) == "function" then
+        if elic.decline_buffer(current) then return true end
+    end
+    local session = selected()
+    if type(session.decline_question) == "function" then return session.decline_question() end
+    return false
+end
+
 function M.pick_harness(on_choice)
     local installed, missing = {}, {}
     for _, harness in ipairs(configured_harnesses()) do

@@ -114,8 +114,10 @@ function M.user_edit_supported(state)
 end
 
 function M.row_editable(state, row)
-    if state.rewind_pending or state.read_only then return false end
+    if state.rewind_pending then return false end
     if state.inline_edit then return false end
+    if state.question_rows and state.question_rows[row] then return true end
+    if state.read_only then return false end
     if state.queue_rows and state.queue_rows[row] then return state.queue_rows[row].steer_state == nil end
     if state.user_rows and state.user_rows[row] and M.user_edit_supported(state) then return true end
     return false
@@ -124,12 +126,17 @@ end
 function M.sync_editability(state, ns, buf)
     if api.nvim_get_current_buf() == buf then
         local row = api.nvim_win_get_cursor(0)[1]
+        local question_row = state.question_rows and state.question_rows[row] or nil
+        local in_question = question_row ~= nil
+            and (not state.inline_edit or state.inline_edit.block == question_row)
         local editable = not state.rewind_pending
-            and not state.read_only
             and (
-                M.draft_has_cursor(state, ns, buf)
+                in_question
                 or M.in_inline_edit(state, buf)
-                or M.row_editable(state, row)
+                or (
+                    not state.read_only
+                    and (M.draft_has_cursor(state, ns, buf) or M.row_editable(state, row))
+                )
             )
         vim.bo[buf].modifiable = editable
         local start, finish = M.draft_range(state, ns, buf)

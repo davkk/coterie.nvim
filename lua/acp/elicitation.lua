@@ -1,7 +1,6 @@
 local M = {}
 
 local managers = setmetatable({}, { __mode = "k" })
-local buffer_managers = {}
 local global_group = "acp_question_global"
 
 local KNOWN_FORMATS = {
@@ -16,20 +15,6 @@ local function one_line(text, max_chars)
     text = tostring(text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
     if max_chars and #text > max_chars then text = text:sub(1, max_chars - 3) .. "..." end
     return text
-end
-
-local function fit_width(text, max_width)
-    text = one_line(text)
-    max_width = math.max(1, max_width or 80)
-    if vim.fn.strdisplaywidth(text) <= max_width then return text end
-    local suffix = "..."
-    local chars = vim.fn.strchars(text)
-    local out = text
-    while chars > 0 and vim.fn.strdisplaywidth(out .. suffix) > max_width do
-        chars = chars - 1
-        out = vim.fn.strcharpart(text, 0, chars)
-    end
-    return out .. suffix
 end
 
 local function id_key(id) return type(id) .. ":" .. tostring(id) end
@@ -209,6 +194,10 @@ end
 
 local function normalize_boolean_property(raw, field)
     field.default = scalar_default(raw, "boolean")
+    field.options = {
+        { value = true, value_text = "yes", label = "yes" },
+        { value = false, value_text = "no", label = "no" },
+    }
     return field
 end
 
@@ -372,6 +361,29 @@ local function default_text(field)
     return tostring(value)
 end
 
+local function option_display(option)
+    local text = tostring(option.label)
+    if option.description and option.description ~= "" then
+        text = text .. " — " .. one_line(option.description)
+    end
+    return text
+end
+
+local function option_checked(field, option)
+    local default = field.default
+    if default == nil then return false end
+    if field.type == "array" then
+        if type(default) ~= "table" then return false end
+        for _, item in ipairs(default) do
+            if option.value == item or option.value_text == tostring(item) then return true end
+        end
+        return false
+    end
+    return option.value == default
+        or option.value_text == tostring(default)
+        or tostring(option.label) == tostring(default)
+end
+
 local function render_choices(field)
     local labels = {}
     for _, option in ipairs(field.options or {}) do
@@ -403,35 +415,35 @@ end
 
 function M.render(doc, _context)
     local lines, answer_rows = {}, {}
-    for _, field in ipairs(doc.fields or {}) do
-        local header = "- [ ] **" .. tostring(field.title):gsub("%s+", " ") .. "**"
+    for index, field in ipairs(doc.fields or {}) do
+        local first_option_row = nil
+        local header = index .. ". **" .. tostring(field.title):gsub("%s+", " ") .. "**"
         if field.required then header = header .. " (required)" end
         lines[#lines + 1] = header
         if field.description then
             for _, desc_line in ipairs(vim.split(field.description, "\n", { plain = true })) do
-                lines[#lines + 1] = "  " .. desc_line
+                lines[#lines + 1] = desc_line
             end
         end
-        if field.options then
-            lines[#lines + 1] = "  Choices:"
+        if field.options and #field.options > 0 then
             for _, option in ipairs(field.options) do
-                local line = "  - " .. tostring(option.label)
-                if option.description and option.description ~= "" then
-                    line = line .. " — " .. one_line(option.description)
-                end
-                lines[#lines + 1] = line
+                local mark = option_checked(field, option) and "x" or " "
+                lines[#lines + 1] = "- [" .. mark .. "] " .. option_display(option)
+                if first_option_row == nil then first_option_row = #lines end
             end
-        end
-        local hint = render_answer_hint(field)
-        local answer_line
-        if hint and hint ~= "" then
-            answer_line = "  Answer (" .. hint .. "): " .. default_text(field)
+            answer_rows[field.key] = first_option_row
         else
-            answer_line = "  Answer: " .. default_text(field)
+            local hint = render_answer_hint(field)
+            local answer_line
+            if hint and hint ~= "" then
+                answer_line = "Answer (" .. hint .. "): " .. default_text(field)
+            else
+                answer_line = "Answer: " .. default_text(field)
+            end
+            lines[#lines + 1] = answer_line
+            answer_rows[field.key] = #lines
         end
-        lines[#lines + 1] = answer_line
-        answer_rows[field.key] = #lines
-        if field ~= doc.fields[#doc.fields] then lines[#lines + 1] = "" end
+        if index < #doc.fields then lines[#lines + 1] = "" end
     end
     if #lines == 0 then lines[1] = "" end
     return { lines = lines, answer_rows = answer_rows }
@@ -589,10 +601,162 @@ local function parse_field(field, text)
     return nil, "unsupported property type"
 end
 
+local function match_option(field, text)
+    text = vim.trim(text)
+    for _, option in ipairs(field.options or {}) do
+        if
+            text == option_display(option)
+            or text == tostring(option.label)
+            or text == option.value_text
+        then
+            return option
+        end
+    end
+end
+
+local function choice_error(field, row, message)
+    return { row = row, key = field.key, message = field.title .. ": " .. message }
+end
+
+local function read_block(field, block)
+    local sel = { marked = {}, marked_rows = {}, option_lines = 0, errors = {} }
+    for _, line in ipairs(block.lines) do
+        local box, rest = line.text:match "^%s*%-%s+%[([ xX])%]%s+(.*)$"
+        if box and field.options then
+            sel.option_lines = sel.option_lines + 1
+            local option = match_option(field, rest)
+            if not option then
+                sel.errors[#sel.errors + 1] =
+                    choice_error(field, line.row, "unknown option '" .. vim.trim(rest) .. "'")
+            elseif box:lower() == "x" then
+                if not vim.tbl_contains(sel.marked, option) then
+                    sel.marked[#sel.marked + 1] = option
+                end
+                sel.marked_rows[#sel.marked_rows + 1] = line.row
+            end
+        end
+        local answer = line.text:match "^%s*Answer[^:]*:%s*(.*)$"
+        if answer then
+            sel.answer_text = vim.trim(answer)
+            sel.answer_row = line.row
+        end
+    end
+    return sel
+end
+
+local function add_assignment(assignments, key, value)
+    assignments[#assignments + 1] = { key = key, value = value }
+end
+
+local function resolve_array(field, block, sel)
+    local errors, assignments = {}, {}
+    local values = {}
+    for _, option in ipairs(sel.marked) do
+        values[#values + 1] = option.value
+    end
+    if #values == 0 then
+        if field.required then
+            local need = tostring(field.min_items or 1)
+            errors[1] = choice_error(field, block.header_row, "select at least " .. need)
+        end
+        return assignments, errors
+    end
+    if field.min_items and #values < field.min_items then
+        local row = sel.marked_rows[1] or block.header_row
+        errors[1] = choice_error(field, row, "select at least " .. tostring(field.min_items))
+        return assignments, errors
+    end
+    if field.max_items and #values > field.max_items then
+        local row = sel.marked_rows[field.max_items + 1] or sel.marked_rows[#sel.marked_rows]
+        errors[1] = choice_error(field, row, "select at most " .. tostring(field.max_items))
+        return assignments, errors
+    end
+    add_assignment(assignments, field.key, values)
+    return assignments, errors
+end
+
+local function resolve_boolean(field, block, sel)
+    if #sel.marked == 0 then
+        if field.required then
+            return {}, { choice_error(field, block.header_row, "select yes or no") }
+        end
+        return {}, {}
+    end
+    if #sel.marked > 1 then
+        return {}, { choice_error(field, sel.marked_rows[2], "select only one option") }
+    end
+    return { { key = field.key, value = sel.marked[1].value } }, {}
+end
+
+local function resolve_single_choice(field, block, sel)
+    if #sel.marked == 0 then
+        if field.required then
+            return {}, { choice_error(field, block.header_row, "select one option") }
+        end
+        return {}, {}
+    end
+    if #sel.marked > 1 then
+        return {}, { choice_error(field, sel.marked_rows[2], "select only one option") }
+    end
+    local value, err = validate_string_value(field, tostring(sel.marked[1].value))
+    if err then return {}, { choice_error(field, sel.marked_rows[1], err) } end
+    return { { key = field.key, value = value } }, {}
+end
+
+local function resolve_choices(field, block, sel)
+    if field.type == "array" then return resolve_array(field, block, sel) end
+    if field.type == "boolean" then return resolve_boolean(field, block, sel) end
+    return resolve_single_choice(field, block, sel)
+end
+
+local function resolve_answer(field, block, sel)
+    if not sel.answer_row then
+        return {}, { choice_error(field, block.header_row, "missing Answer line") }
+    end
+    if sel.answer_text == "" then
+        if field.required then
+            return {}, { choice_error(field, sel.answer_row, "required answer is empty") }
+        end
+        return {}, {}
+    end
+    local value, err = parse_field(field, sel.answer_text)
+    if err then return {}, { choice_error(field, sel.answer_row, err) } end
+    return { { key = field.key, value = value } }, {}
+end
+
+local function parse_content(fields, blocks, content)
+    local errors = {}
+    for i, field in ipairs(fields) do
+        local block = blocks[i]
+        local sel = read_block(field, block)
+        local assignments, errs = {}, {}
+        if #sel.errors > 0 then
+            errs = sel.errors
+        elseif field.options and sel.option_lines > 0 then
+            assignments, errs = resolve_choices(field, block, sel)
+        else
+            assignments, errs = resolve_answer(field, block, sel)
+        end
+        for _, err in ipairs(errs) do
+            errors[#errors + 1] = err
+        end
+        if #errs == 0 then
+            for _, item in ipairs(assignments) do
+                content[item.key] = item.value
+            end
+        end
+    end
+    return errors
+end
+
+local function is_question_header(line)
+    return line:match "^%d+%.%s+%*%*" or line:match "^%-%s+%[[ xX]%]%s+%*%*" or false
+end
+
 function M.parse(doc, lines)
     local blocks = {}
     for i, line in ipairs(lines or {}) do
-        if line:match "^%-%s+%[[ xX]%]%s+" then
+        if is_question_header(line) then
             blocks[#blocks + 1] = { header_row = i, lines = {} }
         elseif #blocks > 0 then
             local block = blocks[#blocks]
@@ -615,44 +779,8 @@ function M.parse(doc, lines)
                 },
             }
     end
-    local content, errors = {}, {}
-    for i, field in ipairs(fields) do
-        local block = blocks[i]
-        local answer_text, answer_row
-        for _, line in ipairs(block.lines) do
-            local value = line.text:match "^%s*Answer[^:]*:%s*(.*)$"
-            if value then
-                answer_text = vim.trim(value)
-                answer_row = line.row
-            end
-        end
-        if not answer_row then
-            errors[#errors + 1] = {
-                row = block.header_row,
-                key = field.key,
-                message = field.title .. ": missing Answer line",
-            }
-        elseif answer_text == "" then
-            if field.required then
-                errors[#errors + 1] = {
-                    row = answer_row,
-                    key = field.key,
-                    message = field.title .. ": required answer is empty",
-                }
-            end
-        else
-            local value, err = parse_field(field, answer_text)
-            if err then
-                errors[#errors + 1] = {
-                    row = answer_row,
-                    key = field.key,
-                    message = field.title .. ": " .. err,
-                }
-            else
-                content[field.key] = value
-            end
-        end
-    end
+    local content = {}
+    local errors = parse_content(fields, blocks, content)
     if #errors > 0 then return nil, errors end
     return content
 end
@@ -678,127 +806,8 @@ local function build_context(opts, record)
     }
 end
 
-local function close_ui(record)
-    local buf, win, group = record.buf, record.win, record.augroup
-    record.buf, record.win, record.augroup = nil, nil, nil
-    if type(buf) == "number" then buffer_managers[buf] = nil end
-    if group then
-        local ok = pcall(vim.api.nvim_del_augroup_by_name, group)
-        if not ok then vim.schedule(function() pcall(vim.api.nvim_del_augroup_by_name, group) end) end
-    end
-    if type(win) == "number" and vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
-    if type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) then
-        pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    end
-end
-
-local function register_buffer(record, buf, win)
-    record.buf, record.win = buf, win
-    local mgr = record.manager
-    buffer_managers[buf] = mgr
-    local group_name = "acp_question_buf_" .. tostring(buf)
-    record.augroup = group_name
-    local group = vim.api.nvim_create_augroup(group_name, { clear = true })
-    vim.api.nvim_create_autocmd("BufWriteCmd", {
-        group = group,
-        buffer = buf,
-        callback = function()
-            if not record.resolved then mgr:accept(record) end
-        end,
-    })
-    vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
-        group = group,
-        buffer = buf,
-        callback = function()
-            if not record.resolved then mgr:decline(record) end
-        end,
-    })
-    vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "InsertLeave" }, {
-        group = group,
-        buffer = buf,
-        callback = function()
-            if not record.resolved and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified then
-                vim.bo[buf].modified = false
-            end
-        end,
-    })
-    vim.api.nvim_create_autocmd("WinClosed", {
-        group = group,
-        callback = function(ev)
-            if not record.resolved and record.win == tonumber(ev.match) then mgr:decline(record) end
-        end,
-    })
-end
-
-local function open_ui(record)
-    local mgr = record.manager
-    local ctx = build_context(mgr.opts, record)
-    local rendered = M.render(record.doc, ctx)
-    local lines = rendered.lines
-    local name = ("acp-question://%s/%s"):format(
-        tostring(ctx.token or "session"):gsub("[^%w_.%-]", "-"),
-        tostring(record.request_id):gsub("[^%w_.%-]", "-")
-    )
-    local buf = vim.api.nvim_create_buf(true, false)
-    local ok_name, err_name = pcall(vim.api.nvim_buf_set_name, buf, name)
-    if not ok_name then
-        pcall(vim.api.nvim_buf_delete, buf, { force = true })
-        error("could not name question buffer: " .. tostring(err_name))
-    end
-    vim.bo[buf].buftype = "acwrite"
-    vim.bo[buf].swapfile = false
-    vim.bo[buf].bufhidden = "wipe"
-    vim.bo[buf].modified = false
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-    vim.bo[buf].filetype = "markdown"
-    vim.bo[buf].modified = false
-
-    local width = math.min(100, math.max(30, vim.o.columns - 8))
-    local max_height = math.max(1, vim.o.lines - 8)
-    local height = math.max(1, math.min(#lines, max_height))
-    local row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
-    local col = math.max(0, math.floor((vim.o.columns - width) / 2))
-    local title = " "
-        .. fit_width(ctx.identity .. (ctx.message ~= "" and (" — " .. ctx.message) or ""), width - 4)
-        .. " "
-    local footer = " :w accept · :q decline · :Acp question cancel "
-    local win_opts = {
-        relative = "editor",
-        width = width,
-        height = height,
-        row = row,
-        col = col,
-        style = "minimal",
-        border = "rounded",
-        title = title,
-        title_pos = "center",
-        footer = footer,
-        footer_pos = "center",
-    }
-    local ok, win = pcall(vim.api.nvim_open_win, buf, true, win_opts)
-    if not ok then
-        win_opts.footer = nil
-        win_opts.footer_pos = nil
-        win = vim.api.nvim_open_win(buf, true, win_opts)
-    end
-    register_buffer(record, buf, win)
-    for opt, value in pairs {
-        wrap = true,
-        number = false,
-        relativenumber = false,
-        cursorline = false,
-        conceallevel = 0,
-        spell = false,
-        signcolumn = "no",
-        foldcolumn = "0",
-    } do
-        pcall(function() vim.wo[win][opt] = value end)
-    end
-    local first_field = record.doc.fields and record.doc.fields[1]
-    local first_row = first_field and rendered.answer_rows[first_field.key] or 1
-    first_row = math.max(1, math.min(first_row, #lines))
-    local line = lines[first_row] or ""
-    pcall(vim.api.nvim_win_set_cursor, win, { first_row, #line })
+local function hide_ui(opts, record)
+    if type(opts.hide_ui) == "function" then pcall(opts.hide_ui, record) end
 end
 
 local Manager = {}
@@ -839,9 +848,18 @@ function Manager:show(record)
     end
     self.active = record
     record.state = "active"
-    local ok, err = pcall(open_ui, record)
+    record.context = build_context(self.opts, record)
+    local ok_render, rendered = pcall(M.render, record.doc, record.context)
+    record.rendered = ok_render and rendered or { lines = { "" }, answer_rows = {} }
+    record.lines = vim.deepcopy(record.rendered.lines)
+    local ok, err
+    if type(self.opts.show_ui) == "function" then
+        ok, err = pcall(self.opts.show_ui, record)
+    else
+        ok, err = false, "no question UI handler"
+    end
     if not ok then
-        vim.notify("ACP: could not open question: " .. tostring(err), vim.log.levels.ERROR)
+        vim.notify("ACP: could not show question: " .. tostring(err), vim.log.levels.ERROR)
         self:resolve(record, "decline", nil, { notice = false })
     end
 end
@@ -884,7 +902,7 @@ function Manager:resolve(record, action, content, opts)
     self:unregister(record)
     if self.active == record then self.active = nil end
     self:remove_from_queue(record)
-    close_ui(record)
+    hide_ui(self.opts, record)
     local result
     if action == "accept" then
         if type(content) ~= "table" or next(content) == nil then content = vim.empty_dict() end
@@ -907,38 +925,23 @@ function Manager:resolve(record, action, content, opts)
     return true
 end
 
-function Manager:accept(record)
-    if not record or record.resolved or self.active ~= record then return end
-    local buf = record.buf
-    if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
-    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+function Manager:accept(record, lines)
+    if not record or record.resolved or self.active ~= record then return false end
+    lines = lines or record.lines or {}
     local content, errors = M.parse(record.doc, lines)
-    if not content then
-        local messages = {}
-        for _, error in ipairs(errors) do
-            messages[#messages + 1] = error.message
-        end
-        vim.notify("ACP question: " .. table.concat(messages, "; "), vim.log.levels.WARN)
-        local first = errors[1]
-        local win = record.win
-        if not win or not vim.api.nvim_win_is_valid(win) then
-            local found = vim.fn.bufwinid(buf)
-            if found and found > 0 then win = found end
-        end
-        if win and vim.api.nvim_win_is_valid(win) then
-            pcall(vim.api.nvim_set_current_win, win)
-            local row = math.max(1, math.min(first and first.row or 1, vim.api.nvim_buf_line_count(buf)))
-            local line = lines[row] or ""
-            pcall(vim.api.nvim_win_set_cursor, win, { row, #line })
-        end
-        return
-    end
+    if not content then return nil, errors end
     self:resolve(record, "accept", content)
+    return true
 end
 
 function Manager:decline(record)
-    if not record or record.resolved then return end
-    self:resolve(record, "decline")
+    if not record or record.resolved then return false end
+    return self:resolve(record, "decline")
+end
+
+function Manager:decline_active()
+    if not self.active then return false end
+    return self:decline(self.active)
 end
 
 function Manager:cancel_active()
@@ -972,7 +975,7 @@ function Manager:close_all(reason, opts)
             record.resolved = true
             record.state = "dismissed"
             self:unregister(record)
-            close_ui(record)
+            hide_ui(self.opts, record)
             count = count + 1
             if opts.action then
                 local can_send = type(self.opts.can_send) == "function" and self.opts.can_send(record) or false
@@ -1021,16 +1024,28 @@ function M.summary(state)
         pending = (active and 1 or 0) + #mgr.queue,
         queued = #mgr.queue,
         active = active and tostring(active.request_id) or nil,
-        buffer = active and active.buf or nil,
-        window = active and active.win or nil,
+        buffer = state and state.buf or nil,
         message = active and active.message or nil,
     }
 end
 
+local function manager_for_buffer(buf)
+    if type(buf) ~= "number" then return nil end
+    for state, mgr in pairs(managers) do
+        if state and state.buf == buf then return mgr end
+    end
+end
+
 function M.cancel_buffer(buf)
-    local mgr = type(buf) == "number" and buffer_managers[buf] or nil
+    local mgr = manager_for_buffer(buf)
     if not mgr then return false end
     return mgr:cancel_active()
+end
+
+function M.decline_buffer(buf)
+    local mgr = manager_for_buffer(buf)
+    if not mgr then return false end
+    return mgr:decline_active()
 end
 
 M.id_key = id_key
