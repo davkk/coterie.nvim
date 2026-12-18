@@ -3144,6 +3144,7 @@ local function new_session(on_wipe, on_sessions)
         local replacement = vim.list_slice(lines, prefix + 1, #lines - suffix)
         set_lines(buf, first + prefix, last - suffix, replacement)
         if state.shadow_lines then view().splice(state.shadow_lines, first + prefix, last - suffix, replacement) end
+        return first + prefix
     end
 
     local function render_transcript(buf, parts, before_write)
@@ -3206,9 +3207,10 @@ local function new_session(on_wipe, on_sessions)
                 cursors[win] = { tool_rows[block], math.min(cur[2], #lines[tool_rows[block]]) }
             end
         end
-        regions.set_folds(buf, ranges)
+        local last_fold = regions.set_folds(buf, ranges)
         local start = draft_range(buf)
-        patch_lines(buf, 0, start, lines, before_write)
+        local first_changed = patch_lines(buf, 0, start, lines, before_write)
+        regions.refresh_insert_folds(buf, first_changed, last_fold)
         mark_composer(buf, #lines)
         regions.replace(state, ranges)
         for win, pos in pairs(cursors) do

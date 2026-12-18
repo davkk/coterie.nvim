@@ -49,21 +49,35 @@ local function sync(range)
     end
 end
 
-local function fold_levels(ranges)
-    local levels = {}
+function M.set_folds(buf, ranges)
+    local levels, last = {}, 0
     for _, range in ipairs(ranges) do
         if range.kind == "tool_summary" then
+            last = range.last + range.target.hidden
             levels[tostring(range.first + 1)] = ">1"
-            for row = range.first + 2, range.last + range.target.hidden do
+            for row = range.first + 2, last do
                 levels[tostring(row)] = 1
             end
         end
     end
-    return levels
+    vim.b[buf].acp_folds = levels
+    return last
 end
 
-function M.set_folds(buf, ranges)
-    vim.b[buf].acp_folds = fold_levels(ranges)
+-- Neovim skips expression folds in Insert mode, even for edits above the draft.
+-- Reassigning foldexpr invalidates the cache. Read it in the same Normal command
+-- so Neovim rebuilds it immediately and preserves manually opened folds.
+local refresh_folds = vim.keycode "<Cmd>let &l:foldexpr = &l:foldexpr | call foldlevel(1)<CR>"
+
+function M.refresh_insert_folds(buf, first, last_fold)
+    if not first or first >= last_fold or not api.nvim_get_mode().mode:match "^[iR]" then return end
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+        api.nvim_win_call(win, function()
+            local view = vim.fn.winsaveview()
+            vim.cmd("noautocmd normal! " .. refresh_folds)
+            vim.fn.winrestview(view)
+        end)
+    end
 end
 
 function M.setup_window(win, reset)
@@ -103,7 +117,10 @@ function M.resize(state, range, last)
         next_range.first, next_range.last = pos[1], pos[3].end_row
         sync(next_range)
     end
-    if range.kind ~= "stream" and range.kind ~= "queue" then M.set_folds(state.buf, state.regions) end
+    if range.kind ~= "stream" and range.kind ~= "queue" then
+        local last_fold = M.set_folds(state.buf, state.regions)
+        M.refresh_insert_folds(state.buf, range.first, last_fold)
+    end
 end
 
 return M
