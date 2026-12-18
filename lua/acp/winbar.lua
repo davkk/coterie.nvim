@@ -122,7 +122,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, question, status, subagents, harness, model, model_short, effort, context, editing, width }
+--- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
@@ -130,7 +130,9 @@ function M.render(info, frame_idx)
     local width = info.width or 0
     local badges = {}
     if info.question then
-        badges[#badges + 1] = hl("AcpWinbarQuestion", "QUESTION")
+        local waiting = info.queued_forms or 0
+        local label = waiting > 0 and ("QUESTION +" .. waiting) or "QUESTION"
+        badges[#badges + 1] = hl("AcpWinbarQuestion", label)
     end
     local steer = tonumber(info.steer) or 0
     local queued = tonumber(info.queued) or 0

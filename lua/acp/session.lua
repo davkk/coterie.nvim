@@ -1877,7 +1877,8 @@ local function new_session(on_wipe, on_sessions)
                     end,
                     show_ui = function(record)
                         local ctx = record.context or {}
-                        local label = "Question"
+                        local count = #record.doc.fields
+                        local label = count > 1 and (count .. " questions") or "Question"
                         if ctx.identity and ctx.identity ~= "" then label = label .. " · " .. ctx.identity end
                         if ctx.message and ctx.message ~= "" then
                             label = label .. " — " .. one_line(ctx.message, 200)
@@ -1908,18 +1909,19 @@ local function new_session(on_wipe, on_sessions)
                             local count = vim.api.nvim_buf_line_count(buf)
                             row = math.max(1, math.min(count, row))
                             local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
-                            pcall(vim.api.nvim_win_set_cursor, 0, { row, #line })
+                            local col = first_field and first_field.options and 3 or #line
+                            pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
                             state.normal_cursor_row = row
                             sync_editability(buf)
                         end
                     end,
                     hide_ui = function(record)
                         local block = record.block
+                        if not block then return end
                         record.block = nil
                         local focus_draft = false
                         if
-                            block
-                            and block.first
+                            block.first
                             and block.last
                             and state.buf
                             and vim.api.nvim_buf_is_valid(state.buf)
@@ -1928,7 +1930,7 @@ local function new_session(on_wipe, on_sessions)
                             local row = vim.api.nvim_win_get_cursor(0)[1]
                             focus_draft = row >= block.first + 1 and row <= block.last
                         end
-                        if block then remove_block(block) end
+                        remove_block(block)
                         if state.inline_edit and state.inline_edit.block == block then
                             state.inline_edit = nil
                             machine().dispatch(state, "edit_cancel")
@@ -1950,7 +1952,8 @@ local function new_session(on_wipe, on_sessions)
                         if result.action == "accept" then
                             local fields = record.doc and record.doc.fields or {}
                             for _, field in ipairs(fields) do
-                                local value = type(result.content) == "table" and result.content[field.key] or nil
+                                local value = result.content[field.key]
+                                local note = field.note and result.content[field.note.key]
                                 if value ~= nil and value ~= vim.NIL then
                                     local rendered
                                     if type(value) == "table" then
@@ -1962,7 +1965,10 @@ local function new_session(on_wipe, on_sessions)
                                     else
                                         rendered = tostring(value)
                                     end
+                                    if note then rendered = rendered .. " (" .. note .. ")" end
                                     parts[#parts + 1] = tostring(field.title) .. ": " .. rendered
+                                elseif note then
+                                    parts[#parts + 1] = tostring(field.title) .. ": " .. note
                                 end
                             end
                             parts = { "accepted" .. (#parts > 0 and (" — " .. table.concat(parts, "; ")) or "") }
@@ -1987,7 +1993,9 @@ local function new_session(on_wipe, on_sessions)
                 state._question_manager = mgr
             end
             local ok, err = mgr:enqueue(msg, params)
-            if not ok then
+            if ok and #mgr.queue > 0 and state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+                sync_winbar(state.buf)
+            elseif not ok then
                 send_raw {
                     jsonrpc = "2.0",
                     id = msg.id,
@@ -2445,7 +2453,7 @@ local function new_session(on_wipe, on_sessions)
         block.lines = lines
         local ok, errors = mgr:accept(record, lines)
         if ok then
-            if saved_view then M.render(saved_view) end
+            if saved_view and not mgr.active then M.render(saved_view) end
             return true
         end
         if errors then
@@ -3200,6 +3208,7 @@ local function new_session(on_wipe, on_sessions)
             queued = queued,
             steer = steered,
             question = question_mgr and question_mgr.active and true or false,
+            queued_forms = question_mgr and #question_mgr.queue or 0,
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
