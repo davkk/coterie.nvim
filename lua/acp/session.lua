@@ -1274,7 +1274,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function short_session_id(id)
         id = tostring(id or "")
-        if #id > 12 then return id:sub(1, 12) .. "…" end
+        if #id > 12 then return id:sub(1, 12) .. "..." end
         return id
     end
 
