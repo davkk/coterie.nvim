@@ -627,8 +627,10 @@ function M.render_lines(env)
     flush_tool_run()
 
     local prev_tool = false
+    local prev_skill = false
     for _, block in ipairs(active_blocks) do
         local notice = system_notification(block)
+        if block.kind ~= "tool" then prev_skill = false end
         if notice then
             add_part("notification", "<!-- " .. comment_safe(notice) .. " -->")
             prev_tool = false
@@ -760,8 +762,16 @@ function M.render_lines(env)
             add_part(block, text)
             prev_tool = false
         elseif block.kind == "tool" then
-            local standalone = block.subagent or is_skill_tool(block)
-            local gap = standalone or not prev_tool
+            local skill = is_skill_tool(block)
+            local standalone = block.subagent or skill
+            local gap
+            if skill and prev_skill then
+                gap = false
+            elseif standalone then
+                gap = true
+            else
+                gap = not prev_tool
+            end
             local previous = parts[#parts]
             if previous and type(previous.key) == "table" and previous.key.type == "text" then
                 previous.text = previous.text:gsub("[\r\n]%s*$", "")
@@ -781,10 +791,12 @@ function M.render_lines(env)
             end
             add_part(block, line, nil, gap)
             prev_tool = not standalone
+            prev_skill = skill
             local diff = tool_diff(block)
             if diff then
                 add_part({ kind = "tool_diff", block = block }, diff, nil, false)
                 prev_tool = false
+                prev_skill = false
             end
         end
     end
