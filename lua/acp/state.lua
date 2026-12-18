@@ -39,6 +39,7 @@ function M.new()
         steer_inflight = nil,
         queue_rows = {},
         queue_start = nil,
+        separator_row = nil,
         undo_floor = 0,
         render_undo = {},
         prompt_in_flight = false,

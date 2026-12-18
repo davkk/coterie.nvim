@@ -8,7 +8,7 @@
 - Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields, reserving space for right-side indicators.
 - Idle winbar starts blank on the left; loading/thinking/working shows the busy frame.
 - Winbar updates when model/effort change (`:Acp model`, `:Acp effort`) or when the config option changes from the agent (`config_option_update`).
-- Thinking state shows an animated dots indicator (`.`, `...`, ` ..`, `  .`) in the separator virtual line right below the sent prompt/above the message box (no transcript row shift).
+- Thinking state shows an animated dots indicator (`.`, `...`, ` ..`, `  .`) as virtual text on the separator blank line right below the sent prompt/above the message box (no transcript row shift).
 - Prompt background highlight changes while busy without adding indicator text.
 
 ## How to get to it (user POV)
