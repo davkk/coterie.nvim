@@ -109,6 +109,18 @@ function M.draft_has_cursor(state, ns, buf)
     return row > start and row <= finish
 end
 
+function M.reveal_attachments(buf)
+    if vim.fn.line "w$" >= api.nvim_buf_line_count(buf) then return end
+    local draft = vim.fn.winsaveview()
+    -- Let Neovim account for wrapped lines and folds when bottom-aligning the cards.
+    vim.cmd "keepjumps normal! Gzb"
+    local bottom = vim.fn.winsaveview()
+    draft.topline = math.min(bottom.topline, draft.lnum)
+    draft.topfill = bottom.topfill
+    draft.skipcol = bottom.skipcol
+    vim.fn.winrestview(draft)
+end
+
 function M.inline_range(state)
     local edit = state.inline_edit
     if not edit or not edit.first then return nil end

@@ -3333,6 +3333,18 @@ local function new_session(on_wipe, on_sessions)
         end
         sync_editability(buf)
         update_input_decorations()
+        if state.reveal_attachments_win and not streaming then
+            local win = state.reveal_attachments_win
+            state.reveal_attachments_win = nil
+            if
+                win == vim.api.nvim_get_current_win()
+                and vim.api.nvim_get_current_buf() == buf
+                and #state.pending_rows > 0
+                and draft_has_cursor(buf)
+            then
+                view().reveal_attachments(buf)
+            end
+        end
         refresh_inline_images()
         schedule_inline_refresh()
         state.render_dirty = false
@@ -4717,6 +4729,9 @@ local function new_session(on_wipe, on_sessions)
             bytes = #data,
             thumbnail = true,
         })
+        if vim.api.nvim_get_current_buf() == state.buf and draft_has_cursor(state.buf) then
+            state.reveal_attachments_win = vim.api.nvim_get_current_win()
+        end
         update_input_decorations()
         M.schedule_render()
         return true
