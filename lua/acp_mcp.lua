@@ -55,7 +55,7 @@ M.tools = {
     },
     {
         name = "send_agent",
-        description = "Queue a task or reply for another ACP agent session by name or session id. Returns when queued; use ask_agent for a direct reply or wait_agent/read_agent for asynchronous work. Sender identity is attached automatically.",
+        description = "Send a task or reply by agent name or session id without waiting for a reply. Steers an active turn when supported and queues the message if steering is unavailable. Sender identity is attached automatically.",
         inputSchema = {
             type = "object",
             properties = {

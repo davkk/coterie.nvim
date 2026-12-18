@@ -10,7 +10,7 @@ local function usage()
         "Commands:",
         "  harnesses                          List configured ACP harnesses",
         "  launch <name> --harness <h>        Spawn a named worker (--model, --effort, --cwd, --prompt, --prompt-file)",
-        "  send <name> <message>              Queue a message for an agent",
+        "  send <name> <message>              Send without waiting, steering an active turn when supported",
         "  ask <name> <message> [--timeout N] Send a message and wait for the reply",
         "  wait [name...] [--any] [--timeout N] Wait for agents to become idle",
         "  read <name> [--all]                Read the latest reply or full transcript",
