@@ -122,7 +122,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, read_only, editing, width }
+--- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, session_id, read_only, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
@@ -219,6 +219,10 @@ function M.render(info, frame_idx)
     local left = activity_str
     if #config > 0 then
         left = left .. activity_sep .. table.concat(config, hl("AcpWinbarSep", " · "))
+    end
+    local id = info.session_id
+    if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then
+        left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", id)
     end
     return left .. right
 end
