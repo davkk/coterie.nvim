@@ -760,7 +760,8 @@ function M.render_lines(env)
             add_part(block, text)
             prev_tool = false
         elseif block.kind == "tool" then
-            local gap = not prev_tool
+            local standalone = block.subagent or is_skill_tool(block)
+            local gap = standalone or not prev_tool
             local previous = parts[#parts]
             if previous and type(previous.key) == "table" and previous.key.type == "text" then
                 previous.text = previous.text:gsub("[\r\n]%s*$", "")
@@ -779,7 +780,7 @@ function M.render_lines(env)
                 line = line:gsub("^<!%-%-%s*", "<!-- " .. short_session_id(scope_name) .. " · ", 1)
             end
             add_part(block, line, nil, gap)
-            prev_tool = true
+            prev_tool = not standalone
             local diff = tool_diff(block)
             if diff then
                 add_part({ kind = "tool_diff", block = block }, diff, nil, false)
