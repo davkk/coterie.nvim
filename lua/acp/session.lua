@@ -5042,7 +5042,7 @@ local function new_session(on_wipe, on_sessions)
         return false
     end
 
-    function M.set_config_option(config_id, value)
+    function M.set_config_option(config_id, value, on_result)
         if state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
             return false
@@ -5055,8 +5055,8 @@ local function new_session(on_wipe, on_sessions)
         local prev_value = opt and opt.currentValue
         state.config_seq = state.config_seq + 1
         local seq = state.config_seq
-        local session_id = state.session_id
-        if opt then
+        local job, session_id = transport_job(), state.session_id
+        if opt and not on_result then
             opt.currentValue = value
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             M.schedule_render()
@@ -5067,9 +5067,16 @@ local function new_session(on_wipe, on_sessions)
             value = value,
         }
         if type(value) == "boolean" then params.type = "boolean" end
-        request("session/set_config_option", params, function(err, result)
-            if state.session_id ~= session_id then return end
+        local request_id = request("session/set_config_option", params, function(err, result)
+            if transport_job() ~= job or state.session_id ~= session_id then
+                if on_result then on_result("The ACP session changed before responding.") end
+                return
+            end
             if err then
+                if on_result then
+                    on_result("Model change rejected: " .. json_text(err))
+                    return
+                end
                 if seq == state.config_seq and opt and opt.currentValue == value then
                     opt.currentValue = prev_value
                     if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
@@ -5078,12 +5085,15 @@ local function new_session(on_wipe, on_sessions)
                 M.schedule_render()
                 return
             end
-            if seq == state.config_seq and result and type(result.configOptions) == "table" then
-                state.config_options = result.configOptions
+            local options = type(result) == "table" and result.configOptions or nil
+            if seq == state.config_seq and type(options) == "table" then
+                state.config_options = options
                 if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
             end
             M.schedule_render()
+            if on_result then on_result(nil, options) end
         end)
+        if on_result then return true, request_id end
         return true
     end
 
@@ -5094,6 +5104,48 @@ local function new_session(on_wipe, on_sessions)
             return false
         end
         return select_config_option(opt, model, "model", add_system)
+    end
+
+    function M.request_model(model, reply)
+        if state.read_only then return reply("Subagent sessions are read-only.", true) end
+        if not transport_job() or not state.session_id or state.loading then
+            return reply("The ACP session is not ready to change models.", true)
+        end
+        local opt = model_option()
+        local id = option_id(opt)
+        if not id then return reply("The harness does not advertise an ACP model option.", true) end
+        local choice = resolve_option_choice(opt, model)
+        if not choice then return reply("Model is not available: " .. model, true) end
+
+        local timer
+        local function finish(message, is_error)
+            if timer and not timer:is_closing() then
+                timer:stop()
+                timer:close()
+            end
+            reply(message, is_error)
+        end
+        local sent, request_id = M.set_config_option(id, choice.value, function(err, options)
+            if err then return finish(err, true) end
+            local accepted = "Harness accepted the request for " .. tostring(choice.value) .. ". "
+            for _, updated in ipairs(type(options) == "table" and options or {}) do
+                if option_id(updated) == id and updated.currentValue ~= nil and updated.currentValue ~= vim.NIL then
+                    if updated.currentValue == choice.value then
+                        return finish("Harness reports model " .. tostring(choice.value) .. " configured.", false)
+                    end
+                    return finish(accepted .. "It reports model " .. tostring(updated.currentValue)
+                        .. " still configured. The change may be deferred.", false)
+                end
+            end
+            finish(accepted .. "The requested model is unconfirmed and the change may be deferred.", false)
+        end)
+        if not sent then return finish("Could not request the model change.", true) end
+        local pending = (state.connection or state).pending
+        timer = vim.defer_fn(function()
+            pending[request_id] = nil
+            finish("Timed out waiting for the harness. The model change is unconfirmed.", true)
+        end, 15000)
+        return choice.value
     end
 
     function M.set_reasoning(level)

@@ -10,6 +10,7 @@ local function usage()
         "Commands:",
         "  harnesses                          List configured ACP harnesses",
         "  launch <name> --harness <h>        Spawn a named worker (--model, --effort, --cwd, --prompt, --prompt-file)",
+        "  set-model <name> <model>           Request a model change in a running session",
         "  send <name> <message>              Send without waiting, steering an active turn when supported",
         "  ask <name> <message> [--timeout N] Send a message and wait for the reply",
         "  wait [name...] [--any] [--timeout N] Wait for agents to become idle",
@@ -191,6 +192,11 @@ local function command_request(parsed)
         if flags.cwd and flags.cwd ~= "" then args.cwd = flags.cwd end
         if prompt and prompt ~= "" then args.prompt = prompt end
         return "launch_agent_ui", args, nil
+    elseif command == "set-model" or command == "set-agent-model" or command == "set_agent_model" then
+        local name = require_name(positionals, 2, "agent name")
+        local model = require_name(positionals, 3, "model")
+        if #positionals > 3 then error "quote model names that contain spaces" end
+        return "set_agent_model", { name = name, model = model }, nil
     elseif command == "send" or command == "send-agent" or command == "send_agent" then
         local name = require_name(positionals, 2, "agent name")
         local message = positional_message(positionals, flags, 3)

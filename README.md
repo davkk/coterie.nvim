@@ -63,6 +63,7 @@ The CLI reads those environment variables by default, so inside a coterie sessio
 ```bash
 "$COTERIE_RPC_CLI" harnesses
 "$COTERIE_RPC_CLI" launch reviewer --harness mock --model mock-large --effort high --prompt "Review the diff"
+"$COTERIE_RPC_CLI" set-model reviewer mock-small
 "$COTERIE_RPC_CLI" ask reviewer "What did you find?"
 "$COTERIE_RPC_CLI" send reviewer "Now check the tests"
 "$COTERIE_RPC_CLI" wait reviewer --timeout 120
@@ -74,6 +75,10 @@ The CLI reads those environment variables by default, so inside a coterie sessio
 The CLI output is the same text returned by the MCP tools. It exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list.
 
 `send` and `ask` use the same steering and queue behavior as the chat buffer. `send` returns immediately and reports whether the message was sent, is being steered, or was queued. `ask` waits for the turn that receives the message to finish. `launch` returns once the worker opens, and `wait` waits for workers to become idle.
+
+`set-model NAME MODEL` and the MCP tool `set_agent_model` (with `name` and `model`) match a model name or ID against the target's advertised ACP choices. Both send the request immediately, including during an active turn, and keep the existing session. The harness decides when to switch. A confirmed setting can still apply only to the next turn.
+
+The CLI waits up to 15 seconds for the harness. It reports whether the harness confirmed the model or accepted the request without confirmation. Unsupported, rejected, and timed-out requests return errors. The synchronous MCP stdio bridge can report only local validation errors or an unconfirmed request.
 
 From a shell outside the spawned job, pass `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` (or `--socket` and `--token`):
 
@@ -90,6 +95,7 @@ If the `nvim_agent` MCP tools are not in your tool list and `COTERIE_RPC_CLI` is
 
 - `"$COTERIE_RPC_CLI" harnesses`
 - `"$COTERIE_RPC_CLI" launch NAME --harness H [--model M] [--effort E] [--cwd D] [--prompt TEXT]`
+- `"$COTERIE_RPC_CLI" set-model NAME MODEL`
 - `"$COTERIE_RPC_CLI" send NAME MESSAGE`
 - `"$COTERIE_RPC_CLI" ask NAME MESSAGE [--timeout SECONDS]`
 - `"$COTERIE_RPC_CLI" wait [NAME...] [--any] [--timeout SECONDS]`
@@ -100,4 +106,4 @@ If the `nvim_agent` MCP tools are not in your tool list and `COTERIE_RPC_CLI` is
 The CLI reads `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` from the environment automatically, so the calling session identity is attached. Run `"$COTERIE_RPC_CLI" --help` for options.
 ```
 
-Security and lifecycle: the server uses only Neovim's local listen address (a per-user Unix socket, started on demand if `v:servername` is empty; no TCP listener is added). Each spawned job gets only its own session token; the token only resolves the caller's existing ACP session for identity and does not grant broader control than local RPC access already provides. The CLI closes its channel after each request. Pending `ask`/`wait` results are held in memory with a 5-minute TTL cleanup after completion, and existing `VimLeavePre`/session cleanup still stops agents and the MCP HTTP listener.
+Security and lifecycle: the server uses only Neovim's local listen address (a per-user Unix socket, started on demand if `v:servername` is empty; no TCP listener is added). Each spawned job gets only its own session token; the token only resolves the caller's existing ACP session for identity and does not grant broader control than local RPC access already provides. The CLI closes its channel after each request. Pending tool results are held in memory with a 5-minute TTL cleanup after completion, and existing `VimLeavePre`/session cleanup still stops agents and the MCP HTTP listener.

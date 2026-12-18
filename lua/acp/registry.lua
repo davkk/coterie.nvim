@@ -555,6 +555,22 @@ function M.mcp_tool(name, args, ctx, respond)
         end
         if #lines == 0 then return mcp_result("No harnesses configured in vim.g.coterie.", true) end
         return mcp_result(table.concat(lines, "\n"), false)
+    elseif name == "set_agent_model" then
+        local controller = session_by_address(args.name)
+        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if type(args.model) ~= "string" or not args.model:match "%S" then
+            return mcp_result("model must be a non-empty string.", true)
+        end
+        local immediate
+        local model = controller.request_model(args.model, function(message, is_error)
+            local result = mcp_result(tostring(args.name) .. ": " .. message, is_error)
+            if respond then respond(result) else immediate = result end
+        end)
+        -- The synchronous stdio bridge can report validation errors and dispatch only.
+        if not respond then
+            return immediate or mcp_result(("Requested %s for %s. Change unconfirmed."):format(model, args.name), false)
+        end
+        return nil, true
     elseif name == "send_agent" or name == "ask_agent" then
         local controller, target_info = session_by_address(args.name)
         if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
