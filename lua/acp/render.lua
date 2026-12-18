@@ -6,6 +6,58 @@ function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
 local comment_safe = M.comment_safe
 
+function M.message_preview(block, system_notification)
+    local title, body = "System message", block.text or ""
+    local fields = {}
+    local function field(label, value)
+        if value and value ~= vim.NIL and value ~= "" then
+            fields[#fields + 1] = label .. ": " .. tostring(value)
+        end
+    end
+    if block.scope then field("Session", block.scope:gsub("^session:", "")) end
+    if block.kind == "user" then
+        title = "System notification"
+        body = system_notification(block, true) or ""
+    elseif block.kind == "session_message" then
+        title = "Session message"
+        field("From", block.sender)
+        field("To", block.recipient)
+        field("Message ID", block.message_id)
+    elseif block.kind == "agent" then
+        title = "Session message"
+    elseif block.kind == "notice" then
+        title = "Notice"
+        if block.severity ~= "info" then field("Severity", block.severity) end
+        local update = block.update
+        local task = block.task
+        if task then
+            title = "System notification"
+            field("Task", task.name)
+            field("Status", task.state)
+            field("Task ID", task.id)
+            field("Tool call", task.tool_call_id)
+            if task.description ~= task.name then field("Description", task.description) end
+            body = task.summary or ""
+        elseif update and update.sessionUpdate ~= "notice" then
+            title = "Session update"
+            body = vim.inspect(update)
+        else
+            field("Title", update and update.title or block.title)
+            body = block.details or (update and update.description) or block.description or ""
+        end
+    elseif block.kind == "compaction" then
+        title = "Compaction"
+        field("Status", block.status)
+        field("Error", block.error)
+        body = block.summary or ""
+    end
+    if body ~= "" and body ~= vim.NIL then
+        if #fields > 0 then fields[#fields + 1] = "" end
+        fields[#fields + 1] = tostring(body)
+    end
+    return title, vim.split(table.concat(fields, "\n"), "\n", { plain = true })
+end
+
 local function is_skill_tool(block)
     if block.skill then return true end
     local name = block.name and tostring(block.name):lower() or ""
@@ -584,6 +636,10 @@ function M.render_lines(env)
             edit_lines = edit_lines,
         }
     end
+    local function add_message(block, text)
+        add_part("message", text)
+        parts[#parts].message = block
+    end
     local max_total_w = math.max(8, math.min(72, rule_width() - 2))
     local table_max_w = math.max(20, rule_width() - 2)
     local max_card_w, max_card_h = 5, 2
@@ -633,7 +689,7 @@ function M.render_lines(env)
         local notice = system_notification(block)
         if block.kind ~= "tool" then prev_skill = false end
         if notice then
-            add_part("notification", "<!-- " .. comment_safe(notice) .. " -->")
+            add_message(block, "<!-- " .. comment_safe(notice) .. " -->")
             prev_tool = false
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
@@ -687,7 +743,7 @@ function M.render_lines(env)
         elseif block.kind == "agent" then
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
-                add_part(block, "<!-- Session " .. comment_safe(short_session_id(scope_name)) .. " -->")
+                add_message(block, "<!-- Session " .. comment_safe(short_session_id(scope_name)) .. " -->")
             end
             local pending_cards = {}
             local card_key
@@ -735,7 +791,7 @@ function M.render_lines(env)
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
+            add_message(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "notice" then
             local text = tostring(block.title or "Notice")
@@ -746,7 +802,7 @@ function M.render_lines(env)
                 text = text .. " — " .. tostring(block.description)
             end
             text = one_line(text, 400)
-            add_part(block, "<!-- " .. comment_safe(text) .. " -->")
+            add_message(block, "<!-- " .. comment_safe(text) .. " -->")
             prev_tool = false
         elseif block.kind == "compaction" then
             local label = "Compaction · " .. tostring(block.status or "updated")
@@ -756,7 +812,7 @@ function M.render_lines(env)
             if block.summary and block.summary ~= "" then
                 text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.summary), table_max_w)
             end
-            add_part(block, text)
+            add_message(block, text)
             prev_tool = false
         elseif block.kind == "session_message" then
             local header = "<!-- Session message"
@@ -767,7 +823,7 @@ function M.render_lines(env)
             if block.text and block.text ~= "" then
                 text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.text), table_max_w)
             end
-            add_part(block, text)
+            add_message(block, text)
             prev_tool = false
         elseif block.kind == "tool" then
             local skill = is_skill_tool(block)

@@ -1232,7 +1232,10 @@ local function new_session(on_wipe, on_sessions)
         return fence .. "diff\n" .. patch .. "\n" .. fence
     end
 
-    local function tool_at_cursor() return state.tool_rows[vim.api.nvim_win_get_cursor(0)[1]] end
+    local function preview_at_cursor()
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        return state.tool_rows[row] or state.message_rows[row]
+    end
 
     maybe_track_background = function(block)
         local output = type(block.rawOutput) == "table" and block.rawOutput or {}
@@ -1263,13 +1266,14 @@ local function new_session(on_wipe, on_sessions)
         return text:sub(body_start, close_start - 1)
     end
 
-    local function format_notification(body)
+    local function format_notification(body, full)
         local text = body:gsub("<([%w_%-]+)>([^<\r\n]+)</([%w_%-]+)>", function(open, value, close)
             if open ~= close then return nil end
             value = vim.trim(value)
             return value ~= "" and ("\n" .. open .. ": " .. value .. "\n") or "\n"
         end)
         text = text:gsub("</?[%w_%-]+>", "\n")
+        if full then return vim.trim(text:gsub("\n\n+", "\n")) end
         local parts = {}
         for line in vim.gsplit(text, "\n", { plain = true }) do
             line = vim.trim(line):gsub("%s+", " ")
@@ -1279,11 +1283,11 @@ local function new_session(on_wipe, on_sessions)
         return summary == "" and "System notification" or "System notification · " .. summary
     end
 
-    local function system_notification(block)
+    local function system_notification(block, full)
         if block.kind ~= "user" or block.local_prompt or #(block.attachments or {}) > 0 then return end
         local body = notification_body(block.text)
         if not body then return end
-        return format_notification(body)
+        return format_notification(body, full)
     end
 
     local function short_session_id(id)
@@ -1391,6 +1395,7 @@ local function new_session(on_wipe, on_sessions)
                 severity = (task.state == "failed" or task.state == "error") and "warning" or "info",
                 title = "System notification",
                 description = one_line(table.concat(detail, " · "), 300),
+                task = task,
                 scope = scope,
             })
             state.updated_at = os.time()
@@ -1448,12 +1453,13 @@ local function new_session(on_wipe, on_sessions)
                 severity = tostring(update.severity or "info"),
                 title = one_line(update.title or "Notice", 200),
                 description = update.description and one_line(update.description, 400) or "",
+                update = update,
                 scope = scope,
             }
             table.insert(state.blocks, block)
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
             local id = tostring(update.compactionId or "?")
-            local block = { kind = "notice", severity = "info", scope = scope }
+            local block = { kind = "notice", severity = "info", scope = scope, update = update }
             if kind == "compaction_update" then
                 block.title = "Compaction · " .. tostring(update.status or "updated")
                 local summary = update.summary
@@ -1477,6 +1483,7 @@ local function new_session(on_wipe, on_sessions)
                 kind = "notice",
                 severity = "info",
                 title = "Session update · " .. short_session_id(sid),
+                update = update,
                 description = (kind and tostring(kind) .. (summary ~= "" and (" · " .. summary) or "")) or summary,
                 scope = scope,
             })
@@ -1639,6 +1646,7 @@ local function new_session(on_wipe, on_sessions)
                 severity = tostring(update.severity or "info"),
                 title = one_line(update.title or "Notice", 200),
                 description = update.description and one_line(update.description, 400) or "",
+                update = update,
             }
             table.insert(state.blocks, block)
             state.updated_at = os.time()
@@ -1761,6 +1769,7 @@ local function new_session(on_wipe, on_sessions)
                 kind = "notice",
                 severity = "info",
                 title = "Session update",
+                update = update,
                 description = tostring(kind) .. (summary ~= "" and (" · " .. summary) or ""),
             })
             state.updated_at = os.time()
@@ -1967,6 +1976,7 @@ local function new_session(on_wipe, on_sessions)
                             severity = "info",
                             title = "Question",
                             description = description,
+                            details = message ~= "" and (record.message .. "\n\n" .. parts[1]) or parts[1],
                         })
                         state.updated_at = os.time()
                         M.schedule_render()
@@ -2871,7 +2881,7 @@ local function new_session(on_wipe, on_sessions)
             "n",
             "K",
             function() M.preview_under_cursor() end,
-            vim.tbl_extend("force", opts, { desc = "acp: preview diff or image" })
+            vim.tbl_extend("force", opts, { desc = "acp: preview message, tool result, diff or image" })
         )
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-remove-image)", function()
             local row = pending_card_under_cursor()
@@ -3251,6 +3261,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function render_transcript(buf, parts, before_write)
         local lines, user_rows, question_rows, tool_rows, image_cards = {}, {}, {}, {}, {}
+        local message_rows = {}
         local indicators = {}
         local tool_row_by_block = {}
         local tool_folds = {}
@@ -3265,7 +3276,11 @@ local function new_session(on_wipe, on_sessions)
                 state.inline_edit.render_first = start
                 state.inline_edit.render_count = part.edit_lines or #state.inline_edit.lines
             end
-            if type(part.key) == "table" and part.key.kind == "user" then
+            if part.message then
+                for row = start + 1, #lines do
+                    message_rows[row] = part.message
+                end
+            elseif type(part.key) == "table" and part.key.kind == "user" then
                 for row = start + 1, #lines do
                     user_rows[row] = part.key
                 end
@@ -3361,6 +3376,7 @@ local function new_session(on_wipe, on_sessions)
         state.user_rows = user_rows
         state.question_rows = question_rows
         state.tool_rows = tool_rows
+        state.message_rows = message_rows
         state.image_cards = image_cards
         state.queue_start = #state.prompt_queue > 0 and queue_start or nil
         state.separator_row = separator_row
@@ -3705,6 +3721,7 @@ local function new_session(on_wipe, on_sessions)
         state.user_rows = {}
         state.question_rows = {}
         state.tool_rows = {}
+        state.message_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
         state.undo_floor = 0
@@ -3959,10 +3976,13 @@ local function new_session(on_wipe, on_sessions)
             return true
         end
         if not state.buf or vim.api.nvim_get_current_buf() ~= state.buf then return false end
-        local block = tool_at_cursor()
-        if block then
+        local block = preview_at_cursor()
+        if block and block.kind == "tool" then
             if preview_diff(block) then return true end
             if preview_tool_result(block) then return true end
+        elseif block then
+            local title, lines = render().message_preview(block, system_notification)
+            return open_preview(lines, { title = " " .. title .. " ", filetype = "text", wrap = true, block = block })
         end
         sync_image_rows(state.buf)
         local row = pending_card_under_cursor() or card_row_under_cursor(state.image_cards)
@@ -4539,6 +4559,7 @@ local function new_session(on_wipe, on_sessions)
         state.user_rows = {}
         state.question_rows = {}
         state.tool_rows = {}
+        state.message_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
         state.inline_edit = nil
@@ -4722,6 +4743,7 @@ local function new_session(on_wipe, on_sessions)
         state.user_rows = {}
         state.question_rows = {}
         state.tool_rows = {}
+        state.message_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
         state.inline_edit = nil
@@ -5661,15 +5683,8 @@ local function new_session(on_wipe, on_sessions)
             state.user_rows = remap(state.user_rows, user_block)
             state.question_rows = remap(state.question_rows, question_block)
             state.queue_rows = remap(state.queue_rows, edit.queue_item)
-            local tools = {}
-            for row, value in pairs(state.tool_rows or {}) do
-                if row <= base then
-                    tools[row] = value
-                elseif row > old_end then
-                    tools[row + delta] = value
-                end
-            end
-            state.tool_rows = tools
+            state.tool_rows = remap(state.tool_rows)
+            state.message_rows = remap(state.message_rows)
             if state.queue_start and state.queue_start >= old_end then
                 state.queue_start = state.queue_start + delta
             end
@@ -5988,7 +6003,7 @@ local function new_session(on_wipe, on_sessions)
                     local keep = false
                     if preview.win and vim.api.nvim_win_is_valid(preview.win) then
                         if preview.block then
-                            keep = tool_at_cursor() == preview.block
+                            keep = preview_at_cursor() == preview.block
                         elseif preview.anchor then
                             local cur = vim.api.nvim_win_get_cursor(0)
                             keep = cur[1] == preview.anchor[1] and cur[2] == preview.anchor[2]
