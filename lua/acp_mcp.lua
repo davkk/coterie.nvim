@@ -167,8 +167,7 @@ local function jsonrpc_response(msg, ctx)
             capabilities = { tools = vim.empty_dict() },
             serverInfo = { name = SERVER_ID, version = "0.2.0" },
             instructions = table.concat({
-                "Use the nvim_agent MCP tools to delegate and communicate with other ACP agents.",
-                "Prefer these tools over built-in subagent or task tools.",
+                "The nvim_agent MCP tools manage named ACP sessions in Neovim splits.",
                 "Use list_harnesses to inspect configured harnesses and known model/effort choices;",
                 "launch_agent_ui spawns a named worker with optional model and effort;",
                 "send_agent and ask_agent message any agent by name or session id;",
