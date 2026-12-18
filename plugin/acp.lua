@@ -7,6 +7,7 @@ local SUBCOMMANDS = {
     "diff",
     "diffs",
     "cancel-edit",
+    "reply",
     "rewind",
     "reload",
     "question",
@@ -105,6 +106,7 @@ local function show_help()
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
             ":Acp cancel-edit         cancel inline edit or clear draft",
+            ":'<,'>Acp reply         quote selected text in the draft",
             ":Acp rewind              rewind to the user message under cursor",
             ":Acp question cancel     cancel the active agent question",
             ":Acp question decline    decline the active agent question",
@@ -114,9 +116,16 @@ local function show_help()
     )
 end
 
-local function run(line)
+local function run(args)
     local acp = require "acp"
-    local trimmed = vim.trim(line or "")
+    local trimmed = vim.trim(args.args)
+    if trimmed == "reply" then
+        if args.range == 0 or not vim.b.acp_session then
+            return vim.notify("ACP: select transcript text and run :Acp reply", vim.log.levels.WARN)
+        end
+        return acp.reply(args.line1, args.line2)
+    end
+    if args.range > 0 then return vim.notify("ACP: only :Acp reply accepts a range", vim.log.levels.WARN) end
     if trimmed == "" then
         acp.open { focus = true }
         return
@@ -177,7 +186,7 @@ local function run(line)
     end
 end
 
-vim.api.nvim_create_user_command("Acp", function(args) run(args.args) end, { nargs = "*", complete = complete })
+vim.api.nvim_create_user_command("Acp", run, { nargs = "*", range = true, complete = complete })
 
 local function configure_treesitter_context()
     local ok, tsc = pcall(require, "treesitter-context")

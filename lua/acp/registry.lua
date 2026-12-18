@@ -254,6 +254,7 @@ for _, method in ipairs {
     "rewind_at_cursor",
     "cancel_edit",
     "focus_draft",
+    "reply",
     "prev_user",
     "next_user",
     "prev_tool",
