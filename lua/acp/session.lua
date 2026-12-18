@@ -1847,6 +1847,67 @@ local function new_session(on_wipe, on_sessions)
                             token = state.token,
                         }
                     end,
+                    show_ui = function(record)
+                        local ctx = record.context or {}
+                        local label = "Question"
+                        if ctx.identity and ctx.identity ~= "" then label = label .. " · " .. ctx.identity end
+                        if ctx.message and ctx.message ~= "" then
+                            label = label .. " — " .. one_line(ctx.message, 200)
+                        end
+                        local lines = vim.deepcopy(record.rendered and record.rendered.lines or { "" })
+                        if #lines == 0 then lines = { "" } end
+                        local block = {
+                            kind = "question",
+                            record = record,
+                            header = "<!-- " .. comment_safe(label) .. " -->",
+                            lines = lines,
+                            answer_rows = record.rendered and record.rendered.answer_rows or {},
+                        }
+                        record.block = block
+                        table.insert(state.blocks, block)
+                        state.updated_at = os.time()
+                        M.render()
+                        local buf = state.buf
+                        if
+                            buf
+                            and vim.api.nvim_buf_is_valid(buf)
+                            and vim.api.nvim_get_current_buf() == buf
+                            and not vim.fn.mode(1):match "^[iR]"
+                        then
+                            local first_field = record.doc.fields and record.doc.fields[1]
+                            local rel_row = first_field and block.answer_rows[first_field.key] or 1
+                            local row = (block.first or 0) + rel_row
+                            local count = vim.api.nvim_buf_line_count(buf)
+                            row = math.max(1, math.min(count, row))
+                            local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+                            pcall(vim.api.nvim_win_set_cursor, 0, { row, #line })
+                            state.normal_cursor_row = row
+                            sync_editability(buf)
+                        end
+                    end,
+                    hide_ui = function(record)
+                        local block = record.block
+                        record.block = nil
+                        local focus_draft = false
+                        if
+                            block
+                            and block.first
+                            and block.last
+                            and state.buf
+                            and vim.api.nvim_buf_is_valid(state.buf)
+                            and vim.api.nvim_get_current_buf() == state.buf
+                        then
+                            local row = vim.api.nvim_win_get_cursor(0)[1]
+                            focus_draft = row >= block.first + 1 and row <= block.last
+                        end
+                        if block then remove_block(block) end
+                        if state.inline_edit and state.inline_edit.block == block then
+                            state.inline_edit = nil
+                            machine().dispatch(state, "edit_cancel")
+                        end
+                        if focus_draft then state.focus_draft_after_render = true end
+                        if not closed then M.schedule_render() end
+                    end,
                     can_send = function() return transport_job() ~= nil and state.connection ~= nil end,
                     respond = function(record, result)
                         local payload = {
@@ -2167,6 +2228,10 @@ local function new_session(on_wipe, on_sessions)
 
     local function queued_at_cursor() return state.queue_rows[vim.api.nvim_win_get_cursor(0)[1]] end
 
+    local function question_at_cursor()
+        return state.question_rows and state.question_rows[vim.api.nvim_win_get_cursor(0)[1]] or nil
+    end
+
     local function queue_index(item)
         for i, queued in ipairs(state.prompt_queue) do
             if queued == item then return i end
@@ -2342,6 +2407,49 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function accept_question_block(block, lines)
+        local record = block and block.record
+        local mgr = state._question_manager
+        if not record or not mgr then return false end
+        if #lines == 0 then lines = { "" } end
+        block.lines = lines
+        local ok, errors = mgr:accept(record, lines)
+        if ok then return true end
+        if errors then
+            local messages = {}
+            for _, error in ipairs(errors) do
+                messages[#messages + 1] = error.message
+            end
+            vim.notify("ACP question: " .. table.concat(messages, "; "), vim.log.levels.WARN)
+            local first = errors[1]
+            local buf = state.buf
+            if
+                first
+                and buf
+                and vim.api.nvim_buf_is_valid(buf)
+                and vim.api.nvim_get_current_buf() == buf
+                and block.first
+            then
+                local row = block.first + (first.row or 1)
+                local count = vim.api.nvim_buf_line_count(buf)
+                row = math.max(1, math.min(count, row))
+                local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+                pcall(vim.api.nvim_win_set_cursor, 0, { row, #line })
+                state.normal_cursor_row = row
+                sync_editability(buf)
+            end
+        end
+        return false
+    end
+
+    local function submit_question(block)
+        local buf = state.buf
+        if not block or not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
+        if not block.first or not block.last then return end
+        local lines = vim.api.nvim_buf_get_lines(buf, block.first, block.last, false)
+        accept_question_block(block, lines)
+    end
+
     submit_prompt = function()
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
@@ -2362,6 +2470,10 @@ local function new_session(on_wipe, on_sessions)
         local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
         edit.lines = lines
         edit.nlines = #lines
+        if edit.block and edit.block.kind == "question" then
+            accept_question_block(edit.block, lines)
+            return
+        end
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         local attachments = edit.attachments
         if not text:match "%S" and #(attachments or {}) == 0 then return end
@@ -2400,6 +2512,12 @@ local function new_session(on_wipe, on_sessions)
         if state.rewind_pending then return end
         local edit = state.inline_edit
         if not edit then return end
+        if edit.block and edit.block.kind == "question" and state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+            local first, last = inline_range()
+            if first and last and last > first then
+                edit.block.lines = vim.api.nvim_buf_get_lines(state.buf, first, last, false)
+            end
+        end
         local was_queued = edit.queue_item ~= nil
         state.inline_edit = nil
         machine().dispatch(state, "edit_cancel")
@@ -2778,6 +2896,8 @@ local function new_session(on_wipe, on_sessions)
                     if first and cur[1] == first + 1 and cur[2] == 0 then return "" end
                     return key
                 end
+                local qblock = question_at_cursor()
+                if qblock and cur[1] == (qblock.first or -2) + 1 and cur[2] == 0 then return "" end
                 local start = draft_range(buf)
                 if cur[1] == start + 1 and cur[2] == 0 and in_draft() then
                     if #state.attachments > 0 and (key == "<BS>" or key == "<C-H>") then
@@ -3102,7 +3222,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function render_transcript(buf, parts, before_write)
-        local lines, user_rows, tool_rows, image_cards = {}, {}, {}, {}
+        local lines, user_rows, question_rows, tool_rows, image_cards = {}, {}, {}, {}, {}
         local tool_row_by_block = {}
         local tool_folds = {}
         for _, part in ipairs(parts) do
@@ -3118,6 +3238,12 @@ local function new_session(on_wipe, on_sessions)
             if type(part.key) == "table" and part.key.kind == "user" then
                 for row = start + 1, #lines do
                     user_rows[row] = part.key
+                end
+            elseif type(part.key) == "table" and part.key.kind == "question" then
+                part.key.first = start
+                part.key.last = #lines
+                for row = start + 1, #lines do
+                    question_rows[row] = part.key
                 end
             elseif type(part.key) == "table" and part.key.kind == "tool" then
                 tool_rows[start + 1] = part.key
@@ -3203,6 +3329,7 @@ local function new_session(on_wipe, on_sessions)
         end
         state.transcript = lines
         state.user_rows = user_rows
+        state.question_rows = question_rows
         state.tool_rows = tool_rows
         state.image_cards = image_cards
         state.queue_start = #state.prompt_queue > 0 and queue_start or nil
@@ -3389,6 +3516,17 @@ local function new_session(on_wipe, on_sessions)
         if vim.api.nvim_get_current_buf() == buf and not vim.fn.mode(1):match "^[iR]" then
             state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
         end
+        if state.focus_draft_after_render then
+            state.focus_draft_after_render = nil
+            local question_mgr = state._question_manager
+            if
+                not state.read_only
+                and vim.api.nvim_get_current_buf() == buf
+                and not (question_mgr and question_mgr.active)
+            then
+                focus_prompt(false)
+            end
+        end
         if completion and vim.api.nvim_win_is_valid(completion_win) then
             local cur = vim.api.nvim_win_get_cursor(completion_win)
             local view = vim.fn.winsaveview()
@@ -3534,6 +3672,7 @@ local function new_session(on_wipe, on_sessions)
         state.drawn_images = {}
         state.transcript = {}
         state.user_rows = {}
+        state.question_rows = {}
         state.tool_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
@@ -4364,6 +4503,7 @@ local function new_session(on_wipe, on_sessions)
         state.drawn_images = {}
         state.transcript = {}
         state.user_rows = {}
+        state.question_rows = {}
         state.tool_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
@@ -4544,6 +4684,7 @@ local function new_session(on_wipe, on_sessions)
         state.drawn_images = {}
         state.transcript = {}
         state.user_rows = {}
+        state.question_rows = {}
         state.tool_rows = {}
         state.tool_fold_ranges = {}
         state.expanded_tool_runs = {}
@@ -4980,6 +5121,13 @@ local function new_session(on_wipe, on_sessions)
         return false
     end
 
+    function M.decline_question()
+        local mgr = state._question_manager
+        if mgr and mgr:decline_active() then return true end
+        vim.notify("ACP: no pending question", vim.log.levels.INFO)
+        return false
+    end
+
     function M.cancel()
         if state.read_only then
             local caps = state.subagent_capabilities
@@ -5122,6 +5270,8 @@ local function new_session(on_wipe, on_sessions)
             local text = block.title or "Notice"
             if block.description and block.description ~= "" then text = text .. " · " .. block.description end
             return text
+        elseif block.kind == "question" then
+            return table.concat(block.lines or {}, "\n")
         elseif block.kind == "compaction" then
             local text = "Compaction · " .. tostring(block.status or "updated")
             if block.error and block.error ~= "" then text = text .. " · " .. tostring(block.error) end
@@ -5364,7 +5514,23 @@ local function new_session(on_wipe, on_sessions)
             if row > ds and row <= df then
                 return { kind = "draft", start = ds, finish = df }
             end
-            if state.inline_edit or state.rewind_pending or state.read_only then return nil end
+            if state.inline_edit or state.rewind_pending then return nil end
+            local question_block = state.question_rows[row]
+            if question_block then
+                local raw = question_block.lines or {}
+                if #raw == 0 then raw = { "" } end
+                local start = map_range_start(state.question_rows, row, question_block)
+                return {
+                    kind = "question",
+                    key = "block",
+                    target = question_block,
+                    start = start,
+                    count = #raw,
+                    finish = start + #raw,
+                    raw = raw,
+                }
+            end
+            if state.read_only then return nil end
             local queued = state.queue_rows[row]
             if queued and queued.steer_state == nil then
                 local raw = vim.split(queued.text or "", "\n", { plain = true })
@@ -5448,17 +5614,18 @@ local function new_session(on_wipe, on_sessions)
                         out[row + delta] = value
                     end
                 end
-                for row = base + 1, base + new_count do
-                    out[row] = target
+                if target ~= nil then
+                    for row = base + 1, base + new_count do
+                        out[row] = target
+                    end
                 end
                 return out
             end
-            if edit.queue_item then
-                state.queue_rows = remap(state.queue_rows, edit.queue_item)
-            end
-            if edit.block then
-                state.user_rows = remap(state.user_rows, edit.block)
-            end
+            local question_block = edit.block and edit.block.kind == "question" and edit.block or nil
+            local user_block = edit.block and edit.block.kind ~= "question" and edit.block or nil
+            state.user_rows = remap(state.user_rows, user_block)
+            state.question_rows = remap(state.question_rows, question_block)
+            state.queue_rows = remap(state.queue_rows, edit.queue_item)
             local tools = {}
             for row, value in pairs(state.tool_rows or {}) do
                 if row <= base then
@@ -5481,6 +5648,8 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 if state.inline_edit then
                     submit_inline_edit()
+                elseif question_at_cursor() then
+                    submit_question(question_at_cursor())
                 else
                     submit_prompt()
                 end
@@ -5562,6 +5731,7 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 if draft_has_cursor(buf) or state.rewind_pending then return end
                 if in_inline_edit(buf) then return end
+                if question_at_cursor() then return end
                 local edit_first, edit_last = inline_range()
                 if state.inline_edit and edit_first and edit_last and edit_last > edit_first then
                     local cur = vim.api.nvim_win_get_cursor(0)

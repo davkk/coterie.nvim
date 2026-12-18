@@ -666,6 +666,13 @@ function M.render_lines(env)
             local edit_line_count = editing and (select(2, (text_part or ""):gsub("\n", "")) + 1) or nil
             add_part(block, combined, entries, nil, edit_line_count)
             prev_tool = false
+        elseif block.kind == "question" then
+            local editing = state.inline_edit and state.inline_edit.block == block
+            local qlines = editing and state.inline_edit.lines or block.lines or { "" }
+            if #qlines == 0 then qlines = { "" } end
+            add_part({ kind = "question_header", block = block }, block.header or "<!-- Question -->")
+            add_part(block, table.concat(qlines, "\n"), nil, false, editing and #qlines or nil)
+            prev_tool = false
         elseif block.kind == "agent" then
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
