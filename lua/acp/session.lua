@@ -39,6 +39,7 @@ local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
 local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
+local THINKING_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
@@ -3102,8 +3103,7 @@ local function new_session(on_wipe, on_sessions)
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
         local text = state.separator.indicator
         if not text and state.activity == "thinking" and not state.loading then
-            local frames = { ".", "...", " ..", "  ." }
-            text = frames[(state.activity_frame or 0) % #frames + 1]
+            text = THINKING_FRAMES[(state.activity_frame or 0) % #THINKING_FRAMES + 1]
         end
         if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
