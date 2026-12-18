@@ -288,7 +288,7 @@ function M.decline_question()
     return false
 end
 
-function M.pick_harness(on_choice)
+function M.pick_harness(on_choice, prompt)
     local installed, missing = {}, {}
     for _, harness in ipairs(configured_harnesses()) do
         local available = vim.fn.executable(harness.cmd[1]) == 1
@@ -316,7 +316,7 @@ function M.pick_harness(on_choice)
         return false
     end
     vim.ui.select(choices, {
-        prompt = "Start ACP harness",
+        prompt = prompt or "Start ACP harness",
         format_item = function(item)
             local suffix = item.installed and "" or " (not installed)"
             return item.name .. suffix
@@ -325,6 +325,18 @@ function M.pick_harness(on_choice)
         if on_choice then on_choice(choice) end
     end)
     return true
+end
+
+function M.switch_harness(name)
+    local session = session_at(vim.api.nvim_get_current_buf())
+    if not session then
+        vim.notify("ACP: open a conversation to switch harnesses", vim.log.levels.WARN)
+        return false
+    end
+    if name then return session.switch_harness(name) end
+    return M.pick_harness(function(choice)
+        if choice then session.switch_harness(choice.value) end
+    end, "Switch ACP harness")
 end
 
 function M.new_thread(opts)
@@ -858,11 +870,11 @@ function M.resume(session_id, opts)
     end
 
     if session_id and session_id ~= "" then
-        local recorded = history.find(session_id)
+        local recorded = history.find(session_id, strict_harness)
         if recorded then return attach_target(recorded) end
         local target = { sessionId = session_id }
         for _, item in ipairs(session_list_cache) do
-            if item.sessionId == session_id then
+            if item.sessionId == session_id and (not strict_harness or item.harness == strict_harness) then
                 target = item
                 break
             end
@@ -1017,7 +1029,7 @@ function M.restore_buffer(buf, entry)
         parent_address = entry.parentAddress,
         show = #vim.fn.win_findbuf(buf) > 0,
         focus = false,
-        resume = { sessionId = entry.sessionId, parentAddress = entry.parentAddress },
+        resume = entry,
     }
     if not ok then
         pcall(session.stop)

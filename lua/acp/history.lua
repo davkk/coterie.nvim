@@ -1,7 +1,7 @@
 -- Session history shared across harnesses and cwds.
 -- One JSON file under stdpath("state"):
 -- an array of { id, sessionId, title, cwd, harness, cmd, buffer, name, model,
--- effort, parentAddress, updatedAt } records, most recently updated first.
+-- effort, parentAddress, conversation, updatedAt } records, most recently updated first.
 -- id is the static coterie session id; buffer is acp://<project>-<id> (or acp://<id> without a project).
 -- updatedAt is epoch seconds.
 -- The file is re-read before every write and replaced atomically, so
@@ -72,6 +72,7 @@ local function normalize(entry)
         model = text(entry.model),
         effort = text(entry.effort),
         parentAddress = text(entry.parentAddress),
+        conversation = type(entry.conversation) == "table" and entry.conversation or nil,
         updatedAt = parse_time(entry.updatedAt),
     }
 end
@@ -121,6 +122,11 @@ end
 
 local function merge_into(list, entry)
     local key = key_of(entry)
+    if entry.conversation and entry.buffer then
+        for _, other in ipairs(list) do
+            if other.buffer == entry.buffer and key_of(other) ~= key then other.buffer = nil end
+        end
+    end
     for i, existing in ipairs(list) do
         if key_of(existing) == key then
             list[i] = {
@@ -135,6 +141,7 @@ local function merge_into(list, entry)
                 model = entry.model or existing.model,
                 effort = entry.effort or existing.effort,
                 parentAddress = entry.parentAddress or existing.parentAddress,
+                conversation = entry.conversation or existing.conversation,
                 updatedAt = math.max(entry.updatedAt or 0, existing.updatedAt or 0),
             }
             return
@@ -194,9 +201,12 @@ function M.record(entry)
 end
 
 --- Exact sessionId match, else a unique prefix match (min length 4).
-function M.find(id)
+function M.find(id, harness)
     if type(id) ~= "string" or id == "" then return nil end
     local entries = load()
+    if harness then
+        entries = vim.tbl_filter(function(entry) return entry.harness == harness end, entries)
+    end
     for _, entry in ipairs(entries) do
         if entry.sessionId == id then return entry end
     end

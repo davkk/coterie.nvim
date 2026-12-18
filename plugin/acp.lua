@@ -3,6 +3,7 @@ local SUBCOMMANDS = {
     "resume",
     "agent",
     "agents",
+    "harness",
     "model",
     "effort",
     "reasoning",
@@ -58,7 +59,7 @@ local function complete(arglead, cmdline, _)
         return out
     end
     local sub = tokens[1]
-    if in_list(harness_names(), sub) then
+    if sub ~= "harness" and in_list(harness_names(), sub) then
         if (#tokens == 1 and ends_space) or (#tokens == 2 and not ends_space) then
             local acp = loaded_acp()
             return acp and acp.complete_session(lead, { harness = sub }) or {}
@@ -76,7 +77,7 @@ local function complete(arglead, cmdline, _)
     elseif sub == "resume" then
         local acp = loaded_acp()
         return acp and acp.complete_session(lead) or {}
-    elseif sub == "new" then
+    elseif sub == "new" or sub == "harness" then
         local out = {}
         for _, name in ipairs(harness_names()) do
             if vim.startswith(name, lead) then out[#out + 1] = name end
@@ -109,6 +110,7 @@ local function show_help()
             ":Acp resume [session]    resume a session",
             ":Acp agent <name|bufnr>  switch to an agent",
             ":Acp agents              list agent buffers and their status",
+            ":Acp harness [name]      switch harness in this conversation",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
@@ -140,7 +142,7 @@ local function run(args)
     local sub, rest = trimmed:match "^(%S+)%s*(.*)$"
     rest = rest or ""
     local names = harness_names()
-    if in_list(names, sub) then
+    if sub ~= "harness" and in_list(names, sub) then
         local session_id = rest:match "^(%S+)"
         if session_id then
             acp.resume(session_id, { harness = sub, focus = true })
@@ -166,6 +168,8 @@ local function run(args)
         acp.list_agents()
     elseif sub == "agent" then
         acp.switch_agent(rest)
+    elseif sub == "harness" then
+        acp.switch_harness(rest ~= "" and rest or nil)
     elseif sub == "model" then
         acp.set_model(rest ~= "" and rest or nil)
     elseif sub == "effort" or sub == "reasoning" then
