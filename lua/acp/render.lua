@@ -6,6 +6,14 @@ function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
 local comment_safe = M.comment_safe
 
+local function is_skill_tool(block)
+    if block.skill then return true end
+    local name = block.name and tostring(block.name):lower() or ""
+    local kind = block.tool_kind and tostring(block.tool_kind):lower() or ""
+    local title = block.title and tostring(block.title):lower() or ""
+    return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
+end
+
 local function find_backtick_close(s, start_pos, run_len)
     local n = #s
     local p = start_pos
@@ -608,7 +616,7 @@ function M.render_lines(env)
     end
     for _, run_block in ipairs(active_blocks) do
         if run_block.kind == "tool" then
-            local standalone = run_block.subagent or run_block.skill
+            local standalone = run_block.subagent or is_skill_tool(run_block)
             if standalone then flush_tool_run() end
             if not standalone then tool_run[#tool_run + 1] = run_block end
             if standalone or tool_diff(run_block) then flush_tool_run() end
