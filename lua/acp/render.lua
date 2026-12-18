@@ -533,8 +533,8 @@ local function fence_token(line)
     return marker:sub(1, 1), #marker, rest
 end
 
-local function balance_markdown_fences(text)
-    if type(text) ~= "string" or text == "" then return text end
+local function missing_fence(text)
+    if type(text) ~= "string" or text == "" then return end
     local fence_char, fence_len = nil, 0
     for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
         local ch, len, rest = fence_token(line)
@@ -546,8 +546,12 @@ local function balance_markdown_fences(text)
             end
         end
     end
-    if not fence_char then return text end
-    local closer = string.rep(fence_char, math.max(3, fence_len))
+    if fence_char then return string.rep(fence_char, fence_len) end
+end
+
+local function balance_markdown_fences(text)
+    local closer = missing_fence(text)
+    if not closer then return text end
     return text .. (text:sub(-1) == "\n" and "" or "\n") .. closer
 end
 
@@ -594,29 +598,14 @@ local function render_markdown_tables(text, max_width)
     return table.concat(out, "\n")
 end
 
-local function clip(text, max_lines, max_chars)
-    if not text then return "" end
-    local lines = vim.split(text, "\n", { plain = true })
-    local clipped = false
-    if #lines > max_lines then
-        lines = vim.list_slice(lines, 1, max_lines)
-        clipped = true
-    end
-    local s = table.concat(lines, "\n")
-    if #s > max_chars then
-        s = s:sub(1, max_chars)
-        clipped = true
-    end
-    if clipped then s = s .. "\n... (truncated)" end
-    return s
+function M.agent_text(segment, width)
+    return render_markdown_tables(balance_markdown_fences(segment.text), math.max(20, width - 2))
 end
 
 function M.render_lines(env)
     local state = env.state
-    local rule_width = env.rule_width
+    local width = env.rule_width()
     local preview_cells = env.preview_cells
-    local clip = env.clip
-    local render_markdown_tables = env.render_markdown_tables
     local layout_card_group = env.layout_card_group
     local agent_preview_cells = env.agent_preview_cells
     local tool_run_summary = env.tool_run_summary
@@ -626,22 +615,21 @@ function M.render_lines(env)
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
-    local function add_part(key, text, cards, gap, edit_lines)
+    local function add_part(key, text, cards, gap)
         local previous = parts[#parts]
         parts[#parts + 1] = {
             key = key,
             text = text,
             cards = cards,
             gap = gap ~= false and not (previous and previous.indicator),
-            edit_lines = edit_lines,
         }
     end
     local function add_message(block, text)
         add_part("message", text)
         parts[#parts].message = block
     end
-    local max_total_w = math.max(8, math.min(72, rule_width() - 2))
-    local table_max_w = math.max(20, rule_width() - 2)
+    local max_total_w = math.max(8, math.min(72, width - 2))
+    local table_max_w = math.max(20, width - 2)
     local max_card_w, max_card_h = 5, 2
     local agent_card_w = math.max(5, math.min(28, max_total_w - 2))
     local agent_card_h = 10
@@ -665,7 +653,6 @@ function M.render_lines(env)
         if hidden > 0 then
             tool_count_at[tool_run[1]] = {
                 text = tool_run_summary(tool_run),
-                run_key = tool_run[1],
                 hidden = hidden,
             }
         end
@@ -704,41 +691,23 @@ function M.render_lines(env)
                     table.insert(fallback, "[Image]")
                 end
             end
-            if not editing and #fallback > 0 then
-                text = (text ~= "" and (text .. "\n") or "") .. table.concat(fallback, "\n")
-            end
-            local text_part = nil
-            if editing then
-                text_part = text
-            elseif text ~= "" or #fallback > 0 or #cards == 0 then
-                text_part = balance_markdown_fences(clip(text, 200, 20000))
-            end
             local card_text, entries = nil, nil
             if #cards > 0 then
                 card_text, entries = layout_card_group(cards, max_total_w, 0)
             end
-            local combined = text_part or ""
-            if editing and #fallback > 0 then
-                if combined ~= "" then combined = combined .. "\n" end
-                combined = combined .. table.concat(fallback, "\n")
-            end
-            if card_text then
-                if text_part and (not editing or combined ~= "") then combined = combined .. "\n" end
-                local offset_shift = select(2, combined:gsub("\n", ""))
-                for _, c in ipairs(entries) do
-                    c.offset = c.offset + offset_shift
-                end
-                combined = combined .. card_text
-            end
-            local edit_line_count = editing and (select(2, (text_part or ""):gsub("\n", "")) + 1) or nil
-            add_part(block, combined, entries, nil, edit_line_count)
+            -- Keep the editable span byte-for-byte identical to the ACP prompt.
+            add_part(block, text)
+            local closer = missing_fence(text)
+            if closer then add_part("fence", closer, nil, false) end
+            if #fallback > 0 then add_part("attachment", table.concat(fallback, "\n"), nil, false) end
+            if card_text then add_part("attachment", card_text, entries, false) end
             prev_tool = false
         elseif block.kind == "question" then
             local editing = state.inline_edit and state.inline_edit.block == block
             local qlines = editing and state.inline_edit.lines or block.lines or { "" }
             if #qlines == 0 then qlines = { "" } end
             add_part({ kind = "question_header", block = block }, block.header or "<!-- Question -->")
-            add_part(block, table.concat(qlines, "\n"), nil, false, editing and #qlines or nil)
+            add_part(block, table.concat(qlines, "\n"), nil, false)
             prev_tool = false
         elseif block.kind == "agent" then
             if block.scope then
@@ -766,7 +735,7 @@ function M.render_lines(env)
                     end
                 elseif seg.text and seg.text ~= "" then
                     flush_cards()
-                    add_part(seg, render_markdown_tables(balance_markdown_fences(seg.text), table_max_w))
+                    add_part(seg, M.agent_text(seg, width))
                 end
             end
             flush_cards()
@@ -843,7 +812,6 @@ function M.render_lines(env)
             if tool_count_at[block] then
                 add_part({
                     kind = "tool_summary",
-                    run_key = tool_count_at[block].run_key,
                     hidden = tool_count_at[block].hidden,
                 }, "<!-- " .. comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
                 gap = false
@@ -905,8 +873,5 @@ function M.render_lines(env)
     end
     return parts, pending_lines, pending_entries
 end
-
-M.clip = clip
-M.render_markdown_tables = render_markdown_tables
 
 return M

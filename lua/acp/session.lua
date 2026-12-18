@@ -4,6 +4,7 @@ local config = require "acp.config"
 local history = require "acp.history"
 local scheduler = require "acp.scheduler"
 local steering = require "acp.steering"
+local regions = require "acp.regions"
 local function winbar() return require "acp.winbar" end
 
 local function machine() return require "acp.machine" end
@@ -35,26 +36,8 @@ local function rightmost_normal_window(tab) return view().rightmost_normal_windo
 
 local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
-local NS_QUEUE = vim.api.nvim_create_namespace "acp_queue"
-local NS_USER = vim.api.nvim_create_namespace "acp_user"
 local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
-
-local function sync_row_decorations(state, buf)
-    vim.api.nvim_buf_clear_namespace(buf, NS_USER, 0, -1)
-    for row in pairs(state.user_rows or {}) do
-        vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
-    end
-    vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
-    for row in pairs(state.queue_rows or {}) do
-        vim.api.nvim_buf_set_extmark(buf, NS_QUEUE, row - 1, 0, {
-            end_row = row,
-            end_col = 0,
-            hl_group = "AcpHint",
-            priority = 200,
-        })
-    end
-end
 
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
@@ -76,8 +59,6 @@ local function new_session(on_wipe, on_sessions)
     local submit_inline_edit
     local cancel_inline_edit
     local update_input_decorations
-    local completion_refresh
-    local completion_restore
     local focus_prompt
     local close_preview
     local refresh_inline_images
@@ -396,17 +377,18 @@ local function new_session(on_wipe, on_sessions)
     local function completion_snapshot(buf)
         if vim.api.nvim_get_current_buf() ~= buf or vim.fn.pumvisible() ~= 1 then return nil end
         local info = vim.fn.complete_info()
-        if info.mode ~= "function" then return nil end
+        if not info.items[1] or info.items[1].user_data ~= "acp_slash" then return nil end
         local start = slash_start(buf)
         if start < 0 then return nil end
         return { start = start, items = info.items, selected = info.selected }
     end
 
     local function refresh_completion(snapshot)
-        if completion_refresh then return end
-        completion_refresh = { start = snapshot.start, items = snapshot.items }
-        if not completion_restore then completion_restore = { target = snapshot.selected } end
-        vim.api.nvim_feedkeys(vim.keycode "<C-x><C-u>", "in", false)
+        if not vim.fn.mode():match "^i" or slash_start(state.buf) ~= snapshot.start then return end
+        vim.fn.complete(snapshot.start + 1, snapshot.items)
+        if vim.fn.complete_info({ "selected" }).selected ~= snapshot.selected then
+            vim.api.nvim_select_popupmenu_item(snapshot.selected, true, false, {})
+        end
     end
 
     local function inline_range() return view().inline_range(state) end
@@ -435,14 +417,6 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         return false
-    end
-
-    local function clip(text, max_lines, max_chars)
-        return render().clip(text, max_lines, max_chars)
-    end
-
-    local function render_markdown_tables(text, max_width)
-        return render().render_markdown_tables(text, max_width)
     end
 
     local function transport_job() return transport().job(state) end
@@ -820,6 +794,7 @@ local function new_session(on_wipe, on_sessions)
                     or ""
                 items[#items + 1] = {
                     word = "/" .. command.name,
+                    user_data = "acp_slash",
                     menu = one_line(hint ~= "" and hint or description, 80),
                     info = description,
                 }
@@ -1238,7 +1213,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function preview_at_cursor()
         local row = vim.api.nvim_win_get_cursor(0)[1]
-        return state.tool_rows[row] or state.message_rows[row]
+        return regions.target(state, row, "tool") or regions.target(state, row, "message")
     end
 
     maybe_track_background = function(block)
@@ -1421,6 +1396,9 @@ local function new_session(on_wipe, on_sessions)
                 block.segments = {}
             end
             append_agent_content(block, update.content)
+            state.updated_at = os.time()
+            M.schedule_render(block.segments[#block.segments])
+            return
         elseif kind == "tool_call" or kind == "tool_call_update" then
             apply_tool(update, scope)
         elseif kind == "tool_call_content_chunk" then
@@ -1544,7 +1522,7 @@ local function new_session(on_wipe, on_sessions)
             local block = message_block("agent", update.messageId)
             append_agent_content(block, update.content)
             state.updated_at = os.time()
-            M.schedule_render()
+            M.schedule_render(block.segments[#block.segments])
         elseif kind == "agent_message" then
             touch_working()
             local block = message_block("agent", update.messageId)
@@ -1557,7 +1535,6 @@ local function new_session(on_wipe, on_sessions)
             close_tail_agent()
             state.last_thought = chunk_text(update.content)
             state.updated_at = os.time()
-            M.schedule_render()
         elseif kind == "plan" then
             touch_working()
             state.plan_block = nil
@@ -1643,7 +1620,6 @@ local function new_session(on_wipe, on_sessions)
             state.usage = usage
             state.updated_at = os.time()
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
-            M.schedule_render()
         elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
             apply_async_task(update)
         elseif kind == "notice" then
@@ -2263,10 +2239,10 @@ local function new_session(on_wipe, on_sessions)
         return vim.api.nvim_buf_get_lines(state.buf, start, finish, false)
     end
 
-    local function queued_at_cursor() return state.queue_rows[vim.api.nvim_win_get_cursor(0)[1]] end
+    local function queued_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "queue") end
 
     local function question_at_cursor()
-        return state.question_rows and state.question_rows[vim.api.nvim_win_get_cursor(0)[1]] or nil
+        return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "question")
     end
 
     local function queue_index(item)
@@ -2358,19 +2334,31 @@ local function new_session(on_wipe, on_sessions)
         M.render()
     end
 
-    local function undo_draft()
-        local buf = state.buf
-        sync_editability(buf)
+    local function undo_changes(buf, floor)
         local count = vim.v.count1
         local seq = undo_sequence(buf)
-        while seq > state.undo_floor and count > 0 do
+        while seq > floor and count > 0 do
             local rendered = state.render_undo[seq]
-            vim.cmd "silent undo"
+            -- The render below restores streamed output. Don't reject its
+            -- temporary removal as a user edit to protected transcript lines.
+            state.undoing_draft = not state.undoing_inline
+            local ok, err = pcall(vim.cmd, "silent undo")
+            state.undoing_draft = nil
+            if not ok then
+                state.undoing_inline = false
+                error(err)
+            end
             local previous = undo_sequence(buf)
             if previous == seq then break end
             seq = previous
             if not rendered then count = count - 1 end
         end
+    end
+
+    local function undo_draft()
+        local buf = state.buf
+        sync_editability(buf)
+        undo_changes(buf, state.undo_floor)
         M.render()
         if not draft_has_cursor(buf) then
             local start = draft_range(buf)
@@ -2390,20 +2378,10 @@ local function new_session(on_wipe, on_sessions)
     local function undo_inline_edit(buf)
         local edit = state.inline_edit
         if not edit then return end
-        local count = vim.v.count1
-        local floor = edit.undo_floor or state.undo_floor
-        local seq = undo_sequence(buf)
         local before_nlines = edit.nlines or #edit.lines
         state.undoing_inline = true
         state.undo_inline_delta = 0
-        while seq > floor and count > 0 do
-            local rendered = state.render_undo[seq]
-            vim.cmd "silent undo"
-            local previous = undo_sequence(buf)
-            if previous == seq then break end
-            seq = previous
-            if not rendered then count = count - 1 end
-        end
+        undo_changes(buf, edit.undo_floor or state.undo_floor)
         state.undoing_inline = false
         local internal_delta = state.undo_inline_delta or 0
         state.undo_inline_delta = nil
@@ -2581,7 +2559,7 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function user_turn_at_cursor() return state.user_rows[vim.api.nvim_win_get_cursor(0)[1]] end
+    local function user_turn_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "user") end
 
     local function last_user_turn()
         for i = #state.blocks, 1, -1 do
@@ -2602,58 +2580,35 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
-    function M.prev_user()
-        local buf = state.buf
-        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
+    local function jump_user(direction)
+        if vim.api.nvim_get_current_buf() ~= state.buf then return false end
         local row = vim.api.nvim_win_get_cursor(0)[1]
-        local blocks = state.user_rows or {}
-        local current = blocks[row]
-        for r = row - 1, 1, -1 do
-            local block = blocks[r]
-            if block and block ~= current then
-                while r > 1 and blocks[r - 1] == block do r = r - 1 end
-                return jump_to_row(r)
-            end
-        end
-        return false
-    end
-
-    function M.next_user()
-        local buf = state.buf
-        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
-        local row = vim.api.nvim_win_get_cursor(0)[1]
-        local blocks = state.user_rows or {}
-        local current = blocks[row]
-        local count = vim.api.nvim_buf_line_count(buf)
-        for r = row + 1, count do
-            local block = blocks[r]
-            if block and block ~= current then return jump_to_row(r) end
-        end
-        return false
-    end
-
-    local function tool_rows()
-        local out, seen = {}, {}
-        local buf = state.buf
-        if not buf or not vim.api.nvim_buf_is_valid(buf) then return out end
-        local count = vim.api.nvim_buf_line_count(buf)
-        local function add(row)
-            if type(row) ~= "number" or row < 1 or row > count or seen[row] then return end
-            for _, fold in ipairs(state.tool_fold_ranges or {}) do
-                if
-                    row >= fold.start
-                    and row <= fold.finish
-                    and not state.expanded_tool_runs[fold.run_key]
-                then
-                    return
+        local count = #state.regions
+        local first, last = 1, count
+        if direction < 0 then first, last = count, 1 end
+        for i = first, last, direction do
+            local region = state.regions[i]
+            if region.kind == "user" then
+                if (direction < 0 and region.last < row) or (direction > 0 and region.first >= row) then
+                    return jump_to_row(region.first + 1)
                 end
             end
-            seen[row] = true
-            out[#out + 1] = row
         end
-        for _, fold in ipairs(state.tool_fold_ranges or {}) do add(fold.start) end
-        for row in pairs(state.tool_rows or {}) do add(row) end
-        table.sort(out)
+        return false
+    end
+
+    function M.prev_user() return jump_user(-1) end
+    function M.next_user() return jump_user(1) end
+
+    local function tool_rows()
+        local out = {}
+        for _, range in ipairs(state.regions) do
+            if range.kind == "tool" or range.kind == "tool_summary" then
+                local row = range.first + 1
+                local closed_at = vim.fn.foldclosed(row)
+                if closed_at == -1 or closed_at == row then out[#out + 1] = row end
+            end
+        end
         return out
     end
 
@@ -2769,15 +2724,7 @@ local function new_session(on_wipe, on_sessions)
         vim.bo[buf].filetype = "markdown"
         vim.bo[buf].autocomplete = false
         vim.bo[buf].completefunc = function(findstart, base)
-            if findstart == 1 then
-                if completion_refresh then return completion_refresh.start end
-                return slash_start(buf)
-            end
-            local refresh = completion_refresh
-            if refresh then
-                completion_refresh = nil
-                return { words = refresh.items, refresh = "always" }
-            end
+            if findstart == 1 then return slash_start(buf) end
             local items = state.slash_items
             if base ~= "" then
                 if vim.list_contains(vim.opt_local.completeopt:get(), "fuzzy") then
@@ -2793,8 +2740,8 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set("i", "<C-n>", function()
             -- User completion can replace the whole slash token, including punctuation.
             local start = vim.fn.complete_info({ "mode" }).mode == "" and slash_start(buf) >= 0
-            vim.api.nvim_feedkeys(vim.keycode(start and "<C-x><C-u>" or "<C-n>"), "in", false)
-        end, vim.tbl_extend("force", opts, { desc = "acp: complete slash command or advance completion" }))
+            return start and "<C-x><C-u>" or "<C-n>"
+        end, vim.tbl_extend("force", expr, { desc = "acp: complete slash command or advance completion" }))
         local function in_draft() return draft_has_cursor(buf) end
         local function begin_edit_at_cursor()
             local queued = queued_at_cursor()
@@ -2836,21 +2783,6 @@ local function new_session(on_wipe, on_sessions)
             local enabled = registry.toggle_diffs()
             vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
         end, opts)
-        local function insert_at_cursor(key)
-            sync_editability(buf)
-            if in_inline_edit(buf) or in_draft() or pending_card_under_cursor() then return key end
-            if not queued_at_cursor() and not user_turn_at_cursor() then return key end
-            if not begin_edit_at_cursor() then return "" end
-            return key
-        end
-        for _, key in ipairs { "i", "a", "A", "I", "o", "O" } do
-            vim.keymap.set(
-                "n",
-                key,
-                function() return insert_at_cursor(key) end,
-                vim.tbl_extend("force", expr, { desc = "acp: edit a message or insert in draft" })
-            )
-        end
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
         -- Plugin renders add undo entries; skip them so u undoes draft/inline edits and stays native elsewhere.
         vim.keymap.set("n", "u", function()
@@ -2880,14 +2812,10 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-clipboard)", function() M.paste_clipboard() end, opts)
         for _, key in ipairs { "p", "P" } do
             vim.keymap.set("n", key, function()
-                if not state.rewind_pending then
-                    local mime, data = clipboard_image()
-                    if mime then
-                        M.attach_image_data(mime, data)
-                        return ""
-                    end
+                if vim.v.register ~= "+" or not in_draft() or state.read_only or state.rewind_pending then
+                    return key
                 end
-                return key
+                return M.paste_image() and "" or key
             end, vim.tbl_extend("force", opts, { expr = true, desc = "acp: attach clipboard image or paste" }))
         end
         vim.keymap.set(
@@ -2947,8 +2875,8 @@ local function new_session(on_wipe, on_sessions)
                     if first and cur[1] == first + 1 and cur[2] == 0 then return "" end
                     return key
                 end
-                local qblock = question_at_cursor()
-                if qblock and cur[1] == (qblock.first or -2) + 1 and cur[2] == 0 then return "" end
+                local region = regions.at(state, cur[1])
+                if region and region.first + 1 == cur[1] and cur[2] == 0 then return "" end
                 local start = draft_range(buf)
                 if cur[1] == start + 1 and cur[2] == 0 and in_draft() then
                     if #state.attachments > 0 and (key == "<BS>" or key == "<C-H>") then
@@ -2996,8 +2924,7 @@ local function new_session(on_wipe, on_sessions)
             vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = wins[1] })
             vim.api.nvim_set_option_value("number", false, { scope = "local", win = wins[1] })
             vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = wins[1] })
-            vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = wins[1] })
-            vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = wins[1] })
+            regions.setup_window(wins[1])
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
@@ -3006,8 +2933,7 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = win })
         vim.api.nvim_set_option_value("number", false, { scope = "local", win = win })
         vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
-        vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = win })
+        regions.setup_window(win)
         state.host_win = win
         return win
     end
@@ -3225,8 +3151,6 @@ local function new_session(on_wipe, on_sessions)
             state = state,
             rule_width = rule_width,
             preview_cells = preview_cells,
-            clip = clip,
-            render_markdown_tables = render_markdown_tables,
             layout_card_group = layout_card_group,
             agent_preview_cells = agent_preview_cells,
             tool_run_summary = tool_run_summary,
@@ -3248,7 +3172,7 @@ local function new_session(on_wipe, on_sessions)
 
     sync_rule = function(buf)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
-        local row = state.separator_row
+        local row = state.separator and state.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
         if state.activity == "thinking" and not state.loading then
             local frames = { ".", "...", " ..", "  ." }
@@ -3273,128 +3197,89 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function render_transcript(buf, parts, before_write)
-        local lines, user_rows, question_rows, tool_rows, image_cards = {}, {}, {}, {}, {}
-        local message_rows = {}
-        local indicators = {}
-        local tool_row_by_block = {}
-        local tool_folds = {}
-        for _, part in ipairs(parts) do
-            if part.gap and #lines > 0 then lines[#lines + 1] = "" end
-            local start = #lines
-            vim.list_extend(lines, vim.split(part.text, "\n", { plain = true }))
-            if part.indicator then indicators[start] = part.indicator end
-            if state.inline_edit and part.key == state.inline_edit.block then
-                state.inline_edit.first = start
-                state.inline_edit.nlines = part.edit_lines or #state.inline_edit.lines
-                state.inline_edit.render_first = start
-                state.inline_edit.render_count = part.edit_lines or #state.inline_edit.lines
-            end
-            if part.message then
-                for row = start + 1, #lines do
-                    message_rows[row] = part.message
-                end
-            elseif type(part.key) == "table" and part.key.kind == "user" then
-                for row = start + 1, #lines do
-                    user_rows[row] = part.key
-                end
-            elseif type(part.key) == "table" and part.key.kind == "question" then
-                part.key.first = start
-                part.key.last = #lines
-                for row = start + 1, #lines do
-                    question_rows[row] = part.key
-                end
-            elseif type(part.key) == "table" and part.key.kind == "tool" then
-                tool_rows[start + 1] = part.key
-                tool_row_by_block[part.key] = start + 1
-            elseif type(part.key) == "table" and part.key.kind == "tool_summary" then
-                local hidden = math.max(0, tonumber(part.key.hidden) or 0)
-                tool_folds[#tool_folds + 1] = {
-                    run_key = part.key.run_key,
-                    start = start + 1,
-                    finish = start + 1 + hidden,
-                }
-            end
-            for _, card in ipairs(part.cards or {}) do
-                card.top = start + card.offset + 1
-                card.line = card.top + 1
-                card.card = true
-                image_cards[#image_cards + 1] = card
-            end
-        end
-        local separator_row
-        if #lines > 0 and not indicators[#lines - 1] then
-            separator_row = #lines
-            lines[#lines + 1] = ""
-        end
-        local queue_start = #lines
-        local queue_rows = {}
-        local editing_queue = state.inline_edit and state.inline_edit.queue_item
-        for _, item in ipairs(state.prompt_queue) do
-            local start = #lines
-            if item == editing_queue then
-                local qlines = state.inline_edit.lines
-                if #qlines == 0 then qlines = { "" } end
-                vim.list_extend(lines, qlines)
-                local count = #qlines
-                state.inline_edit.first = start
-                state.inline_edit.nlines = count
-                state.inline_edit.render_first = start
-                state.inline_edit.render_count = count
-            elseif item.text ~= "" then
-                vim.list_extend(lines, vim.split(item.text, "\n", { plain = true }))
-            end
-            for _ in ipairs(item.attachments or {}) do
-                lines[#lines + 1] = "[Image]"
-            end
-            for row = start + 1, #lines do
-                queue_rows[row] = item
-            end
-        end
-        local start = draft_range(buf)
-        local old = vim.api.nvim_buf_get_lines(buf, 0, start, false)
+    local function patch_lines(buf, first, last, lines, before_write)
+        local old = vim.api.nvim_buf_get_lines(buf, first, last, false)
         local prefix, suffix = 0, 0
         while prefix < #old and old[prefix + 1] == lines[prefix + 1] do
             prefix = prefix + 1
         end
+        if prefix == #old and prefix == #lines then return end
         while suffix < math.min(#old, #lines) - prefix and old[#old - suffix] == lines[#lines - suffix] do
             suffix = suffix + 1
         end
-        if prefix ~= #old or prefix ~= #lines then
-            local cursor_blocks = {}
-            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-                if vim.api.nvim_win_is_valid(win) then
-                    local cur = vim.api.nvim_win_get_cursor(win)
-                    local block = state.tool_rows and state.tool_rows[cur[1]]
-                    if block then
-                        cursor_blocks[#cursor_blocks + 1] = { win = win, row = cur[1], col = cur[2], block = block }
-                    end
-                end
+        before_write()
+        local replacement = vim.list_slice(lines, prefix + 1, #lines - suffix)
+        set_lines(buf, first + prefix, last - suffix, replacement)
+        if state.shadow_lines then view().splice(state.shadow_lines, first + prefix, last - suffix, replacement) end
+    end
+
+    local function render_transcript(buf, parts, before_write)
+        local lines, ranges, indicators, tool_rows = {}, {}, {}, {}
+        state.image_cards = {}
+        state.stream = nil
+        state.separator = nil
+        local edit = state.inline_edit
+        local function add(kind, target, first)
+            local range = { kind = kind, target = target, first = first, last = #lines, index = #ranges + 1 }
+            ranges[range.index] = range
+            if edit and target and (target == edit.block or target == edit.queue_item) then
+                edit.first, edit.nlines, edit.range = first, #lines - first, range
             end
-            before_write()
-            local replacement = {}
-            for i = prefix + 1, #lines - suffix do
-                replacement[#replacement + 1] = lines[i]
-            end
-            set_lines(buf, prefix, #old - suffix, replacement)
-            mark_composer(buf, #lines)
-            for _, item in ipairs(cursor_blocks) do
-                local row = tool_row_by_block[item.block]
-                if row and row ~= item.row and vim.api.nvim_win_is_valid(item.win) then
-                    local line = lines[row] or ""
-                    pcall(vim.api.nvim_win_set_cursor, item.win, { row, math.min(item.col, #line) })
+            return range
+        end
+        for i, part in ipairs(parts) do
+            if part.gap and #lines > 0 then lines[#lines + 1] = "" end
+            local first = #lines
+            vim.list_extend(lines, vim.split(part.text, "\n", { plain = true }))
+            local key = part.key
+            local kind = type(key) == "table" and key.kind
+            if part.indicator then
+                indicators[first] = part.indicator
+            elseif part.message then
+                add("message", part.message, first)
+            elseif part.cards then
+                add("cards", part.cards, first)
+                for _, card in ipairs(part.cards) do
+                    card.card = true
+                    state.image_cards[#state.image_cards + 1] = card
                 end
+            elseif kind == "user" or kind == "question" or kind == "tool" or kind == "tool_summary" then
+                add(kind, key, first)
+                if kind == "tool" then tool_rows[key] = first + 1 end
+            elseif i == #parts and type(key) == "table" and key.type == "text" then
+                state.stream = add("stream", key, first)
             end
         end
-        state.transcript = lines
-        state.user_rows = user_rows
-        state.question_rows = question_rows
-        state.tool_rows = tool_rows
-        state.message_rows = message_rows
-        state.image_cards = image_cards
-        state.queue_start = #state.prompt_queue > 0 and queue_start or nil
-        state.separator_row = separator_row
-        state.queue_rows = queue_rows
+        if #lines > 0 and not indicators[#lines - 1] then
+            lines[#lines + 1] = ""
+            state.separator = add("separator", nil, #lines - 1)
+        end
+        for _, item in ipairs(state.prompt_queue) do
+            local first = #lines
+            local text = edit and edit.queue_item == item and edit.lines
+                or vim.split(item.text or "", "\n", { plain = true })
+            vim.list_extend(lines, text)
+            add("queue", item, first)
+            for _ in ipairs(item.attachments or {}) do lines[#lines + 1] = "[Image]" end
+        end
+        local cursors = {}
+        for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+            local cur = vim.api.nvim_win_get_cursor(win)
+            local block = regions.target(state, cur[1], "tool")
+            if block and tool_rows[block] then
+                cursors[win] = { tool_rows[block], math.min(cur[2], #lines[tool_rows[block]]) }
+            end
+        end
+        regions.set_folds(buf, ranges)
+        local start = draft_range(buf)
+        patch_lines(buf, 0, start, lines, before_write)
+        mark_composer(buf, #lines)
+        regions.replace(state, ranges)
+        for win, pos in pairs(cursors) do
+            if vim.api.nvim_win_is_valid(win) and not vim.deep_equal(vim.api.nvim_win_get_cursor(win), pos) then
+                vim.api.nvim_win_set_cursor(win, pos)
+            end
+        end
         vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
         for row, label in pairs(indicators) do
             vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row, 0, {
@@ -3402,99 +3287,25 @@ local function new_session(on_wipe, on_sessions)
                 virt_text_pos = "overlay",
             })
         end
-        sync_row_decorations(state, buf)
-        return tool_folds
     end
 
-    local function capture_tool_fold_state(buf)
-        local wins = {}
-        for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-            if vim.api.nvim_win_is_valid(win) then wins[#wins + 1] = win end
+    local function render_cards(buf, pending_lines, pending_entries, before_write)
+        local _, finish = draft_range(buf)
+        local cards_changed = not vim.deep_equal(pending_lines, vim.api.nvim_buf_get_lines(buf, finish, -1, false))
+        if cards_changed then
+            before_write()
+            set_lines(buf, finish, -1, pending_lines)
         end
-        if #wins == 0 then return end
-        local previous = state.tool_fold_ranges or {}
-        if #previous == 0 then return end
-        local captured = {}
-        for _, win in ipairs(wins) do
-            vim.api.nvim_win_call(win, function()
-                local line_count = vim.api.nvim_buf_line_count(buf)
-                for _, fold in ipairs(previous) do
-                    if captured[fold.run_key] == nil and fold.start <= line_count then
-                        if vim.fn.foldlevel(fold.start) > 0 then
-                            captured[fold.run_key] = vim.fn.foldclosed(fold.start) == -1
-                        end
-                    end
-                end
-            end)
+        if #pending_lines > 0 and (cards_changed or not state.card_mark) then
+            state.card_mark = vim.api.nvim_buf_set_extmark(buf, NS_REGION, finish, 0, { id = state.card_mark })
+        elseif #pending_lines == 0 and state.card_mark then
+            vim.api.nvim_buf_del_extmark(buf, NS_REGION, state.card_mark)
+            state.card_mark = nil
         end
-        for run_key, expanded in pairs(captured) do
-            state.expanded_tool_runs[run_key] = expanded
-        end
+        state.pending_rows = pending_entries
     end
 
-    local function apply_tool_folds(buf, ranges)
-        if #ranges == 0 and #(state.tool_fold_ranges or {}) == 0 then return end
-        if vim.api.nvim_get_mode().mode:match "^[iR]" then
-            state.fold_pending = true
-            state.tool_fold_ranges = ranges
-            if not state.fold_leave_watch then
-                state.fold_leave_watch = true
-                vim.api.nvim_create_autocmd("InsertLeave", {
-                    once = true,
-                    callback = function()
-                        state.fold_leave_watch = false
-                        state.fold_pending = false
-                        if not closed then M.schedule_render() end
-                    end,
-                })
-            end
-            return
-        end
-        local wins = {}
-        for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-            if vim.api.nvim_win_is_valid(win) then wins[#wins + 1] = win end
-        end
-        if #wins == 0 then
-            state.tool_fold_ranges = ranges
-            return
-        end
-        for _, win in ipairs(wins) do
-            local saved_cursor = vim.api.nvim_win_get_cursor(win)
-            local restore_cursor = saved_cursor
-            local saved_view = vim.api.nvim_win_call(win, function() return vim.fn.winsaveview() end)
-            vim.api.nvim_win_call(win, function()
-                vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
-                vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = win })
-                vim.cmd "silent! normal! zE"
-                local line_count = vim.api.nvim_buf_line_count(buf)
-                for _, fold in ipairs(ranges) do
-                    local start = fold.start
-                    local finish = math.min(fold.finish, line_count)
-                    if start >= 1 and finish > start then
-                        vim.cmd(("silent! %d,%dfold"):format(start, finish))
-                        if state.expanded_tool_runs[fold.run_key] then
-                            vim.cmd(("silent! %dfoldopen"):format(start))
-                        else
-                            vim.cmd(("silent! %dfoldclose"):format(start))
-                        end
-                    end
-                end
-                local closed_start = vim.fn.foldclosed(restore_cursor[1])
-                if closed_start > 0 and closed_start ~= restore_cursor[1] then
-                    restore_cursor = { closed_start, 0 }
-                end
-            end)
-            if vim.api.nvim_win_is_valid(win) then
-                pcall(vim.api.nvim_win_call, win, function()
-                    vim.fn.winrestview(saved_view)
-                    vim.api.nvim_win_set_cursor(0, restore_cursor)
-                end)
-            end
-        end
-        state.tool_fold_ranges = ranges
-    end
-
-    function M.render(saved_view)
+    function M.render(saved_view, segment)
         if closed then return end
         if state.pending_reject then
             state.render_dirty = true
@@ -3525,7 +3336,6 @@ local function new_session(on_wipe, on_sessions)
                 end
             end
         end
-        local parts, pending_lines, pending_entries = render_lines()
         local before_seq
         local function before_write()
             if before_seq then return end
@@ -3536,22 +3346,20 @@ local function new_session(on_wipe, on_sessions)
         local start, finish = draft_range(buf)
         if start == finish then before_write() end
         ensure_draft(buf)
-        capture_tool_fold_state(buf)
-        local tool_folds = render_transcript(buf, parts, before_write)
-        apply_tool_folds(buf, tool_folds)
-        local _, finish = draft_range(buf)
-        local cards_changed = not vim.deep_equal(pending_lines, vim.api.nvim_buf_get_lines(buf, finish, -1, false))
-        if cards_changed then
-            before_write()
-            set_lines(buf, finish, -1, pending_lines)
+        local stream = state.stream
+        local edit = state.inline_edit
+        local streaming = stream and stream.target == segment and not state.render_dirty and start < finish
+            and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
+        if streaming then
+            local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
+            patch_lines(buf, stream.first, stream.last, lines, before_write)
+            regions.resize(state, stream, stream.first + #lines)
+            if edit then edit.first = edit.range.first end
+        else
+            local parts, pending_lines, pending_entries = render_lines()
+            render_transcript(buf, parts, before_write)
+            render_cards(buf, pending_lines, pending_entries, before_write)
         end
-        if #pending_lines > 0 and (cards_changed or not state.card_mark) then
-            state.card_mark = vim.api.nvim_buf_set_extmark(buf, NS_REGION, finish, 0, { id = state.card_mark })
-        elseif #pending_lines == 0 and state.card_mark then
-            vim.api.nvim_buf_del_extmark(buf, NS_REGION, state.card_mark)
-            state.card_mark = nil
-        end
-        state.pending_rows = pending_entries
         if before_seq then
             vim.bo[buf].undolevels = vim.bo[buf].undolevels
             local seq = undo_sequence(buf)
@@ -3570,7 +3378,7 @@ local function new_session(on_wipe, on_sessions)
         schedule_inline_refresh()
         state.render_dirty = false
         state.rendering = false
-        state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        if not streaming then state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
         state.last_undo_seq = undo_sequence(buf)
         if vim.api.nvim_get_current_buf() == buf and not vim.fn.mode(1):match "^[iR]" then
             state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
@@ -3586,7 +3394,7 @@ local function new_session(on_wipe, on_sessions)
                 focus_prompt(false)
             end
         end
-        if completion and vim.api.nvim_win_is_valid(completion_win) then
+        if completion and vim.api.nvim_get_current_win() == completion_win and vim.api.nvim_get_current_buf() == buf then
             local cur = vim.api.nvim_win_get_cursor(completion_win)
             local view = vim.fn.winsaveview()
             local pos = vim.fn.screenpos(completion_win, cur[1], cur[2] + 1)
@@ -3600,7 +3408,9 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    function M.schedule_render()
+    function M.schedule_render(segment)
+        -- A structural change always takes precedence over coalesced text chunks.
+        if state.stream and state.stream.target ~= segment then state.stream = nil end
         if closed or state.render_pending then return end
         local buf = state.buf
         if buf and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) == 0 then
@@ -3617,10 +3427,8 @@ local function new_session(on_wipe, on_sessions)
                 state.render_dirty = true
                 return
             end
-            if not target then
-                M.render()
-            elseif vim.api.nvim_buf_is_valid(target) and vim.api.nvim_buf_is_loaded(target) then
-                M.render()
+            if not target or (vim.api.nvim_buf_is_valid(target) and vim.api.nvim_buf_is_loaded(target)) then
+                M.render(nil, segment)
             end
         end)
     end
@@ -3721,9 +3529,6 @@ local function new_session(on_wipe, on_sessions)
         state.next_id = 0
         state.prompt_queue = {}
         state.steer_inflight = nil
-        state.queue_rows = {}
-        state.queue_start = nil
-        state.separator_row = nil
         state.inline_edit = nil
         state.rewind_pending = nil
         state.prompt_in_flight = false
@@ -3731,13 +3536,9 @@ local function new_session(on_wipe, on_sessions)
         state.pending_rows = {}
         state.image_cards = {}
         state.drawn_images = {}
-        state.transcript = {}
-        state.user_rows = {}
-        state.question_rows = {}
-        state.tool_rows = {}
-        state.message_rows = {}
-        state.tool_fold_ranges = {}
-        state.expanded_tool_runs = {}
+        state.regions = {}
+        state.stream = nil
+        state.separator = nil
         state.undo_floor = 0
         state.render_undo = {}
         state.background_tasks = {}
@@ -3800,8 +3601,7 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_set_option_value("wrap", true, { scope = "local", win = win })
         vim.api.nvim_set_option_value("number", false, { scope = "local", win = win })
         vim.api.nvim_set_option_value("relativenumber", false, { scope = "local", win = win })
-        vim.api.nvim_set_option_value("foldmethod", "manual", { scope = "local", win = win })
-        vim.api.nvim_set_option_value("foldenable", true, { scope = "local", win = win })
+        regions.setup_window(win)
         state.host_win = win
         state.preferred_win = win
         M.render()
@@ -4154,7 +3954,8 @@ local function new_session(on_wipe, on_sessions)
         if #state.prompt_queue == 0 then return end
         steering.demote(state.prompt_queue)
         local take = #state.prompt_queue
-        local editing_queue = state.inline_edit and state.inline_edit.queue_item
+        -- Don't send a queued prompt between entering Insert mode and the first change.
+        local editing_queue = state.inline_edit and state.inline_edit.queue_item or state.insert_queue
         if editing_queue then
             for i, queued_item in ipairs(state.prompt_queue) do
                 if queued_item == editing_queue then
@@ -4536,18 +4337,11 @@ local function new_session(on_wipe, on_sessions)
         state.pending_rows = {}
         state.image_cards = {}
         state.drawn_images = {}
-        state.transcript = {}
-        state.user_rows = {}
-        state.question_rows = {}
-        state.tool_rows = {}
-        state.message_rows = {}
-        state.tool_fold_ranges = {}
-        state.expanded_tool_runs = {}
+        state.regions = {}
+        state.stream = nil
+        state.separator = nil
         state.inline_edit = nil
         state.steer_inflight = nil
-        state.queue_rows = {}
-        state.queue_start = nil
-        state.separator_row = nil
         state.children = {}
         state.background_tasks = {}
         state.async_tasks = {}
@@ -4570,7 +4364,7 @@ local function new_session(on_wipe, on_sessions)
             set_lines(state.buf, 0, -1, { "" })
             state.composer_mark = nil
             state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER } do
+            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
                 vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
             end
             mark_composer(state.buf, 0)
@@ -4720,13 +4514,9 @@ local function new_session(on_wipe, on_sessions)
         state.pending_rows = {}
         state.image_cards = {}
         state.drawn_images = {}
-        state.transcript = {}
-        state.user_rows = {}
-        state.question_rows = {}
-        state.tool_rows = {}
-        state.message_rows = {}
-        state.tool_fold_ranges = {}
-        state.expanded_tool_runs = {}
+        state.regions = {}
+        state.stream = nil
+        state.separator = nil
         state.inline_edit = nil
         state.rewind_pending = nil
         state.blocks = {}
@@ -4737,9 +4527,6 @@ local function new_session(on_wipe, on_sessions)
         state.next_id = 0
         state.prompt_queue = {}
         state.steer_inflight = nil
-        state.queue_rows = {}
-        state.queue_start = nil
-        state.separator_row = nil
         state.undo_floor = 0
         state.render_undo = {}
         state.prompt_in_flight = false
@@ -4751,7 +4538,7 @@ local function new_session(on_wipe, on_sessions)
             set_lines(state.buf, 0, -1, { "" })
             state.composer_mark = nil
             state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_QUEUE, NS_USER } do
+            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
                 vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
             end
             mark_composer(state.buf, 0)
@@ -5518,24 +5305,9 @@ local function new_session(on_wipe, on_sessions)
             end
             return state.shadow_lines
         end
-        local function refresh_shadow()
-            state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-        end
         local function update_shadow(first, last, new_last)
-            local shadow = shadow_lines()
-            local new_lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
-            local old_n = last - first
-            local new_n = new_last - first
-            if old_n == new_n then
-                for i = 1, new_n do shadow[first + i] = new_lines[i] end
-                return
-            end
-            local out = {}
-            for i = 1, first do out[i] = shadow[i] end
-            for i = 1, new_n do out[first + i] = new_lines[i] end
-            local shift = new_n - old_n
-            for i = last + 1, #shadow do out[i + shift] = shadow[i] end
-            state.shadow_lines = out
+            local lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
+            view().splice(shadow_lines(), first, last, lines)
         end
         local function reject_change(message)
             if state.pending_reject then return end
@@ -5555,7 +5327,6 @@ local function new_session(on_wipe, on_sessions)
                 local ok = pcall(set_lines, buf, 0, -1, old_lines)
                 state.rendering = false
                 state.pending_reject = nil
-                refresh_shadow()
                 if ok and vim.api.nvim_buf_is_valid(buf) then
                     if old_draft then
                         mark_composer(buf, old_draft[1])
@@ -5594,140 +5365,39 @@ local function new_session(on_wipe, on_sessions)
             state.draft_bounds = { start, finish }
             mark_composer(buf, start)
         end
-        local function map_range_start(map, row, target)
-            local r = row
-            while r > 1 and map[r - 1] == target do
-                r = r - 1
-            end
-            return r - 1
-        end
         local function target_for_row(row)
-            if not row then return nil end
+            if not row or state.rewind_pending then return end
             local ds, df = old_draft_bounds()
-            if row > ds and row <= df then
-                return { kind = "draft", start = ds, finish = df }
+            if row > ds and row <= df and not state.read_only then
+                return { kind = "draft", first = ds, last = df }
             end
-            if state.inline_edit or state.rewind_pending then return nil end
-            local question_block = state.question_rows[row]
-            if question_block then
-                local raw = question_block.lines or {}
-                if #raw == 0 then raw = { "" } end
-                local start = map_range_start(state.question_rows, row, question_block)
-                return {
-                    kind = "question",
-                    key = "block",
-                    target = question_block,
-                    start = start,
-                    count = #raw,
-                    finish = start + #raw,
-                    raw = raw,
-                }
-            end
-            if state.read_only then return nil end
-            local queued = state.queue_rows[row]
-            if queued and queued.steer_state == nil then
-                local raw = vim.split(queued.text or "", "\n", { plain = true })
-                local start = map_range_start(state.queue_rows, row, queued)
-                return {
-                    kind = "queue",
-                    key = "queue_item",
-                    target = queued,
-                    start = start,
-                    count = #raw,
-                    finish = start + #raw,
-                    raw = raw,
-                }
-            end
-            local block = state.user_rows[row]
-            if block and view().user_edit_supported(state, block) then
-                local raw = vim.split(block.text or "", "\n", { plain = true })
-                local start = map_range_start(state.user_rows, row, block)
-                return {
-                    kind = "user",
-                    key = "block",
-                    target = block,
-                    start = start,
-                    count = #raw,
-                    finish = start + #raw,
-                    raw = raw,
-                }
-            end
-            return nil
+            return view().editable_region(state, row)
         end
-        local function change_within(info, first, last)
-            return info and first >= info.start and last <= info.finish
+        local function change_within(range, first, last)
+            return range and first >= range.first and last <= range.last
         end
-        local function raw_matches(info)
-            local shadow = shadow_lines()
-            for i = 1, info.count do
-                if shadow[info.start + i] ~= info.raw[i] then return false end
-            end
-            return true
-        end
-        local function start_lazy_edit(info, first, last, new_last)
-            if not raw_matches(info) then return false end
-            local start = info.start
-            local old_count = info.count
-            local old_ds = old_draft_bounds()
-            local new_count = old_count + (new_last - last)
-            local lines
-            if new_count < 1 then
-                -- on_lines cannot edit the buffer; TextChanged repairs the empty range.
-                new_count = 0
-                lines = {}
-            else
-                lines = vim.api.nvim_buf_get_lines(buf, start, start + new_count, false)
-            end
-            if info.finish <= old_ds then shift_draft_bounds(new_count - old_count) end
+        local function start_lazy_edit(range, delta)
+            local target = range.target
+            local count = range.last - range.first + delta
             local edit = {
-                lines = lines,
-                nlines = new_count,
-                attachments = clone_attachments(info.target.attachments),
-                original = info.target.text or "",
+                first = range.first,
+                range = range,
+                lines = vim.api.nvim_buf_get_lines(buf, range.first, range.first + count, false),
+                nlines = count,
+                attachments = clone_attachments(target.attachments),
+                original = target.text or "",
                 changed = true,
                 undo_floor = state.last_undo_seq or math.max(0, undo_sequence(buf) - 1),
-                first = start,
-                render_first = start,
-                render_count = old_count,
             }
-            edit[info.key] = info.target
+            if range.kind == "queue" then
+                edit.queue_item = target
+            else
+                edit.block = target
+            end
+            shift_draft_bounds(delta)
+            state.insert_queue = nil
             state.inline_edit = edit
             machine().dispatch(state, "edit_start")
-            refresh_shadow()
-            return true
-        end
-        local function remap_after_edit(edit, base, old_count, new_count)
-            local delta = new_count - old_count
-            local old_end = base + old_count
-            local function remap(map, target)
-                local out = {}
-                for row, value in pairs(map or {}) do
-                    if row <= base then
-                        out[row] = value
-                    elseif row > old_end then
-                        out[row + delta] = value
-                    end
-                end
-                if target ~= nil then
-                    for row = base + 1, base + new_count do
-                        out[row] = target
-                    end
-                end
-                return out
-            end
-            local question_block = edit.block and edit.block.kind == "question" and edit.block or nil
-            local user_block = edit.block and edit.block.kind ~= "question" and edit.block or nil
-            state.user_rows = remap(state.user_rows, user_block)
-            state.question_rows = remap(state.question_rows, question_block)
-            state.queue_rows = remap(state.queue_rows, edit.queue_item)
-            state.tool_rows = remap(state.tool_rows)
-            state.message_rows = remap(state.message_rows)
-            if state.queue_start and state.queue_start >= old_end then
-                state.queue_start = state.queue_start + delta
-            end
-            if state.separator_row and state.separator_row >= old_end then
-                state.separator_row = state.separator_row + delta
-            end
         end
         vim.api.nvim_create_autocmd("BufWriteCmd", {
             group = group,
@@ -5764,53 +5434,26 @@ local function new_session(on_wipe, on_sessions)
             buffer = buf,
             callback = function() cleanup_session() end,
         })
-        vim.api.nvim_create_autocmd("TextChangedP", {
+        vim.api.nvim_create_autocmd("InsertEnter", {
             group = group,
             buffer = buf,
             callback = function()
-                if completion_refresh or not completion_restore then return end
-                local restore = completion_restore
-                completion_restore = nil
-                if type(restore.target) ~= "number" or restore.target < 0 then return end
-                local selected = vim.fn.complete_info({ "selected" }).selected
-                if type(selected) ~= "number" then return end
-                local delta = restore.target - selected
-                if delta == 0 then return end
-                local keys = string.rep(vim.keycode(delta > 0 and "<C-n>" or "<C-p>"), math.abs(delta))
-                vim.api.nvim_feedkeys(keys, "in", false)
-            end,
-        })
-        vim.api.nvim_create_autocmd("CompleteDone", {
-            group = group,
-            buffer = buf,
-            callback = function()
-                if not completion_refresh then
-                    completion_restore = nil
-                    return
-                end
-                vim.schedule(function()
-                    if completion_refresh then
-                        completion_refresh = nil
-                        completion_restore = nil
-                    end
-                end)
+                if not state.inline_edit then state.insert_queue = queued_at_cursor() end
             end,
         })
         vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter", "WinEnter", "InsertLeave" }, {
             group = group,
             buffer = buf,
-            callback = function()
-                if not vim.fn.mode(1):match "^[iR]" then
-                    completion_refresh = nil
-                    completion_restore = nil
+            callback = function(ev)
+                if ev.event == "InsertLeave" and state.insert_queue then
+                    state.insert_queue = nil
+                    if not state.inline_edit then flush_prompts() end
                 end
                 sync_editability(buf)
                 sync_rule(buf)
                 sync_winbar(buf)
-                if state.render_dirty or state.fold_pending then
-                    state.fold_pending = false
-                    M.schedule_render()
-                end
+                if vim.api.nvim_get_current_buf() == buf then regions.setup_window(vim.api.nvim_get_current_win()) end
+                if state.render_dirty then M.schedule_render() end
             end,
         })
         vim.api.nvim_create_autocmd("CursorMovedI", {
@@ -5819,7 +5462,7 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 if draft_has_cursor(buf) or state.rewind_pending then return end
                 if in_inline_edit(buf) then return end
-                if question_at_cursor() then return end
+                if view().editable_region(state, vim.api.nvim_win_get_cursor(0)[1]) then return end
                 local edit_first, edit_last = inline_range()
                 if state.inline_edit and edit_first and edit_last and edit_last > edit_first then
                     local cur = vim.api.nvim_win_get_cursor(0)
@@ -5837,7 +5480,7 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_buf_attach(buf, false, {
             on_lines = function(_, changed_buf, _, first, last, new_last)
                 if changed_buf ~= state.buf or state.rendering or (state.internal_write or 0) > 0 then return end
-                if state.pending_reject then return end
+                if state.pending_reject or state.undoing_draft then return end
                 local edit = state.inline_edit
                 if state.undoing_inline then
                     if not edit or not edit.first then return end
@@ -5876,7 +5519,7 @@ local function new_session(on_wipe, on_sessions)
                         end
                     end
                     if not info then
-                        local queue_item = row and state.queue_rows[row]
+                        local queue_item = row and regions.target(state, row, "queue")
                         if queue_item and queue_item.steer_state ~= nil then
                             reject_change "ACP: message is being steered; wait for it to settle before editing"
                         else
@@ -5892,11 +5535,8 @@ local function new_session(on_wipe, on_sessions)
                         end
                         return
                     end
-                    if not start_lazy_edit(info, first, last, new_last) then
-                        reject_change(
-                            info.kind == "user" and "ACP: press i to edit a rendered message" or nil
-                        )
-                    end
+                    start_lazy_edit(info, delta)
+                    update_shadow(first, last, new_last)
                     return
                 end
                 if not edit.first then return end
@@ -5933,22 +5573,7 @@ local function new_session(on_wipe, on_sessions)
                     return
                 end
                 edit.changed = true
-                if last <= rs then
-                    if first == rs and last == rs then
-                        edit.nlines = math.max(0, count + delta)
-                    else
-                        edit.first = math.max(0, rs + delta)
-                    end
-                elseif first >= re then
-                    if first == re and last == re then edit.nlines = math.max(0, count + delta) end
-                else
-                    if first < rs then
-                        edit.first = first
-                        edit.nlines = math.max(0, (re + delta) - first)
-                    else
-                        edit.nlines = math.max(0, count + delta)
-                    end
-                end
+                edit.nlines = count + delta
                 if re <= ds then shift_draft_bounds(delta) end
                 update_shadow(first, last, new_last)
             end,
@@ -5985,42 +5610,7 @@ local function new_session(on_wipe, on_sessions)
                         edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
                     end
                     if edit.changed and edit_restored(edit) then return cancel_inline_edit() end
-                end
-                local start = draft_range(buf)
-                local buffer_transcript = vim.api.nvim_buf_get_lines(buf, 0, start, false)
-                if not vim.deep_equal(state.transcript, buffer_transcript) then
-                    if edit and edit.first and edit.render_first then
-                        local expected = {}
-                        for i = 1, edit.render_first do
-                            expected[#expected + 1] = state.transcript[i]
-                        end
-                        for _, line in ipairs(edit.lines) do
-                            expected[#expected + 1] = line
-                        end
-                        local tail_start = edit.render_first + (edit.render_count or #edit.lines) + 1
-                        for i = tail_start, #state.transcript do
-                            expected[#expected + 1] = state.transcript[i]
-                        end
-                        if vim.deep_equal(expected, buffer_transcript) then
-                            local old_count = edit.render_count
-                            state.transcript = expected
-                            edit.render_count = #edit.lines
-                            if old_count and old_count ~= #edit.lines then
-                                remap_after_edit(edit, edit.render_first, old_count, #edit.lines)
-                            end
-                            sync_rule(buf)
-                            sync_row_decorations(state, buf)
-                            sync_winbar(buf)
-                            sync_editability(buf)
-                            update_input_decorations()
-                            sync_image_rows(buf)
-                            refresh_inline_images()
-                            state.last_undo_seq = undo_sequence(buf)
-                            return
-                        end
-                    end
-                    M.render()
-                    return
+                    if edit.range then regions.resize(state, edit.range, edit.first + edit.nlines) end
                 end
                 sync_rule(buf)
                 sync_winbar(buf)
