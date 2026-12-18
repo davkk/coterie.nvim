@@ -69,7 +69,7 @@ function M.linked_session(state, block)
         end
     end
     local peer = state.connection.views[id]
-    if peer and peer.state.buf then return peer.state, direction end
+    if peer and peer.state.buf and api.nvim_buf_is_valid(peer.state.buf) then return peer.state, direction end
 end
 
 local function entries(sessions)
