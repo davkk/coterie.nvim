@@ -2425,6 +2425,94 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function jump_to_row(row)
+        local buf = state.buf
+        if not row or not buf or not vim.api.nvim_buf_is_valid(buf) then return false end
+        if vim.api.nvim_get_current_buf() ~= buf then return false end
+        local count = vim.api.nvim_buf_line_count(buf)
+        row = math.max(1, math.min(count, row))
+        vim.api.nvim_win_set_cursor(0, { row, 0 })
+        state.normal_cursor_row = row
+        sync_editability(buf)
+        return true
+    end
+
+    function M.prev_user()
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        local blocks = state.user_rows or {}
+        local current = blocks[row]
+        for r = row - 1, 1, -1 do
+            local block = blocks[r]
+            if block and block ~= current then
+                while r > 1 and blocks[r - 1] == block do r = r - 1 end
+                return jump_to_row(r)
+            end
+        end
+        return false
+    end
+
+    function M.next_user()
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        local blocks = state.user_rows or {}
+        local current = blocks[row]
+        local count = vim.api.nvim_buf_line_count(buf)
+        for r = row + 1, count do
+            local block = blocks[r]
+            if block and block ~= current then return jump_to_row(r) end
+        end
+        return false
+    end
+
+    local function tool_rows()
+        local out, seen = {}, {}
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) then return out end
+        local count = vim.api.nvim_buf_line_count(buf)
+        local function add(row)
+            if type(row) ~= "number" or row < 1 or row > count or seen[row] then return end
+            for _, fold in ipairs(state.tool_fold_ranges or {}) do
+                if
+                    row >= fold.start
+                    and row <= fold.finish
+                    and not state.expanded_tool_runs[fold.run_key]
+                then
+                    return
+                end
+            end
+            seen[row] = true
+            out[#out + 1] = row
+        end
+        for _, fold in ipairs(state.tool_fold_ranges or {}) do add(fold.start) end
+        for row in pairs(state.tool_rows or {}) do add(row) end
+        table.sort(out)
+        return out
+    end
+
+    function M.prev_tool()
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        local targets = tool_rows()
+        for i = #targets, 1, -1 do
+            if targets[i] < row then return jump_to_row(targets[i]) end
+        end
+        return false
+    end
+
+    function M.next_tool()
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        for _, target in ipairs(tool_rows()) do
+            if target > row then return jump_to_row(target) end
+        end
+        return false
+    end
+
     local function harness_name()
         return state.harness
             or (state.agent_info and state.agent_info.name)
@@ -2567,6 +2655,22 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.keymap.set("n", "<Plug>(acp-edit-turn)", edit_at_cursor, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send-inline)", submit_inline_edit, opts)
+        vim.keymap.set({ "n", "i" }, "<Plug>(acp-cancel-edit)", function()
+            if vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
+            M.cancel_edit()
+        end, opts)
+        vim.keymap.set("n", "<Plug>(acp-rewind)", function() M.rewind_at_cursor() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-focus-draft)", function() M.focus_draft() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-prev-user)", function() M.prev_user() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-next-user)", function() M.next_user() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-prev-tool)", function() M.prev_tool() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-next-tool)", function() M.next_tool() end, opts)
+        vim.keymap.set("n", "<Plug>(acp-toggle-diffs)", function()
+            local ok, registry = pcall(require, "acp.registry")
+            if not ok then return end
+            local enabled = registry.toggle_diffs()
+            vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+        end, opts)
         -- Native editing handles draft and editable message rows; insert entries open rendered messages as raw text first.
         local function insert_at_cursor(key)
             sync_editability(buf)
@@ -2575,7 +2679,7 @@ local function new_session(on_wipe, on_sessions)
             if not begin_edit_at_cursor() then return "" end
             return key
         end
-        for _, key in ipairs { "i", "a", "A", "I" } do
+        for _, key in ipairs { "i", "a", "A", "I", "o", "O" } do
             vim.keymap.set(
                 "n",
                 key,
@@ -5156,6 +5260,11 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         return M.open_split { focus = focus ~= false } ~= nil
+    end
+
+    function M.focus_draft()
+        if closed or state.read_only or state.inline_edit then return false end
+        return M.focus(true)
     end
 
     setup_buffer_events = function(buf)

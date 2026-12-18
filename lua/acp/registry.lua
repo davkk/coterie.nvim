@@ -253,6 +253,11 @@ for _, method in ipairs {
     "edit_at_cursor",
     "rewind_at_cursor",
     "cancel_edit",
+    "focus_draft",
+    "prev_user",
+    "next_user",
+    "prev_tool",
+    "next_tool",
 } do
     M[method] = function(...) return selected()[method](...) end
 end

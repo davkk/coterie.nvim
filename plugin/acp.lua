@@ -6,6 +6,8 @@ local SUBCOMMANDS = {
     "reasoning",
     "diff",
     "diffs",
+    "cancel-edit",
+    "rewind",
     "reload",
     "question",
     "help",
@@ -102,6 +104,8 @@ local function show_help()
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
             ":Acp diffs [on|off]      toggle inline edit diffs",
+            ":Acp cancel-edit         cancel inline edit or clear draft",
+            ":Acp rewind              rewind to the user message under cursor",
             ":Acp question cancel     cancel the active agent question",
             ":Acp reload              reload ACP view/machine modules",
         }, "\n"),
@@ -150,6 +154,10 @@ local function run(line)
         local force = requested == "on" and true or (requested == "off" and false or nil)
         local enabled = acp.toggle_diffs(force)
         vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+    elseif sub == "cancel-edit" then
+        acp.cancel_edit()
+    elseif sub == "rewind" then
+        acp.rewind_at_cursor()
     elseif sub == "question" then
         local action = vim.trim(rest):lower()
         if action == "cancel" then
