@@ -575,11 +575,12 @@ function M.render_lines(env)
     local system_notification = env.system_notification
     local parts = {}
     local function add_part(key, text, cards, gap, edit_lines)
+        local previous = parts[#parts]
         parts[#parts + 1] = {
             key = key,
             text = text,
             cards = cards,
-            gap = gap ~= false,
+            gap = gap ~= false and not (previous and previous.indicator),
             edit_lines = edit_lines,
         }
     end
@@ -722,7 +723,14 @@ function M.render_lines(env)
         elseif block.kind == "indicator" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            add_part(block, "[" .. text .. "]")
+            local label = "[" .. text .. "]"
+            local previous = parts[#parts]
+            if previous and previous.indicator then
+                previous.indicator = previous.indicator .. " " .. label
+            else
+                add_part(block, "", nil, false)
+                parts[#parts].indicator = label
+            end
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"

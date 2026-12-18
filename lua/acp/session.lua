@@ -45,7 +45,6 @@ local function sync_row_decorations(state, buf)
     for row in pairs(state.user_rows or {}) do
         vim.api.nvim_buf_set_extmark(buf, NS_USER, row - 1, 0, { line_hl_group = "AcpUser" })
     end
-    vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
     vim.api.nvim_buf_clear_namespace(buf, NS_QUEUE, 0, -1)
     for row in pairs(state.queue_rows or {}) do
         vim.api.nvim_buf_set_extmark(buf, NS_QUEUE, row - 1, 0, {
@@ -3251,12 +3250,14 @@ local function new_session(on_wipe, on_sessions)
 
     local function render_transcript(buf, parts, before_write)
         local lines, user_rows, question_rows, tool_rows, image_cards = {}, {}, {}, {}, {}
+        local indicators = {}
         local tool_row_by_block = {}
         local tool_folds = {}
         for _, part in ipairs(parts) do
             if part.gap and #lines > 0 then lines[#lines + 1] = "" end
             local start = #lines
             vim.list_extend(lines, vim.split(part.text, "\n", { plain = true }))
+            if part.indicator then indicators[start] = part.indicator end
             if state.inline_edit and part.key == state.inline_edit.block then
                 state.inline_edit.first = start
                 state.inline_edit.nlines = part.edit_lines or #state.inline_edit.lines
@@ -3292,7 +3293,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         local separator_row
-        if #lines > 0 then
+        if #lines > 0 and not indicators[#lines - 1] then
             separator_row = #lines
             lines[#lines + 1] = ""
         end
@@ -3363,6 +3364,13 @@ local function new_session(on_wipe, on_sessions)
         state.queue_start = #state.prompt_queue > 0 and queue_start or nil
         state.separator_row = separator_row
         state.queue_rows = queue_rows
+        vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
+        for row, label in pairs(indicators) do
+            vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row, 0, {
+                virt_text = { { label, "AcpHint" } },
+                virt_text_pos = "overlay",
+            })
+        end
         sync_row_decorations(state, buf)
         return tool_folds
     end
