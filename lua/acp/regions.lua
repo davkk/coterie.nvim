@@ -28,7 +28,7 @@ end
 
 local function mark(buf, range)
     local opts = { id = range.id, end_row = range.last, end_col = 0, undo_restore = false }
-    if range.kind == "user" then
+    if range.kind == "user" or range.kind == "attachment" then
         opts.hl_group = "AcpUser"
         opts.hl_eol = true
     elseif range.kind == "queue" then
@@ -41,7 +41,7 @@ end
 local function sync(range)
     if range.kind == "question" then
         range.target.first, range.target.last = range.first, range.last
-    elseif range.kind == "cards" then
+    elseif range.kind == "cards" or range.kind == "attachment" then
         for _, card in ipairs(range.target) do
             card.top = range.first + card.offset + 1
             card.line = card.top + 1
