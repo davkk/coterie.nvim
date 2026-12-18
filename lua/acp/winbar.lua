@@ -122,7 +122,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, editing, width }
+--- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, read_only, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
@@ -149,7 +149,9 @@ function M.render(info, frame_idx)
     if queue > 0 then
         badges[#badges + 1] = hl("AcpWinbarQueue", ("%d queue"):format(queue))
     end
-    if info.editing then
+    if info.read_only then
+        badges[#badges + 1] = hl("AcpWinbarEdit", "READ ONLY")
+    elseif info.editing then
         badges[#badges + 1] = hl("AcpWinbarEdit", "EDIT")
     end
     local badge_body = table.concat(badges, hl("AcpWinbarSep", " · "))
