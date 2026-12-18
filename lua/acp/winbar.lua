@@ -11,6 +11,7 @@ local function ensure_hl()
     local defs = {
         "AcpWinbarBusy",
         "AcpWinbarQueue",
+        "AcpWinbarSteer",
         "AcpWinbarHarness",
         "AcpWinbarModel",
         "AcpWinbarEffort",
@@ -30,6 +31,13 @@ local function ensure_hl()
     local warning = vim.api.nvim_get_hl(0, { name = "WarningMsg", link = false })
     vim.api.nvim_set_hl(0, "AcpWinbarEdit", {
         fg = (warn and warn.fg) or (warning and warning.fg) or 0xe5c07b,
+        bg = rule.bg,
+        sp = rule.sp,
+        bold = false,
+        nocombine = true,
+    })
+    vim.api.nvim_set_hl(0, "AcpWinbarQuestion", {
+        fg = 0xc678dd,
         bg = rule.bg,
         sp = rule.sp,
         bold = false,
@@ -74,35 +82,20 @@ function M.format_context(usage)
     return compact_count(used) .. "/" .. compact_count(size)
 end
 
---- Plain queue/editing note, or empty string.
+--- Plain activity note (subagents), or empty string.
 function M.note(info)
     info = info or {}
-    local kind = info.activity or "idle"
     local note = info.status
     if type(note) ~= "string" or note == "" then
-        if kind == "queued" then
-            local queued = tonumber(info.queued) or 1
-            local steer = tonumber(info.steer) or 0
-            if steer > 0 and steer == queued then
-                note = ("%d steer"):format(steer)
-            elseif steer > 0 then
-                note = ("%d steer, %d queue"):format(steer, queued - steer)
-            else
-                note = ("%d queue"):format(queued)
-            end
-        elseif kind == "editing" then
-            note = "editing"
-        elseif type(info.subagents) == "string" and info.subagents ~= "" then
-            note = info.subagents
-        end
+        if type(info.subagents) == "string" and info.subagents ~= "" then note = info.subagents end
     end
     if type(note) ~= "string" then return "" end
     return note
 end
 
 --- Activity slot: toggle2 spinner when busy, static filled box when idle.
---- info.activity: idle|loading|thinking|working|queued|editing
---- info.status: optional queue/editing text shown next to the spinner.
+--- info.activity: idle|loading|thinking|working
+--- info.status: optional activity text shown next to the spinner.
 function M.activity(info, frame_idx)
     ensure_hl()
     info = info or {}
@@ -131,15 +124,31 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, status, subagents, harness, model, model_short, effort, context, editing, width }
+--- info: { activity, queued, steer, question, status, subagents, harness, model, model_short, effort, context, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info, frame_idx)
     ensure_hl()
     info = info or {}
     local width = info.width or 0
-    local editing = info.editing and true or false
-    local right = editing and ("%=" .. " " .. hl("AcpWinbarEdit", "EDIT")) or ""
-    local reserved = editing and 5 or 0
+    local badges = {}
+    if info.question then
+        badges[#badges + 1] = hl("AcpWinbarQuestion", "QUESTION")
+    end
+    local steer = tonumber(info.steer) or 0
+    local queued = tonumber(info.queued) or 0
+    local queue = math.max(0, queued - steer)
+    if steer > 0 then
+        badges[#badges + 1] = hl("AcpWinbarSteer", ("%d steer"):format(steer))
+    end
+    if queue > 0 then
+        badges[#badges + 1] = hl("AcpWinbarQueue", ("%d queue"):format(queue))
+    end
+    if info.editing then
+        badges[#badges + 1] = hl("AcpWinbarEdit", "EDIT")
+    end
+    local badge_body = table.concat(badges, hl("AcpWinbarSep", " · "))
+    local right = #badges > 0 and ("%=" .. " " .. badge_body) or ""
+    local reserved = #badges > 0 and (1 + plain_width(badge_body)) or 0
     local avail = width > 0 and math.max(0, width - reserved) or 0
 
     local activity_str = M.activity(info, frame_idx)
