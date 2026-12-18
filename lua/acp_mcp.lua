@@ -22,7 +22,7 @@ local harness_names = configured_harness_names()
 M.tools = {
     {
         name = "launch_agent_ui",
-        description = "Open a named ACP agent session in a Neovim split. The worker runs natively as another ACP session; it can message and reply to other agents through this MCP server. Use list_harnesses to inspect available harnesses/models/effort, then send_agent, ask_agent, wait_agent, and read_agent.",
+        description = "Start a named ACP worker in a Neovim buffer. Workers can run hidden once the tab has three ACP windows. Use list_harnesses to inspect available harnesses/models/effort, then send_agent, ask_agent, wait_agent, and read_agent.",
         inputSchema = {
             type = "object",
             properties = {
@@ -130,7 +130,7 @@ M.tools = {
     },
     {
         name = "stop_agent",
-        description = "Stop a named ACP worker session and close its split.",
+        description = "Stop a named ACP worker session and close its buffer.",
         inputSchema = {
             type = "object",
             properties = {
@@ -180,7 +180,7 @@ local function jsonrpc_response(msg, ctx)
             capabilities = { tools = vim.empty_dict() },
             serverInfo = { name = SERVER_ID, version = "0.2.0" },
             instructions = table.concat({
-                "The nvim_agent MCP tools manage named ACP sessions in Neovim splits.",
+                "The nvim_agent MCP tools manage named ACP sessions in Neovim buffers.",
                 "Use list_harnesses to inspect configured harnesses and known model/effort choices;",
                 "launch_agent_ui spawns a named worker with optional model and effort;",
                 "set_agent_model requests a model change in a running session;",
