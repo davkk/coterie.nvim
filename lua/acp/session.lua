@@ -5256,6 +5256,34 @@ local function new_session(on_wipe, on_sessions)
         return M.focus(true)
     end
 
+    function M.reply(first, last)
+        local buf = state.buf
+        if closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then return end
+        if state.inline_edit then
+            return vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
+        end
+        if last > draft_range(buf) then
+            return vim.notify("ACP: select text above the draft", vim.log.levels.WARN)
+        end
+        local from, to = vim.fn.getpos "'<", vim.fn.getpos "'>"
+        local lines
+        if from[2] == first and to[2] == last then
+            lines = vim.fn.getregion(from, to, { type = vim.fn.visualmode() })
+        else
+            lines = vim.api.nvim_buf_get_lines(buf, first - 1, last, true)
+        end
+        if not table.concat(lines):match "%S" then return end
+        for i, line in ipairs(lines) do lines[i] = line == "" and ">" or "> " .. line end
+        vim.list_extend(lines, { "", "" })
+
+        focus_prompt(false)
+        local row = vim.fn.line "."
+        local empty = vim.api.nvim_get_current_line() == ""
+        if not empty then table.insert(lines, 1, "") end
+        vim.api.nvim_buf_set_lines(buf, empty and row - 1 or row, row, true, lines)
+        focus_prompt()
+    end
+
     setup_buffer_events = function(buf)
         local group = vim.api.nvim_create_augroup("acp_session_" .. buf, { clear = true })
         local function shadow_lines()
