@@ -672,7 +672,7 @@ function M.render_lines(env)
         tool_diffs[block] = text or false
         return text
     end
-    local active_blocks = state.blocks
+    local active_blocks = require("acp.conversation").blocks(state)
     local tool_count_at = {}
     local tool_run = {}
     local VISIBLE_TOOL_COUNT = 4

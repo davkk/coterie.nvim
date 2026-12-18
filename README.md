@@ -6,6 +6,8 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
+- Between turns, use `:Acp harness [name]` to switch the current buffer to a fresh session in the same directory. With no name, it opens the harness picker. Set the destination model or effort before sending to show all three settings in one switch indicator.
+- Earlier turns stay visible and can be quoted with `:Acp reply`. The new harness receives the text and attachments you submit. Rewind and inline editing of sent prompts apply to the active session. Coterie stores archived turns beside its session history for restore after restart.
 - Use normal Neovim commands such as `i`, `o`, or `dw` to edit queued messages and sent prompts with an ACP rewind point. The first change activates `EDIT`. Restoring the original text or running `:Acp cancel-edit` cancels the edit.
 - Use `:w` to update a queued message. **Saving an edited sent prompt replaces that turn and discards later conversation history.** `:Acp rewind` removes the selected turn and later turns without resending. Codex keeps file changes and provides rewind points for eligible turn starts after the first prompt.
 - Use `zo`, `zc`, and `za` to open, close, and toggle tool folds in each window.

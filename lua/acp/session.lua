@@ -2,6 +2,7 @@ local clipboard_image = require("acp_clipboard").read
 local rewind = require "acp_rewind"
 local config = require "acp.config"
 local history = require "acp.history"
+local conversation = require "acp.conversation"
 local scheduler = require "acp.scheduler"
 local steering = require "acp.steering"
 local regions = require "acp.regions"
@@ -71,13 +72,9 @@ local function new_session(on_wipe, on_sessions)
     local maybe_track_background
     local tool_subagent
     local tool_skill
-    local find_child
-    local apply_session_update
-    local handle_child_notification
     local handle_update
     local register_view
     local unregister_view
-    local show_split
     local rule_width
 
     local function json_text(v)
@@ -338,7 +335,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function clear_all_images()
         clear_pending_images(state.attachments)
-        for _, block in ipairs(state.blocks or {}) do
+        for _, block in ipairs(conversation.blocks(state)) do
             if block.attachments then clear_pending_images(block.attachments) end
             for _, seg in ipairs(block.segments or {}) do
                 if seg.type == "image" and seg.att then drop_pending_image(seg.att) end
@@ -426,8 +423,6 @@ local function new_session(on_wipe, on_sessions)
     local function request(method, params, on_result)
         return transport().request(state, method, params, on_result)
     end
-
-    local function cancel_request(id) return transport().cancel_request(state, id) end
 
     local function notify(method, params) return transport().notify(state, method, params) end
 
@@ -761,7 +756,13 @@ local function new_session(on_wipe, on_sessions)
 
     local function emit_turn_config_separators()
         local cfg = current_turn_config()
-        if state.turn_seq > 1 then
+        local thread = state.conversation
+        if thread and not thread.label then
+            local label = format_config_label(cfg)
+            thread.label = state.harness .. (label ~= "" and (" · " .. label) or "")
+            add_switch_separator(thread.label)
+            record_history()
+        elseif state.turn_seq > 1 then
             local model_changed = state.turn_model_value ~= nil
                 and cfg.model_value ~= nil
                 and state.turn_model_value ~= cfg.model_value
@@ -1797,9 +1798,15 @@ local function new_session(on_wipe, on_sessions)
         sync_editability(buf)
     end
 
-    local function handle_server_request(msg)
+    local function handle_server_request(msg, connection)
+        connection = connection or state.connection
+        local function send_raw(reply) return transport().send_raw(connection, reply) end
         if vim.in_fast_event() then
-            vim.schedule(function() handle_server_request(msg) end)
+            vim.schedule(function()
+                if connection == state.connection or connection == state.switching then
+                    handle_server_request(msg, connection)
+                end
+            end)
             return
         end
         if msg.method == "elicitation/create" then
@@ -2030,13 +2037,11 @@ local function new_session(on_wipe, on_sessions)
         }
     end
 
-    local function handle_line(line)
-        local ok, msg = pcall(vim.json.decode, line)
-        if not ok or type(msg) ~= "table" then return end
-        local conn = state.connection
+    local function handle_message(conn, msg)
         if msg.method == "$/cancel_request" then
             local params = type(msg.params) == "table" and msg.params or {}
             local function cancel()
+                if state.connection ~= conn then return end
                 local target_conn = conn or state.connection
                 if elicitation().route_cancel(target_conn, params.requestId) then return end
                 local state_mgr = state._question_manager
@@ -2053,6 +2058,7 @@ local function new_session(on_wipe, on_sessions)
             local params = type(msg.params) == "table" and msg.params or {}
             if msg.method == "elicitation/create" then
                 local function route()
+                    if state.connection ~= conn then return end
                     local view = conn
                         and conn.views
                         and type(params.sessionId) == "string"
@@ -2106,15 +2112,8 @@ local function new_session(on_wipe, on_sessions)
             elseif conn and conn.root_controller and conn.root_controller._unknown_notification then
                 pcall(conn.root_controller._unknown_notification, msg)
             end
-        elseif msg.id ~= nil then
-            local pending = conn and conn.pending or state.pending
-            local callback = pending and pending[msg.id]
-            if pending then pending[msg.id] = nil end
-            if callback then callback(msg.error, msg.result) end
         end
     end
-
-    local function make_reader(on_line) return transport().make_reader(on_line) end
 
     local function host_window() return view().host_window(state) end
 
@@ -2644,7 +2643,7 @@ local function new_session(on_wipe, on_sessions)
                 and vim.api.nvim_buf_get_name(buf)
             or nil
         if buf_name == "" then buf_name = nil end
-        history.record {
+        return history.record {
             id = state.token,
             sessionId = state.session_id,
             title = state.session_title,
@@ -2656,6 +2655,7 @@ local function new_session(on_wipe, on_sessions)
             model = option_text(model_option()),
             effort = option_text(reasoning_option()),
             parentAddress = state.parent_address,
+            conversation = state.conversation,
             updatedAt = os.time(),
         }
     end
@@ -3067,7 +3067,7 @@ local function new_session(on_wipe, on_sessions)
         local steered = steering.count(state.prompt_queue)
         local question_mgr = state._question_manager
         local kind = "idle"
-        if state.loading or state.status == "loading" or state.status == "starting" then
+        if state.switching or state.loading or state.status == "loading" or state.status == "starting" then
             kind = "loading"
         elseif state.activity == "thinking" then
             kind = "thinking"
@@ -3077,7 +3077,8 @@ local function new_session(on_wipe, on_sessions)
         local model = option_label(model_option())
         return {
             activity = kind,
-            status = not state.read_only and state.name or nil,
+            status = state.switching and ("switching to " .. state.switching.harness)
+                or (not state.read_only and state.name or nil),
             subagents = (state.agent_count or 0) == 0 and active_subagent_note() or nil,
             agent_count = state.agent_count,
             agent_alert = state.agent_alert,
@@ -4197,7 +4198,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.is_empty()
-        return #state.blocks == 0
+        return not state.conversation and #state.blocks == 0
             and not state.prompt_in_flight
             and #state.prompt_queue == 0
             and not state.loading
@@ -4251,7 +4252,7 @@ local function new_session(on_wipe, on_sessions)
             vim.notify("ACP: no active agent", vim.log.levels.WARN)
             return false
         end
-        if state.prompt_in_flight or #state.prompt_queue > 0 or state.rewind_pending or state.loading then
+        if state.switching or state.prompt_in_flight or #state.prompt_queue > 0 or state.rewind_pending or state.loading then
             vim.notify("ACP: wait for the current turn to finish before resuming", vim.log.levels.WARN)
             return false
         end
@@ -4261,6 +4262,12 @@ local function new_session(on_wipe, on_sessions)
         local caps = state.agent_capabilities or {}
         local sc = type(caps.sessionCapabilities) == "table" and caps.sessionCapabilities or {}
         local method = caps.loadSession and "session/load" or (type(sc.resume) == "table" and "session/resume" or nil)
+        local thread = type(target) == "table" and target.conversation or nil
+        if thread ~= state.conversation then
+            clear_all_images()
+            state.conversation = thread
+            state.archived = conversation.restore(thread and thread.segments)
+        end
         if not method then
             machine().dispatch(state, "fail")
             add_system "agent does not support resuming sessions"
@@ -4339,9 +4346,25 @@ local function new_session(on_wipe, on_sessions)
             end
             local function finish_attach()
                 capture_turn_config_baseline()
-                if method == "session/resume" and #state.blocks == 0 then
-                    add_system "resumed session (agent does not replay history)"
+                if method == "session/resume" and #state.blocks == 0 and thread and thread.activeSnapshot then
+                    state.blocks = conversation.restore { { snapshot = thread.activeSnapshot } }
+                else
+                    local empty_replay = #state.blocks == 0
+                    if thread and thread.label then
+                        local first = 1
+                        for i, block in ipairs(state.blocks) do
+                            if block.kind == "user" and not system_notification(block) then
+                                first = i
+                                break
+                            end
+                        end
+                        table.insert(state.blocks, first, { kind = "indicator", text = "Switched to " .. thread.label })
+                    end
+                    if method == "session/resume" and empty_replay then
+                        add_system "resumed session (agent does not replay history)"
+                    end
                 end
+                if thread and thread.label then state.turn_seq = 1 end
                 local buf = ensure_buffer()
                 local undolevels = vim.bo[buf].undolevels
                 vim.bo[buf].undolevels = -1
@@ -4390,6 +4413,127 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
+    local function connection_exited(conn, code)
+        conn.job = nil
+        state.job = nil
+        state.exit_failed = code ~= 0
+        elicitation().dismiss(state, "connection_exit")
+        machine().dispatch(state, "exit")
+        set_activity(nil)
+        state.steer_inflight = nil
+        steering.demote(state.prompt_queue)
+        state.pending = {}
+        conn.pending = {}
+        for _, view in pairs(conn.views or {}) do
+            if view.state ~= state and view.on_connection_exit then pcall(view.on_connection_exit) end
+        end
+        if code ~= 0 then
+            local detail = #conn.stderr > 0 and (": " .. table.concat(conn.stderr, "\n")) or ""
+            add_system("agent exited with code " .. tostring(code) .. detail)
+        end
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then M.schedule_render() end
+    end
+
+    local function launch_connection(cmd, harness, switching, fail, initialized)
+        local conn = {
+            owner_state = state, root_controller = M, next_id = 0, pending = {},
+            stderr = {}, views = {}, pending_updates = {}, startup_messages = {},
+        }
+        local on_line = transport().make_reader(function(line)
+            local ok, msg = pcall(vim.json.decode, line)
+            if not ok or type(msg) ~= "table" then return end
+            if msg.method == nil and msg.id ~= nil then
+                local callback = conn.pending[msg.id]
+                conn.pending[msg.id] = nil
+                if callback then callback(msg.error, msg.result) end
+            elseif state.connection == conn then
+                handle_message(conn, msg)
+            elseif state.switching == conn then
+                if msg.method == "mcp/message" and msg.id ~= nil then
+                    handle_server_request(msg, conn)
+                elseif msg.id ~= nil then
+                    fail("destination requested " .. tostring(msg.method) .. " before session creation")
+                else
+                    table.insert(conn.startup_messages, msg)
+                end
+            end
+        end)
+        local on_err = transport().make_reader(function(line)
+            table.insert(conn.stderr, line)
+            if #conn.stderr > 100 then table.remove(conn.stderr, 1) end
+        end)
+        local init_settled = false
+        local ok, job = pcall(vim.fn.jobstart, cmd, {
+            cwd = state.cwd,
+            env = rpc().job_env(state.token, state.name),
+            on_stdout = function(_, data) on_line(data) end,
+            on_stderr = function(_, data) on_err(data) end,
+            on_exit = function(_, code)
+                conn.job = nil
+                if state.switching == conn then
+                    fail("destination exited during startup: " .. table.concat(conn.stderr, "\n"))
+                elseif state.connection == conn then
+                    if not init_settled then
+                        init_settled = true
+                        conn.pending, state.job = {}, nil
+                        local detail = #conn.stderr > 0 and (": " .. table.concat(conn.stderr, "\n")) or ""
+                        fail("agent exited before initialization (code " .. code .. ")" .. detail)
+                    else
+                        connection_exited(conn, code)
+                    end
+                end
+            end,
+        })
+        if not ok or job <= 0 then
+            fail("could not start the ACP agent: " .. tostring(job))
+            return
+        end
+        conn.job = job
+        if switching then
+            conn.harness = harness
+            state.switching = conn
+            M.schedule_render()
+        else
+            state.connection, state.job, state.stderr = conn, job, conn.stderr
+        end
+        transport().request(conn, "initialize", {
+            protocolVersion = 1,
+            clientCapabilities = {
+                _meta = config.harness_client_meta(harness, cmd),
+                elicitation = { form = vim.empty_dict() },
+                session = {
+                    compaction = vim.empty_dict(),
+                    notices = vim.empty_dict(),
+                    promptSuggestions = vim.empty_dict(),
+                    cursors = vim.empty_dict(),
+                    rewind = vim.empty_dict(),
+                },
+                subagents = vim.empty_dict(),
+                plan = vim.empty_dict(),
+            },
+            clientInfo = { name = "nvim-acp", version = "0.1" },
+        }, function(err, result)
+            init_settled = true
+            if err or type(result) ~= "table" then
+                fail("initialize error: " .. json_text(err or result))
+                return
+            end
+            initialized(conn, result)
+        end)
+        return conn
+    end
+
+    local function create_remote_session(conn, caps, servers, callback)
+        transport().request(conn, "session/new", {
+            cwd = state.cwd, mcpServers = servers or {}, systemPrompt = session_system_prompt(caps),
+        }, function(err, result)
+            if not err and (type(result) ~= "table" or type(result.sessionId) ~= "string" or result.sessionId == "") then
+                err = "agent returned no session ID"
+            end
+            callback(err, result)
+        end)
+    end
+
     function M.start(opts)
         if closed then return false end
         opts = opts or {}
@@ -4420,7 +4564,8 @@ local function new_session(on_wipe, on_sessions)
         state.name = opts.name or state.name
         state.harness = opts.harness or state.harness
         state.parent_address = opts.parent_address
-        elicitation().dismiss(state, "start", { action = "decline" })
+        elicitation().dismiss(state, "start", { action = "decline", forget = true })
+        state._question_manager = nil
         state.connection = nil
         state.read_only = false
         state.parent_session_id = nil
@@ -4465,7 +4610,11 @@ local function new_session(on_wipe, on_sessions)
         state.separator = nil
         state.inline_edit = nil
         state.rewind_pending = nil
-        state.blocks = {}
+        state.conversation = type(opts.resume) == "table" and opts.resume.conversation or nil
+        local thread = state.conversation
+        state.archived = conversation.restore(thread and thread.segments)
+        state.blocks = thread and thread.activeSnapshot and conversation.restore { { snapshot = thread.activeSnapshot } }
+            or {}
         state.cursors = {}
         state.turn_prompt = nil
         state.tools = {}
@@ -4501,101 +4650,11 @@ local function new_session(on_wipe, on_sessions)
 
         state.custom_mcp = opts.mcp_servers ~= nil
         state.mcp_servers = opts.mcp_servers
-        local init_settled = false
-        local function fail_init(msg)
-            if init_settled then return end
-            init_settled = true
-            if opts.on_error then
-                opts.on_error(msg)
-            else
-                add_system(msg)
-            end
-        end
-        local on_line = make_reader(handle_line)
-        local connection
-        local on_err = make_reader(function(line)
-            if not connection then return end
-            table.insert(connection.stderr, line)
-            if #connection.stderr > 100 then table.remove(connection.stderr, 1) end
-        end)
-        local job = vim.fn.jobstart(cmd, {
-            cwd = state.cwd,
-            env = rpc().job_env(state.token, state.name),
-            stdout_buffered = false,
-            stderr_buffered = false,
-            on_stdout = function(_, data) on_line(data) end,
-            on_stderr = function(_, data) on_err(data) end,
-            on_exit = function(jid, code)
-                if not state.connection or state.connection.job ~= jid then return end
-                local conn = state.connection
-                conn.job = nil
-                state.job = nil
-                state.exit_failed = code ~= 0
-                elicitation().dismiss(state, "connection_exit")
-                machine().dispatch(state, "exit")
-                set_activity(nil)
-                state.steer_inflight = nil
-                steering.demote(state.prompt_queue)
-                state.pending = {}
-                conn.pending = {}
-                for _, view in pairs(conn.views or {}) do
-                    if view.state ~= state and view.on_connection_exit then pcall(view.on_connection_exit) end
-                end
-                if code ~= 0 then
-                    local detail = #conn.stderr > 0 and (": " .. table.concat(conn.stderr, "\n")) or ""
-                    local msg = "agent exited with code " .. tostring(code) .. detail
-                    if not init_settled and opts.on_error then
-                        fail_init(msg)
-                    else
-                        add_system(msg)
-                    end
-                elseif not init_settled and opts.on_error then
-                    fail_init "agent exited before initialization"
-                end
-                if state.buf and vim.api.nvim_buf_is_valid(state.buf) then M.schedule_render() end
-            end,
-        })
-        if job <= 0 then
+        local function fail(msg)
             machine().dispatch(state, "fail")
-            fail_init "could not start the ACP agent"
-            return false
+            if opts.on_error then opts.on_error(msg) else add_system(msg) end
         end
-        connection = {
-            job = job,
-            owner_state = state,
-            root_controller = M,
-            next_id = 0,
-            pending = {},
-            stderr = state.stderr,
-            views = {},
-            pending_updates = {},
-        }
-        state.connection = connection
-        state.job = job
-
-        request("initialize", {
-            protocolVersion = 1,
-            clientCapabilities = {
-                _meta = config.harness_client_meta(opts.harness, cmd),
-                elicitation = { form = vim.empty_dict() },
-                session = {
-                    compaction = vim.empty_dict(),
-                    notices = vim.empty_dict(),
-                    promptSuggestions = vim.empty_dict(),
-                    cursors = vim.empty_dict(),
-                    rewind = vim.empty_dict(),
-                },
-                subagents = vim.empty_dict(),
-                plan = vim.empty_dict(),
-            },
-            clientInfo = { name = "nvim-acp", version = "0.1" },
-        }, function(err, result)
-            if err then
-                machine().dispatch(state, "fail")
-                fail_init("initialize error: " .. json_text(err))
-                return
-            end
-            init_settled = true
+        local connection = launch_connection(cmd, opts.harness, false, fail, function(conn, result)
             state.agent_info = result and result.agentInfo or nil
             state.agent_capabilities = result and result.agentCapabilities or nil
             state.steering_supported = steering.supported(result) or steering.supported(state.agent_capabilities)
@@ -4612,14 +4671,9 @@ local function new_session(on_wipe, on_sessions)
                 })
                 return
             end
-            request("session/new", {
-                cwd = state.cwd,
-                mcpServers = state.mcp_servers or {},
-                systemPrompt = session_system_prompt(),
-            }, function(err2, result2)
+            create_remote_session(conn, state.agent_capabilities, state.mcp_servers, function(err2, result2)
                 if err2 then
-                    machine().dispatch(state, "fail")
-                    add_system("session/new error: " .. json_text(err2))
+                    fail("session/new error: " .. json_text(err2))
                     return
                 end
                 state.session_id = result2 and result2.sessionId
@@ -4638,7 +4692,7 @@ local function new_session(on_wipe, on_sessions)
                 end)
             end)
         end)
-        return true
+        return connection ~= nil
     end
 
     local function supports_images()
@@ -4778,6 +4832,11 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.set_config_option(config_id, value, on_result)
+        if state.switching then
+            local message = "wait for the harness switch before changing settings"
+            vim.notify("ACP: " .. message, vim.log.levels.WARN)
+            return false
+        end
         if state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
             return false
@@ -4843,7 +4902,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.request_model(model, reply)
         if state.read_only then return reply("Subagent sessions are read-only.", true) end
-        if not transport_job() or not state.session_id or state.loading then
+        if state.switching or not transport_job() or not state.session_id or state.loading then
             return reply("The ACP session is not ready to change models.", true)
         end
         local opt = model_option()
@@ -4916,12 +4975,24 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.submit_message(text, attachments)
+        if state.switching then
+            vim.notify("ACP: wait for the harness switch before sending", vim.log.levels.WARN)
+            return nil
+        end
         if state.rewind_pending then return nil end
         if state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
             return nil
         end
         local has_images = attachments and #attachments > 0
+        if has_images and not supports_images() then
+            vim.notify("ACP: this harness does not accept images. Remove the attachment before sending.", vim.log.levels.WARN)
+            return nil
+        end
+        if state.conversation and (state.status == "dead" or state.status == "error") then
+            vim.notify("ACP: resume this conversation before sending", vim.log.levels.WARN)
+            return nil
+        end
         if (not text or text == "") and not has_images then return nil end
         text = text or ""
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
@@ -4995,6 +5066,111 @@ local function new_session(on_wipe, on_sessions)
         return type(sc) == "table" and sc.close ~= nil and sc.close ~= false and sc.close ~= vim.NIL
     end
 
+    local function adopt_session(conn, init, result, cmd, servers, thread)
+        local source = state.connection
+        local source_id, close_source = state.session_id, supports_session_close()
+        state.archived = state.archived or {}
+        for _, block in ipairs(state.blocks) do
+            block.rewind_cursor = nil
+            state.archived[#state.archived + 1] = block
+        end
+        state.blocks, state.cursors, state.tools, state.children = {}, {}, {}, {}
+        state.plans, state.plan_block, state.session_messages = nil, nil, nil
+        state.async_tasks, state.compactions, state.background_tasks = {}, {}, {}
+        state.usage, state.prompt_suggestions, state.last_thought = nil, nil, nil
+        state.turn_seq, state.config_seq = 0, 0
+        elicitation().dismiss(state, "switch", { forget = true })
+        state._question_manager = nil
+        state.conversation, state.switching = thread, nil
+        state.connection, state.job, state.stderr = conn, conn.job, conn.stderr
+        state.cmd, state.harness, state.mcp_servers = cmd, conn.harness, servers
+        state.agent_info, state.agent_capabilities = init.agentInfo, init.agentCapabilities
+        state.steering_supported = steering.supported(init) or steering.supported(init.agentCapabilities)
+        state.session_id, state.session_title = result.sessionId, nil
+        state.config_options = result.configOptions or {}
+        state.slash_items = slash_completion_items(result.availableCommands)
+        register_view(state.session_id)
+        capture_turn_config_baseline()
+
+        for _, child_view in pairs(source.views) do
+            if child_view.state ~= state then pcall(child_view.on_connection_exit) end
+        end
+        source.pending, source.views = {}, {}
+        if close_source then
+            local function stop_source() stop_job(source.job) end
+            transport().request(source, "session/close", { sessionId = source_id }, stop_source)
+            vim.defer_fn(stop_source, 3000)
+        else
+            stop_job(source.job)
+        end
+    end
+
+    function M.switch_harness(name)
+        local function blocked()
+            if closed or state.read_only or not state.session_id then return "switch from an active root session" end
+            if state.status ~= "ready" or state.prompt_in_flight then return "wait for the current turn to finish" end
+            if #state.prompt_queue > 0 or state.steer_inflight then return "wait for queued prompts to finish" end
+            if state.inline_edit or state.rewind_pending then return "finish the current edit or rewind" end
+            if elicitation().summary(state).pending > 0 then return "answer the pending question first" end
+            if next(state.background_tasks) then return "wait for background work to finish" end
+            for _, child_view in pairs(state.connection.views) do
+                if child_view.state ~= state then
+                    local info = child_view.controller.agent_info()
+                    if info.working or info.requires_action or info.questions.pending > 0 then
+                        return "wait for the active subagent"
+                    end
+                end
+            end
+        end
+        local function warn(reason)
+            vim.notify("ACP: " .. reason, vim.log.levels.WARN)
+            return false
+        end
+        local reason = blocked()
+        if reason then return warn(reason) end
+        if state.switching then return warn("a harness switch is already in progress") end
+        if state.harness == name then return true end
+        local cmd = harness_command(name)
+        if not cmd then return warn("unknown harness: " .. tostring(name)) end
+        local source = state.connection
+        local function fail(message)
+            local candidate = state.switching
+            state.switching = nil
+            if candidate then
+                candidate.pending = {}
+                stop_job(candidate.job)
+                M.schedule_render()
+            end
+            return warn(message)
+        end
+        local candidate = launch_connection(cmd, name, true, fail, function(conn, init)
+            local caps = init.agentCapabilities or {}
+            local servers = state.custom_mcp and state.mcp_servers or session_mcp_servers(caps)
+            create_remote_session(conn, caps, servers, function(err, result)
+                if state.switching ~= conn then return end
+                if err then return fail("session/new error: " .. json_text(err)) end
+                local reason_now = blocked()
+                if reason_now or state.connection ~= source then return fail(reason_now or "source session changed") end
+
+                local saved, thread = pcall(conversation.begin_segment, state, harness_name(), name, cmd, result.sessionId)
+                if not saved then return fail("could not save the harness switch: " .. tostring(thread)) end
+                adopt_session(conn, init, result, cmd, servers, thread)
+                for _, msg in ipairs(conn.startup_messages) do handle_message(conn, msg) end
+                conn.startup_messages = nil
+                record_history()
+                state._on_change()
+                M.schedule_render()
+                M.list_sessions()
+            end)
+        end)
+        if candidate then
+            vim.defer_fn(function()
+                if state.switching == candidate then fail("timed out starting " .. name) end
+            end, 30000)
+        end
+        return candidate ~= nil
+    end
+
     local function release_agent(wait_ms)
         wait_ms = wait_ms or 3000
         local conn = state.connection
@@ -5028,6 +5204,11 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.stop(opts)
+        if state.switching then
+            state.switching.pending = {}
+            stop_job(state.switching.job)
+            state.switching = nil
+        end
         opts = type(opts) == "table" and opts or {}
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
@@ -5042,7 +5223,7 @@ local function new_session(on_wipe, on_sessions)
         if is_child then
             if state.session_id then unregister_view(state.session_id) end
             if state.parent_controller and type(state.parent_controller._remove_child) == "function" then
-                pcall(state.parent_controller._remove_child, state.session_id)
+                pcall(state.parent_controller._remove_child, state.session_id, M)
             end
         else
             if conn then conn.job = nil end
@@ -5082,10 +5263,21 @@ local function new_session(on_wipe, on_sessions)
 
     function M.buffer() return state.buf end
 
-    function M.record_history() record_history() end
+    function M.record_history()
+        local thread = state.conversation
+        if thread and state.session_id and not state.loading and not (state.agent_capabilities or {}).loadSession then
+            local ok, snapshot = pcall(conversation.archive, state.blocks, thread.activeSnapshot)
+            if ok then
+                thread.activeSnapshot = snapshot
+            else
+                vim.notify("ACP: could not save the current transcript: " .. tostring(snapshot), vim.log.levels.WARN)
+            end
+        end
+        record_history()
+    end
 
-    function M._remove_child(id)
-        if id and state.children then
+    function M._remove_child(id, child)
+        if id and state.children[id] == child then
             state.children[id] = nil
             state.updated_at = os.time()
         end
@@ -5120,7 +5312,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.transcript_text(all)
         local parts = {}
-        for _, block in ipairs(state.blocks or {}) do
+        for _, block in ipairs(all and conversation.blocks(state) or state.blocks) do
             local notice = system_notification(block)
             if notice then
                 parts[#parts + 1] = notice
