@@ -849,6 +849,7 @@ function M.resume(session_id, opts)
             if info.status == "ready" and cur.is_empty() and same_agent(info, target, cmd, harness) then
                 return cur.attach_session(target, { focus = opts.focus ~= false })
             elseif info.status == "dead" or info.status == "error" then
+                if info.status == "error" then cur.stop() end
                 return cur.start {
                     cmd = cmd,
                     harness = harness,

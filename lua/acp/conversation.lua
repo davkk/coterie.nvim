@@ -40,20 +40,7 @@ function M.archive(blocks, replace)
     local data = vim.mpack.encode(snapshot_blocks(blocks))
     local dir = directory()
     vim.fn.mkdir(dir, "p", 448)
-    local fd, path = uv.fs_mkstemp(dir .. "/segment-XXXXXX")
-    assert(fd, path)
-    local written, err = uv.fs_write(fd, data, 0)
-    local ok, close_err = uv.fs_close(fd)
-    if written ~= #data or not ok then
-        uv.fs_unlink(path)
-        error(err or close_err or "incomplete transcript snapshot")
-    end
-    if replace then
-        local renamed, rename_err = uv.fs_rename(path, snapshot_path(replace))
-        if renamed then return replace end
-        uv.fs_unlink(path)
-        error(rename_err)
-    end
+    local path = history.write_file(dir .. "/segment-XXXXXX", data, replace and snapshot_path(replace))
     return vim.fs.basename(path)
 end
 
