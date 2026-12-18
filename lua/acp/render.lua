@@ -1,8 +1,26 @@
+local agents = require "acp.agents"
 local M = {}
 
 function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
 local comment_safe = M.comment_safe
+
+local function session_message_header(state, block)
+    local peer, direction = agents.linked_session(state, block)
+    if peer then
+        local name = agents.display_name(peer.name or peer.session_title or peer.subagent_description or "agent")
+        return ("<!-- Session message · %s %s (#%d) -->"):format(direction, comment_safe(name), peer.buf)
+    end
+    local header = "<!-- Session message"
+    local function endpoint(direction, id)
+        if type(id) ~= "string" or id == state.session_id then return end
+        local label = #id > 12 and ("..." .. id:sub(-12)) or id
+        header = header .. " · " .. direction .. " " .. comment_safe(label)
+    end
+    endpoint("from", block.sender)
+    endpoint("to", block.recipient)
+    return header .. " -->"
+end
 
 function M.message_preview(block, system_notification)
     if block.kind == "compactions" then
@@ -75,20 +93,22 @@ local function is_skill_tool(block)
     return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
 end
 
-local function find_backtick_close(s, start_pos, run_len)
+local function skip_code_span(s, start)
     local n = #s
-    local p = start_pos
+    local p = start + 1
+    while s:sub(p, p) == "`" do p = p + 1 end
+    local run_len = p - start
     while p <= n do
         if s:sub(p, p) == "`" then
             local q = p
             while q <= n and s:sub(q, q) == "`" do q = q + 1 end
-            if q - p == run_len then return p, q end
+            if q - p == run_len then return q end
             p = q
         else
             p = p + 1
         end
     end
-    return nil
+    return start + run_len
 end
 
 local function split_table_row(line)
@@ -101,10 +121,7 @@ local function split_table_row(line)
         if ch == "\\" then
             i = i + 2
         elseif ch == "`" then
-            local k = i + 1
-            while s:sub(k, k) == "`" do k = k + 1 end
-            local _, close_end = find_backtick_close(s, k, k - i)
-            i = close_end or k
+            i = skip_code_span(s, i)
         elseif ch == "|" then
             cells[#cells + 1] = vim.trim(s:sub(first, i - 1))
             i = i + 1
@@ -135,21 +152,26 @@ local function is_table_separator(row, expected)
     return true
 end
 
-local function format_markdown_table(rows)
+local function align_table(rows, limit, separate_rows)
     local separator = rows[2].cells
     local indent, indent_width = rows[1].indent, vim.fn.strdisplaywidth(rows[1].indent)
-    local has_leading_pipe, columns = false, 0
+    local has_leading_pipe, has_trailing_pipe, columns = false, false, 0
     for _, row in ipairs(rows) do
         local width = vim.fn.strdisplaywidth(row.indent)
         if width < indent_width then indent, indent_width = row.indent, width end
         has_leading_pipe = has_leading_pipe or row.leading_pipe
+        has_trailing_pipe = has_trailing_pipe or row.trailing_pipe
         columns = math.max(columns, #row.cells)
     end
     local out = {}
     for i, row in ipairs(rows) do
         out[i] = indent .. (row.leading_pipe and "| " or has_leading_pipe and "  " or "")
     end
+    local divider = separate_rows and {}
+    local prefix = out[2]
     local start = indent_width + (has_leading_pipe and 2 or 0)
+    local budget = limit and limit - start - 3 * (columns - 1) - (has_trailing_pipe and 2 or 0)
+    local remaining = budget
     for col = 1, columns do
         local width, sizes = 0, {}
         for i, row in ipairs(rows) do
@@ -159,6 +181,11 @@ local function format_markdown_table(rows)
                 width = math.max(width, sizes[i])
             end
         end
+        if remaining then
+            remaining = remaining - width
+            if remaining < 0 then return nil, budget end
+        end
+        if divider then divider[col] = string.rep("-", width) end
         local marker = separator[col] or ""
         for i, row in ipairs(rows) do
             local cell = row.cells[col]
@@ -180,7 +207,117 @@ local function format_markdown_table(rows)
         end
         start = start + width + 3
     end
-    return out
+    if not divider then return out end
+    local rule = prefix .. table.concat(divider, " | ") .. (rows[2].trailing_pipe and " |" or "")
+    local lines = { out[1], out[2] }
+    for i = 3, #rows do
+        if i > 3 and not rows[i].continuation then lines[#lines + 1] = rule end
+        lines[#lines + 1] = out[i]
+    end
+    return lines
+end
+
+-- Record byte ranges so wrapping only removes whitespace at a line break.
+local function cell_words(cell)
+    local words, first, i = {}, 1, 1
+    while i <= #cell do
+        local ch = cell:sub(i, i)
+        if ch == "\\" then
+            i = i + 2
+        elseif ch == "`" then
+            i = skip_code_span(cell, i)
+        elseif ch == "[" then
+            i = cell:match("^%b[]%b()()", i) or cell:match("^%b[]()", i) or i + 1
+        elseif i == first and (ch == "*" or ch == "_" or ch == "~") then
+            local marker = cell:match("^[*_~]+", i)
+            local _, last = cell:find(marker, i + #marker, true)
+            i = (last or i) + 1
+        elseif ch:match "%s" then
+            words[#words + 1] = { first, i - 1 }
+            i = cell:match("^%s+()", i)
+            first = i
+        else
+            i = i + 1
+        end
+    end
+    words[#words + 1] = { first, #cell }
+    return words
+end
+
+local function wrap_cell(cell, words, width)
+    if vim.fn.strdisplaywidth(cell) <= width then return { cell } end
+    local lines, first, last = {}, 1, 0
+    for _, word in ipairs(words) do
+        if last > 0 and vim.fn.strdisplaywidth(cell:sub(first, word[2])) > width then
+            lines[#lines + 1] = cell:sub(first, last)
+            first = word[1]
+        end
+        last = word[2]
+    end
+    lines[#lines + 1] = cell:sub(first)
+    return lines
+end
+
+local function format_markdown_table(rows, limit)
+    local lines, budget = align_table(rows, limit)
+    if lines then return lines end
+
+    -- Keep the header and separator on single lines. Reserve room for each
+    -- column's widest indivisible span before sharing space among prose cells.
+    local widths, natural = {}, {}
+    for i, row in ipairs(rows) do
+        row.words = {}
+        for col, cell in ipairs(row.cells) do
+            local size = vim.fn.strdisplaywidth(cell)
+            natural[col] = math.max(natural[col] or 0, size)
+            if i <= 2 then
+                widths[col] = math.max(widths[col] or 0, size)
+            else
+                row.words[col] = cell_words(cell)
+                for _, word in ipairs(row.words[col]) do
+                    local width = vim.fn.strdisplaywidth(cell:sub(word[1], word[2]))
+                    widths[col] = math.max(widths[col] or 0, width)
+                end
+            end
+        end
+    end
+    local extra = 0
+    for col, width in ipairs(widths) do
+        natural[col] = math.max(natural[col], width)
+        budget = budget - width
+        extra = extra + natural[col] - width
+    end
+    if budget < 0 then return align_table(rows, nil, true) end
+    for col, width in ipairs(widths) do
+        local need = natural[col] - width
+        if need > 0 then
+            local share = math.min(need, math.floor(budget * need / extra))
+            widths[col] = width + share
+            budget, extra = budget - share, extra - need
+        end
+    end
+
+    local wrapped = { rows[1], rows[2] }
+    for i = 3, #rows do
+        local row, height = rows[i], 1
+        local cells = {}
+        for col, cell in ipairs(row.cells) do
+            cells[col] = wrap_cell(cell, row.words[col], widths[col])
+            height = math.max(height, #cells[col])
+        end
+        for line = 1, height do
+            local part = {
+                continuation = line > 1,
+                indent = row.indent,
+                leading_pipe = row.leading_pipe,
+                trailing_pipe = row.trailing_pipe,
+                cells = {},
+            }
+            for col, cell in ipairs(cells) do part.cells[col] = cell[line] or "" end
+            wrapped[#wrapped + 1] = part
+        end
+    end
+    return align_table(wrapped, nil, true)
 end
 
 local function fence_token(line)
@@ -213,7 +350,7 @@ local function balance_markdown_fences(text)
     return text .. (text:sub(-1) == "\n" and "" or "\n") .. closer
 end
 
-local function render_markdown_tables(text)
+local function render_markdown_tables(text, width)
     if type(text) ~= "string" or not text:find("|", 1, true) then return text end
     local lines = vim.split(text, "\n", { plain = true })
     local out, fence_char, fence_len = {}, nil, 0
@@ -241,7 +378,7 @@ local function render_markdown_tables(text)
                     rows[#rows + 1] = row
                     j = j + 1
                 end
-                vim.list_extend(out, format_markdown_table(rows))
+                vim.list_extend(out, format_markdown_table(rows, width))
                 i = j
             else
                 out[#out + 1] = line
@@ -252,8 +389,8 @@ local function render_markdown_tables(text)
     return table.concat(out, "\n")
 end
 
-function M.agent_text(segment)
-    return render_markdown_tables(balance_markdown_fences(segment.text))
+function M.agent_text(segment, width)
+    return render_markdown_tables(balance_markdown_fences(segment.text), width)
 end
 
 function M.render_lines(env)
@@ -413,14 +550,14 @@ function M.render_lines(env)
                     end
                 elseif seg.text and seg.text ~= "" then
                     flush_cards()
-                    add_part(seg, M.agent_text(seg))
+                    add_part(seg, M.agent_text(seg, width))
                 end
             end
             flush_cards()
             prev_tool = false
         elseif block.kind == "plan" then
             if block.text ~= "" then
-                add_part(block, render_markdown_tables(balance_markdown_fences(block.text)))
+                add_part(block, M.agent_text(block, width))
             end
             prev_tool = false
         elseif block.kind == "indicator" then
@@ -451,13 +588,9 @@ function M.render_lines(env)
             add_indicator("[" .. label .. "]", block)
             prev_tool = false
         elseif block.kind == "session_message" then
-            local header = "<!-- Session message"
-            if block.sender then header = header .. " · from " .. comment_safe(short_session_id(block.sender)) end
-            if block.recipient then header = header .. " to " .. comment_safe(short_session_id(block.recipient)) end
-            header = header .. " -->"
-            local text = header
+            local text = session_message_header(state, block)
             if block.text and block.text ~= "" then
-                text = text .. "\n\n" .. render_markdown_tables(balance_markdown_fences(block.text))
+                text = text .. "\n\n" .. M.agent_text(block, width)
             end
             add_message(block, text)
             prev_tool = false

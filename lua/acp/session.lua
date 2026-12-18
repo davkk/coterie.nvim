@@ -1580,7 +1580,7 @@ local function new_session(on_wipe, on_sessions)
             end
         elseif kind == "session_info_update" then
             if update.title ~= nil then
-                state.session_title = update.title == vim.NIL and nil or tostring(update.title)
+                state.session_title = scalar_text(update.title)
             end
             state.updated_at = os.time()
             record_history()
@@ -1662,8 +1662,6 @@ local function new_session(on_wipe, on_sessions)
                     block = {
                         kind = "session_message",
                         message_id = message_id,
-                        sender = update.senderSessionId,
-                        recipient = update.recipientSessionId,
                         text = "",
                         segments = {},
                     }
@@ -1671,10 +1669,10 @@ local function new_session(on_wipe, on_sessions)
                     table.insert(state.blocks, block)
                 end
                 if update.senderSessionId ~= nil then
-                    block.sender = update.senderSessionId == vim.NIL and nil or update.senderSessionId
+                    block.sender = normalize_message_id(update.senderSessionId)
                 end
                 if update.recipientSessionId ~= nil then
-                    block.recipient = update.recipientSessionId == vim.NIL and nil or update.recipientSessionId
+                    block.recipient = normalize_message_id(update.recipientSessionId)
                 end
                 if kind == "session_message" then
                     if update.content == vim.NIL or (type(update.content) == "table" and #update.content == 0) then
@@ -2747,6 +2745,13 @@ local function new_session(on_wipe, on_sessions)
                 return M.paste_image() and "" or key
             end, vim.tbl_extend("force", opts, { expr = true, desc = "acp: attach clipboard image or paste" }))
         end
+        for _, key in ipairs { "gf", "gd" } do
+            vim.keymap.set("n", key, function()
+                local peer = require("acp.agents").linked_session(state, preview_at_cursor())
+                if peer then return "<Cmd>Acp agent " .. peer.buf .. "<CR>" end
+                return key
+            end, vim.tbl_extend("force", expr, { desc = "acp: follow a linked agent or use native " .. key }))
+        end
         vim.keymap.set(
             "n",
             "K",
@@ -3287,7 +3292,7 @@ local function new_session(on_wipe, on_sessions)
         local streaming = stream and stream.target == segment and not state.render_dirty and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
         if streaming then
-            local lines = vim.split(render().agent_text(segment), "\n", { plain = true })
+            local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
             patch_lines(buf, stream.first, stream.last, lines, before_write)
             regions.resize(state, stream, stream.first + #lines)
             if edit then edit.first = edit.range.first end
@@ -3443,11 +3448,11 @@ local function new_session(on_wipe, on_sessions)
         if type(update) ~= "table" then return end
         state.replayed = state.connection.owner_state.conn == "loading"
         if update.title ~= nil then
-            state.session_title = update.title == vim.NIL and nil or tostring(update.title)
+            state.session_title = scalar_text(update.title)
             if state.read_only then state.name = state.session_title end
         end
         if update.description ~= nil then
-            state.subagent_description = update.description == vim.NIL and nil or tostring(update.description)
+            state.subagent_description = scalar_text(update.description)
         end
         if update.capabilities ~= nil then
             state.subagent_capabilities = update.capabilities == vim.NIL and nil or update.capabilities
@@ -4928,7 +4933,9 @@ local function new_session(on_wipe, on_sessions)
             vim.notify("ACP: agent does not advertise a model option", vim.log.levels.WARN)
             return false
         end
-        return select_config_option(opt, model, "model", add_system)
+        return select_config_option(opt, model, "model", function(message)
+            vim.api.nvim_echo({ { "ACP: " .. message } }, true, { err = true })
+        end)
     end
 
     function M.request_model(model, reply)
