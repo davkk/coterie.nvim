@@ -66,16 +66,18 @@ function M.set_folds(buf, ranges)
     vim.b[buf].acp_folds = fold_levels(ranges)
 end
 
-function M.setup_window(win)
+function M.setup_window(win, reset)
     local opts = vim.wo[win][0]
     local expr = "get(get(b:, 'acp_folds', {}), v:lnum, 0)"
-    if opts.foldmethod == "expr" and opts.foldexpr == expr then return end
+    if not reset and opts.foldmethod == "expr" and opts.foldexpr == expr then return end
     opts.foldexpr = expr
     opts.foldtext = ""
     opts.foldminlines = 1
     opts.foldlevel = 0
     opts.foldmethod = "expr"
     opts.foldenable = true
+    -- Low and medium can change fold boundaries without changing any buffer text.
+    if reset then api.nvim_win_call(win, function() vim.cmd "normal! zX" end) end
 end
 
 function M.replace(state, ranges)
