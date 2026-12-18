@@ -138,7 +138,8 @@ function M.in_inline_edit(state, buf)
 end
 
 function M.user_edit_supported(state, block)
-    if state.read_only or state.rewind_pending or not state.session_id or not block.rewind_cursor then return false end
+    if state.read_only or state.switching or state.rewind_pending then return false end
+    if not state.session_id or not block.rewind_cursor then return false end
     local conn = state.connection
     return (conn and conn.job or state.job) ~= nil
 end

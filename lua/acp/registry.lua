@@ -85,7 +85,7 @@ local function session_info(session)
 end
 
 local function session_address(info)
-    return info and (info.name or info.session_id or info.token) or nil
+    return info and (info.name or info.token or info.session_id) or nil
 end
 
 local function remember_harness_options(controller, harness)

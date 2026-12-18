@@ -714,13 +714,13 @@ local function new_session(on_wipe, on_sessions)
         return text
     end
 
-    local function add_switch_separator(label)
+    local function add_switch_separator(label, harness_switch)
         label = one_line(label or "", 240)
         if label == "" then return false end
         local text = "Switched to " .. label
         local last = state.blocks[#state.blocks]
         if last and last.kind == "indicator" and last.text == text then return false end
-        table.insert(state.blocks, { kind = "indicator", text = text })
+        table.insert(state.blocks, { kind = "indicator", text = text, harness_switch = harness_switch })
         state.updated_at = os.time()
         M.schedule_render()
         return true
@@ -760,7 +760,7 @@ local function new_session(on_wipe, on_sessions)
         if thread and not thread.label then
             local label = format_config_label(cfg)
             thread.label = state.harness .. (label ~= "" and (" · " .. label) or "")
-            add_switch_separator(thread.label)
+            add_switch_separator(thread.label, true)
             record_history()
         elseif state.turn_seq > 1 then
             local model_changed = state.turn_model_value ~= nil
@@ -2422,6 +2422,11 @@ local function new_session(on_wipe, on_sessions)
         accept_question_block(block, lines, saved_view)
     end
 
+    local function supports_images()
+        local caps = state.agent_capabilities
+        return not caps or (caps.promptCapabilities and caps.promptCapabilities.image)
+    end
+
     submit_prompt = function(saved_view)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
@@ -2475,6 +2480,10 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         edit.queued_rewind = false
+        if #(attachments or {}) > 0 and not supports_images() then
+            vim.notify("ACP: this harness cannot resend an image prompt", vim.log.levels.WARN)
+            return
+        end
         local target = edit.block
         M.rewind_from(target, function()
             state.inline_edit = nil
@@ -4091,7 +4100,9 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function can_rewind(target)
-        if not target then
+        if state.switching then
+            vim.notify("ACP: wait for the harness switch before rewinding", vim.log.levels.WARN)
+        elseif not target then
             vim.notify("ACP: place the cursor on a sent message", vim.log.levels.WARN)
         elseif state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
@@ -4188,6 +4199,13 @@ local function new_session(on_wipe, on_sessions)
                 return finish "the agent rewound to a different cursor. Reload the session"
             end
             if not rewind.truncate(state, target) then return finish "history changed. Reload the session" end
+            local tail = state.blocks[#state.blocks]
+            if tail and tail.harness_switch then
+                table.remove(state.blocks)
+                state.conversation.label = nil
+                state.turn_seq = 0
+                record_history()
+            end
             state.inline_edit = nil
             finish()
             local undolevels = vim.bo[state.buf].undolevels
@@ -4504,6 +4522,7 @@ local function new_session(on_wipe, on_sessions)
         if switching then
             conn.harness = harness
             state.switching = conn
+            state._on_change()
             M.schedule_render()
         else
             state.connection, state.job, state.stderr = conn, job, conn.stderr
@@ -4705,11 +4724,6 @@ local function new_session(on_wipe, on_sessions)
             end)
         end)
         return connection ~= nil
-    end
-
-    local function supports_images()
-        local caps = state.agent_capabilities
-        return not caps or (caps.promptCapabilities and caps.promptCapabilities.image)
     end
 
     function M.attach_image_data(mime, data)
@@ -5154,6 +5168,7 @@ local function new_session(on_wipe, on_sessions)
             if candidate then
                 candidate.pending = {}
                 stop_job(candidate.job)
+                state._on_change()
                 M.schedule_render()
             end
             return warn(message)
@@ -5370,7 +5385,8 @@ local function new_session(on_wipe, on_sessions)
 
     function M.agent_info()
         local background = vim.tbl_count(state.background_tasks)
-        local working = state.activity ~= nil
+        local working = state.switching ~= nil
+            or state.activity ~= nil
             or state.prompt_in_flight
             or state.status == "busy"
             or state.status == "loading"
@@ -5412,7 +5428,7 @@ local function new_session(on_wipe, on_sessions)
             turn = state.turn,
             editor = state.editor,
             agent = state.agent_info,
-            busy = state.prompt_in_flight or state.status == "busy" or state.loading,
+            busy = state.switching ~= nil or state.prompt_in_flight or state.status == "busy" or state.loading,
             cmd = state.cmd,
             session_title = state.session_title,
             cwd = state.cwd,
