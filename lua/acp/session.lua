@@ -4152,10 +4152,7 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "When delegating work to subagents, use the nvim_agent MCP tools",
-            "(launch_agent_ui, list_harnesses, send_agent, ask_agent, wait_agent, read_agent, list_agents, stop_agent)",
-            "instead of built-in subagent or task tools. Workers run as native ACP",
-            "sessions in Neovim splits.",
+            "The nvim_agent MCP tools manage named ACP sessions in Neovim splits.",
         }
         if state.name then
             parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "."
@@ -4164,7 +4161,7 @@ local function new_session(on_wipe, on_sessions)
             parts[#parts + 1] = "Your caller address is " .. tostring(state.parent_address)
                 .. "; use send_agent or ask_agent to reply to it."
         end
-        parts[#parts + 1] = "Use send_agent/ask_agent to message other agents by name or session id."
+        parts[#parts + 1] = "send_agent and ask_agent can reach other ACP sessions by name or session id."
         return {
             mode = "append",
             content = { { type = "text", text = table.concat(parts, " ") } },
