@@ -2671,7 +2671,6 @@ local function new_session(on_wipe, on_sessions)
             local enabled = registry.toggle_diffs()
             vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
         end, opts)
-        -- Native editing handles draft and editable message rows; insert entries open rendered messages as raw text first.
         local function insert_at_cursor(key)
             sync_editability(buf)
             if in_inline_edit(buf) or in_draft() or pending_card_under_cursor() then return key end

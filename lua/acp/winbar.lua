@@ -71,7 +71,6 @@ local function compact_count(n)
     return text .. suffix
 end
 
---- Compact "used/size" context fill from state.usage, or nil when unavailable.
 function M.format_context(usage)
     if type(usage) ~= "table" then return nil end
     local size = tonumber(usage.size)
@@ -82,7 +81,6 @@ function M.format_context(usage)
     return compact_count(used) .. "/" .. compact_count(size)
 end
 
---- Plain activity note (subagents), or empty string.
 function M.note(info)
     info = info or {}
     local note = info.status
