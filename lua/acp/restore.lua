@@ -24,6 +24,13 @@ local function entries_by_buffer()
     return entries
 end
 
+local function empty_placeholder(buf, name)
+    if not name:match("^acp://[%w%-]*%x%x%x%x%x%x%x%x%x%x%x%x$") then return false end
+    if vim.b[buf].acp_session or vim.bo[buf].buftype ~= "" or vim.bo[buf].modified then return false end
+    return not vim.api.nvim_buf_is_loaded(buf)
+        or (vim.api.nvim_buf_line_count(buf) == 1 and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "")
+end
+
 function M.restore()
     if restoring then return false end
     restoring = true
@@ -40,6 +47,8 @@ function M.restore()
                 if entry then
                     local session = registry.restore_buffer(buf, entry)
                     if session and buf == current_buf then focused_session = session end
+                elseif empty_placeholder(buf, name) then
+                    pcall(vim.api.nvim_buf_delete, buf, {})
                 end
             end
         end

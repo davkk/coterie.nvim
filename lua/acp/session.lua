@@ -1690,13 +1690,14 @@ local function new_session(on_wipe, on_sessions)
                     local ctx = {
                         connection = state.connection,
                         parent_controller = M,
+                        parent_token = state.token,
                         parent_session_id = state.session_id,
                         cmd = state.cmd,
                         cwd = state.cwd,
                         root = state.root,
                         harness = state.harness or (state.agent_info and state.agent_info.name),
                         depth = (state.depth or 0) + 1,
-                        open = true,
+                        open = state.connection.owner_state.conn ~= "loading",
                     }
                     child = require("acp.registry").create_child_session(M, ctx, update)
                     if child then state.children[child_id] = child end
@@ -3673,6 +3674,7 @@ local function new_session(on_wipe, on_sessions)
         state.read_only = true
         state.parent_session_id = ctx.parent_session_id
         state.parent_controller = ctx.parent_controller
+        state.parent_token = ctx.parent_token
         state.depth = ctx.depth or 1
         state.cmd = ctx.cmd
         state.harness = ctx.harness
@@ -4693,6 +4695,7 @@ local function new_session(on_wipe, on_sessions)
         state.subagent_capabilities = nil
         state.subagent_description = nil
         state.parent_controller = nil
+        state.parent_token = nil
         state.turn_model_value = nil
         state.turn_model_label = nil
         state.turn_effort_value = nil
@@ -5381,11 +5384,6 @@ local function new_session(on_wipe, on_sessions)
             or state.status == "starting"
             or state.subagent_state == "running"
             or background > 0
-        local parent_token
-        if state.parent_controller and type(state.parent_controller.info) == "function" then
-            local ok, pinfo = pcall(state.parent_controller.info)
-            if ok and type(pinfo) == "table" then parent_token = pinfo.token end
-        end
         return {
             status = state.status,
             conn = state.conn,
@@ -5406,7 +5404,7 @@ local function new_session(on_wipe, on_sessions)
             root = state.root,
             read_only = state.read_only,
             parent_session_id = state.parent_session_id,
-            parent_token = parent_token,
+            parent_token = state.parent_token,
             parent_address = state.parent_address,
             model = model_opt and model_opt.currentValue or nil,
             model_label = model_opt and option_label(model_opt) or nil,
