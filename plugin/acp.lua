@@ -7,6 +7,7 @@ local SUBCOMMANDS = {
     "model",
     "effort",
     "reasoning",
+    "verbosity",
     "diff",
     "diffs",
     "cancel-edit",
@@ -83,9 +84,10 @@ local function complete(arglead, cmdline, _)
             if vim.startswith(name, lead) then out[#out + 1] = name end
         end
         return out
-    elseif sub == "diff" or sub == "diffs" then
+    elseif sub == "verbosity" or sub == "diff" or sub == "diffs" then
+        local choices = sub == "verbosity" and require("acp.config").verbosity_levels or { "on", "off" }
         local out = {}
-        for _, value in ipairs { "on", "off" } do
+        for _, value in ipairs(choices) do
             if vim.startswith(value, lead) then out[#out + 1] = value end
         end
         return out
@@ -113,7 +115,8 @@ local function show_help()
             ":Acp harness [name]      switch harness in this conversation",
             ":Acp model [model]       pick or set model",
             ":Acp effort [level]      pick or set effort",
-            ":Acp diffs [on|off]      toggle inline edit diffs",
+            ":Acp verbosity [level]   show or set verbosity for new buffers (low, medium, high)",
+            ":Acp diff [on|off]       toggle or set inline diffs for new buffers",
             ":Acp cancel-edit         cancel inline edit or clear draft",
             ":'<,'>Acp reply         quote selected text in the draft",
             ":Acp rewind              rewind to the user message under cursor",
@@ -174,11 +177,21 @@ local function run(args)
         acp.set_model(rest ~= "" and rest or nil)
     elseif sub == "effort" or sub == "reasoning" then
         acp.set_reasoning(rest ~= "" and rest or nil)
+    elseif sub == "verbosity" then
+        local level = acp.set_verbosity(rest ~= "" and rest:lower() or nil)
+        if not level then
+            return vim.notify("ACP: usage: :Acp verbosity low|medium|high", vim.log.levels.WARN)
+        end
+        vim.notify("ACP: tool verbosity for new buffers is " .. level, vim.log.levels.INFO)
     elseif sub == "diff" or sub == "diffs" then
-        local requested = vim.trim(rest):lower()
-        local force = requested == "on" and true or (requested == "off" and false or nil)
+        local requested = rest:lower()
+        if requested ~= "" and requested ~= "on" and requested ~= "off" then
+            return vim.notify("ACP: usage: :Acp diff [on|off]", vim.log.levels.WARN)
+        end
+        local force
+        if requested ~= "" then force = requested == "on" end
         local enabled = acp.toggle_diffs(force)
-        vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+        vim.notify("ACP: edit diffs for new buffers " .. (enabled and "on" or "off"), vim.log.levels.INFO)
     elseif sub == "cancel-edit" then
         acp.cancel_edit()
     elseif sub == "rewind" then

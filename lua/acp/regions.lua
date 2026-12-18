@@ -72,6 +72,7 @@ function M.setup_window(win)
     if opts.foldmethod == "expr" and opts.foldexpr == expr then return end
     opts.foldexpr = expr
     opts.foldtext = ""
+    opts.foldminlines = 1
     opts.foldlevel = 0
     opts.foldmethod = "expr"
     opts.foldenable = true

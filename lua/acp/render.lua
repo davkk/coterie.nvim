@@ -319,10 +319,11 @@ function M.render_lines(env)
     local active_blocks = require("acp.conversation").blocks(state)
     local tool_count_at = {}
     local tool_run = {}
-    local VISIBLE_TOOL_COUNT = 4
+    local summary_only = env.verbosity == "low"
+    local visible_count = summary_only and 0 or 4
     local function flush_tool_run()
         if #tool_run == 0 then return end
-        local hidden = #tool_run - VISIBLE_TOOL_COUNT
+        local hidden = #tool_run - visible_count
         if hidden > 0 then
             tool_count_at[tool_run[1]] = {
                 text = tool_run_summary(tool_run),
@@ -331,17 +332,17 @@ function M.render_lines(env)
         end
         tool_run = {}
     end
-    for _, run_block in ipairs(active_blocks) do
-        if run_block.kind == "tool" then
-            local standalone = run_block.subagent or is_skill_tool(run_block)
-            if standalone then flush_tool_run() end
-            if not standalone then tool_run[#tool_run + 1] = run_block end
-            if standalone or tool_diff(run_block) then flush_tool_run() end
-        else
-            flush_tool_run()
+    if env.verbosity ~= "high" then
+        for _, block in ipairs(active_blocks) do
+            if block.kind == "tool" and (summary_only or not (block.subagent or is_skill_tool(block))) then
+                tool_run[#tool_run + 1] = block
+                if tool_diff(block) then flush_tool_run() end
+            else
+                flush_tool_run()
+            end
         end
+        flush_tool_run()
     end
-    flush_tool_run()
 
     local prev_tool = false
     local prev_skill = false
@@ -461,8 +462,8 @@ function M.render_lines(env)
             add_message(block, text)
             prev_tool = false
         elseif block.kind == "tool" then
-            local skill = is_skill_tool(block)
-            local standalone = block.subagent or skill
+            local skill = not summary_only and is_skill_tool(block)
+            local standalone = not summary_only and (block.subagent or skill)
             local gap
             if skill and prev_skill then
                 gap = false

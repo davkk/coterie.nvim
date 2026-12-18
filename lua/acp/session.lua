@@ -1202,7 +1202,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function tool_diff_block(block)
-        if not config.show_edit_diffs() then return nil end
+        if not state.show_diffs then return nil end
         local patch = tool_patch(block)
         if not patch then return nil end
         local longest = 0
@@ -2646,6 +2646,8 @@ local function new_session(on_wipe, on_sessions)
             buf = vim.api.nvim_create_buf(true, true)
         end
         local keep_name = state.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
+        state.verbosity = config.verbosity()
+        state.show_diffs = config.show_edit_diffs()
         vim.b[buf].acp_session = true
         vim.bo[buf].buftype = "acwrite"
         vim.bo[buf].bufhidden = "hide"
@@ -2710,7 +2712,7 @@ local function new_session(on_wipe, on_sessions)
             local ok, registry = pcall(require, "acp.registry")
             if not ok then return end
             local enabled = registry.toggle_diffs()
-            vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
+            vim.notify("ACP: edit diffs for new buffers " .. (enabled and "on" or "off"), vim.log.levels.INFO)
         end, opts)
         vim.keymap.set("n", "<Plug>(acp-recall-queued)", function() recall_queued(queued_at_cursor()) end, opts)
         -- Plugin renders add undo entries; skip them so u undoes draft/inline edits and stays native elsewhere.
@@ -3080,6 +3082,7 @@ local function new_session(on_wipe, on_sessions)
             preview_cells = preview_cells,
             layout_card_group = layout_card_group,
             agent_preview_cells = agent_preview_cells,
+            verbosity = state.verbosity,
             tool_run_summary = tool_run_summary,
             one_line = one_line,
             tool_line = tool_line,
@@ -5416,7 +5419,8 @@ local function new_session(on_wipe, on_sessions)
             model_label = model_opt and option_label(model_opt) or nil,
             effort = effort_opt and effort_opt.currentValue or nil,
             effort_label = effort_opt and option_label(effort_opt) or nil,
-            show_diffs = config.show_edit_diffs(),
+            show_diffs = state.show_diffs,
+            verbosity = state.verbosity,
             depth = state.depth or 0,
             children = children,
             subagents = builtin_subagents(),
