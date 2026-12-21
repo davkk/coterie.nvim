@@ -2,6 +2,8 @@
 
 Chat with a coding agent in a plain Neovim buffer.
 
+![coterie.nvim demo](assets/coterie-demo.gif)
+
 ACP is a protocol that connects an editor to a coding agent. A harness is a program that runs an agent over ACP. Coterie runs the whole conversation inside Neovim. It adds no terminal pane and no separate chat window.
 
 ## What makes Coterie different
