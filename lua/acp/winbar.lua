@@ -110,7 +110,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, session_id, read_only, editing, width }
+--- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, session_id, agent_name, read_only, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info)
     ensure_hl()
@@ -145,6 +145,11 @@ function M.render(info)
     local badge_body = table.concat(badges, hl("AcpWinbarSep", " · "))
     local right = #badges > 0 and ("%=" .. " " .. badge_body) or ""
     local reserved = #badges > 0 and (1 + plain_width(badge_body)) or 0
+    local suffix = ""
+    if info.agent_name and info.agent_name ~= "" then
+        suffix = hl("AcpWinbarSep", " · ") .. hl("AcpWinbarQueue", info.agent_name)
+        reserved = reserved + plain_width(suffix)
+    end
     local avail = width > 0 and math.max(0, width - reserved) or 0
 
     local activity_str, activity_group = M.activity(info)
@@ -212,7 +217,7 @@ function M.render(info)
     if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then
         left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", id)
     end
-    return left .. right
+    return left .. suffix .. right
 end
 
 return M

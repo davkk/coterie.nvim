@@ -3043,8 +3043,8 @@ local function new_session(on_wipe, on_sessions)
         local model = option_label(model_option())
         return {
             activity = agents.status(info),
-            status = state.switching and ("switching to " .. state.switching.harness)
-                or (not state.read_only and state.name or nil),
+            status = state.switching and ("switching to " .. state.switching.harness) or nil,
+            agent_name = not state.read_only and state.name or nil,
             subagents = (state.agent_count or 0) == 0 and active_subagent_note() or nil,
             agent_count = state.agent_count,
             agent_alert = state.agent_alert,
