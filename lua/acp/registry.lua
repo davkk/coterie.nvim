@@ -978,6 +978,20 @@ vim.api.nvim_create_autocmd("BufEnter", {
     callback = function(ev) last = session_at(ev.buf) or last end,
 })
 
+vim.api.nvim_create_autocmd("BufReadCmd", {
+    group = "acp_sessions",
+    pattern = "acp://agent/*",
+    callback = function(ev)
+        local uri = vim.api.nvim_buf_get_name(ev.buf)
+        for _, session in ipairs(sessions) do
+            if session.child_uri() == uri then return session._read_child(ev.buf) end
+        end
+        vim.bo[ev.buf].bufhidden = "wipe"
+        vim.bo[ev.buf].buflisted = false
+        vim.notify("ACP: this subagent transcript is no longer available", vim.log.levels.WARN)
+    end,
+})
+
 vim.api.nvim_create_autocmd({ "BufWinEnter", "BufWinLeave" }, {
     group = "acp_sessions",
     callback = function(ev)

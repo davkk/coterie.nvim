@@ -54,6 +54,7 @@ local function new_session(on_wipe, on_sessions)
     local closed = false
     state._on_change = function()
         pcall(require("acp.events").emit, "state_changed", state)
+        if state.parent_controller then state.parent_controller.schedule_render() end
     end
 
     local ensure_buffer
@@ -1196,7 +1197,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function tool_line(block, buffer)
-        local link = buffer and (" · " .. buffer) or ""
+        local link = buffer and ("  " .. buffer) or ""
         local max_cols = math.max(20, rule_width() - 9 - vim.api.nvim_strwidth(link))
         return "<!-- " .. tool_summary(block, max_cols, true) .. link .. " -->"
     end
@@ -1647,9 +1648,13 @@ local function new_session(on_wipe, on_sessions)
                         depth = (state.depth or 0) + 1,
                     }
                     child = require("acp.registry").create_child_session(M, ctx, update)
-                    if child then state.children[child_id] = child end
+                    if child then
+                        state.children[child_id] = child
+                        table.insert(state.blocks, { kind = "subagent", session_id = child_id })
+                    end
+                else
+                    child.apply_subagent_update(update)
                 end
-                if child and child.apply_subagent_update then child.apply_subagent_update(update) end
                 state.updated_at = os.time()
                 M.schedule_render()
             end
@@ -2577,18 +2582,17 @@ local function new_session(on_wipe, on_sessions)
         return type(token) == "string" and token:match "^%x%x%x%x%x%x%x%x%x%x%x%x$" ~= nil
     end
 
-    -- Buffer names are project-readable unique session ids, fixed at
-    -- creation: acp://<project>-<id>, where id is the opaque controller token.
-    -- They stay stable when harness, worker name, or ACP server/session changes;
-    -- history stores both id and buffer name.
+    -- Child links are fixed before the first window opens, even if the cwd changes later.
     local function desired_buf_name()
+        if state.child_uri then return state.child_uri end
         local token = tostring(state.token or "")
+        local prefix = state.read_only and "acp://agent/" or "acp://"
         if is_opaque_session_id(token) then
             local root = state.root or state.cwd
             local project = slug(root and vim.fs.basename(root) or "", 24)
-            if project ~= "" then return "acp://" .. project .. "-" .. token end
+            if project ~= "" then return prefix .. project .. "-" .. token end
         end
-        return "acp://" .. token
+        return prefix .. token
     end
 
     local function name_buffer()
@@ -2642,14 +2646,15 @@ local function new_session(on_wipe, on_sessions)
         end
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) then
-            buf = vim.api.nvim_create_buf(true, true)
+            buf = vim.api.nvim_create_buf(not state.read_only, true)
         end
         local keep_name = state.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
         state.verbosity = config.verbosity()
         state.show_diffs = config.show_edit_diffs()
         vim.b[buf].acp_session = true
         vim.bo[buf].buftype = "acwrite"
-        vim.bo[buf].bufhidden = "hide"
+        vim.bo[buf].bufhidden = state.read_only and "wipe" or "hide"
+        if state.read_only then vim.bo[buf].buflisted = false end
         vim.bo[buf].swapfile = false
         vim.bo[buf].filetype = "markdown"
         vim.bo[buf].autocomplete = false
@@ -3247,7 +3252,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.render(saved_view, segment)
         if closed then return end
-        if state.pending_reject then
+        if state.pending_reject or (state.read_only and not state.buf) then
             state.render_dirty = true
             return
         end
@@ -3388,7 +3393,9 @@ local function new_session(on_wipe, on_sessions)
         if state.stream and state.stream.target ~= segment then state.stream = nil end
         if closed or state.render_pending then return end
         local buf = state.buf
-        if buf and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) == 0 then
+        if (state.read_only and not buf)
+            or (buf and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) == 0)
+        then
             state.render_dirty = true
             return
         end
@@ -3422,6 +3429,10 @@ local function new_session(on_wipe, on_sessions)
                 steering.demote(state.prompt_queue)
                 machine().dispatch(state, "exit")
                 set_activity(nil)
+                if state.read_only and not state.buf then
+                    vim.schedule(M.close)
+                    return
+                end
                 M.schedule_render()
             end,
         }
@@ -3462,12 +3473,14 @@ local function new_session(on_wipe, on_sessions)
             if snapshot == vim.NIL then
                 state.subagent_state = nil
                 state.subagent_stop_reason = nil
+                state.subagent_error = nil
                 machine().dispatch(state, "subagent")
                 if state.read_only and state.conn ~= "dead" then set_activity(nil) end
             elseif type(snapshot) == "table" then
                 local name = tostring(snapshot.state or "")
                 state.subagent_state = name
-                state.subagent_stop_reason = snapshot.stopReason
+                state.subagent_stop_reason = scalar_text(snapshot.stopReason)
+                state.subagent_error = type(snapshot.error) == "table" and scalar_text(snapshot.error.message) or nil
                 if type(snapshot.usage) == "table" then state.subagent_usage = snapshot.usage end
                 machine().dispatch(state, "subagent")
                 if name == "running" then
@@ -3530,11 +3543,17 @@ local function new_session(on_wipe, on_sessions)
         else
             set_cwd(ctx.cwd)
         end
+        state.child_uri = desired_buf_name()
         register_view(info.sessionId)
         M.apply_subagent_update(info)
-        ensure_buffer()
         state.render_dirty = true
         return true
+    end
+
+    function M._read_child(buf)
+        state.buf = buf
+        ensure_buffer()
+        M.render()
     end
 
     function M.open_split(opts)
@@ -4605,6 +4624,8 @@ local function new_session(on_wipe, on_sessions)
         state._question_manager = nil
         state.connection = nil
         state.read_only = false
+        state.child_uri = nil
+        state.parent_controller = nil
         state.parent_session_id = nil
         state.depth = 0
         state.children = {}
@@ -5301,6 +5322,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.buffer() return state.buf end
+    function M.child_uri() return state.child_uri end
 
     function M.record_history()
         local thread = state.conversation
@@ -5349,7 +5371,18 @@ local function new_session(on_wipe, on_sessions)
         return block.text or ""
     end
 
+    function M.last_agent_text()
+        for i = #state.blocks, 1, -1 do
+            local block = state.blocks[i]
+            if block.kind == "agent" and (block.text or "") ~= "" then return block.text end
+        end
+    end
+
     function M.transcript_text(all)
+        if not all then
+            local reply = M.last_agent_text()
+            if reply then return reply end
+        end
         local parts = {}
         for _, block in ipairs(all and conversation.blocks(state) or state.blocks) do
             local notice = system_notification(block)
@@ -5373,15 +5406,6 @@ local function new_session(on_wipe, on_sessions)
                 local text = block_plain_text(block)
                 if text ~= "" then parts[#parts + 1] = text end
             end
-        end
-        if all then return table.concat(parts, "\n\n") end
-        for i = #parts, 1, -1 do
-            local block = state.blocks[i]
-            if not block then break end
-        end
-        for i = #state.blocks, 1, -1 do
-            local block = state.blocks[i]
-            if block.kind == "agent" and (block.text or "") ~= "" then return block.text end
         end
         return table.concat(parts, "\n\n")
     end
@@ -5416,6 +5440,10 @@ local function new_session(on_wipe, on_sessions)
             parent_address = state.parent_address,
             background = background,
             subagent_state = state.subagent_state,
+            stop_reason = state.subagent_stop_reason,
+            child_uri = state.child_uri,
+            description = state.subagent_description,
+            error = state.subagent_error,
             requires_action = state.status == "requires_action" or state.subagent_state == "requires_action",
             failed = state.status == "error" or state.status == "dead",
             exit_failed = state.exit_failed,
@@ -5661,7 +5689,18 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
             group = group,
             buffer = buf,
-            callback = function() cleanup_session() end,
+            callback = function()
+                if not state.read_only or state.conn == "dead" then return cleanup_session() end
+                -- The parent owns the transcript. Only release the window's view.
+                close_preview()
+                clear_all_images()
+                state.buf, state.buf_ready, state.host_win = nil, nil, nil
+                state.composer_mark, state.card_mark, state.stream = nil, nil, nil
+                state.regions, state.render_undo = {}, {}
+                state.shadow_lines, state.draft_bounds, state.pending_reject = nil, nil, nil
+                state.render_dirty = true
+                vim.api.nvim_del_augroup_by_id(group)
+            end,
         })
         vim.api.nvim_create_autocmd("InsertEnter", {
             group = group,

@@ -9,18 +9,29 @@ local function session_message_header(state, block)
     local peer, direction = agents.linked_session(state, block)
     if peer then
         local name = agents.display_name(peer.name or peer.session_title or peer.subagent_description or "agent")
-        local buffer = vim.api.nvim_buf_get_name(peer.buf)
-        return ("<!-- Session message · %s %s · %s -->"):format(direction, comment_safe(name), buffer)
+        local buffer = agents.buffer_name(peer)
+        return ("<!-- Session message %s %s  %s -->"):format(direction, comment_safe(name), buffer)
     end
     local header = "<!-- Session message"
     local function endpoint(direction, id)
         if type(id) ~= "string" or id == state.session_id then return end
         local label = #id > 12 and ("..." .. id:sub(-12)) or id
-        header = header .. " · " .. direction .. " " .. comment_safe(label)
+        header = header .. " " .. direction .. " " .. comment_safe(label)
     end
     endpoint("from", block.sender)
     endpoint("to", block.recipient)
     return header .. " -->"
+end
+
+local function subagent_header(block)
+    local name = agents.display_name(block.name or "Subagent")
+    local detail = block.error or block.result or block.task or block.description
+    if detail then
+        detail = vim.trim((detail:gsub("%s+", " ")))
+        if vim.fn.strchars(detail) > 90 then detail = vim.fn.strcharpart(detail, 0, 87) .. "..." end
+        if detail ~= "" and detail ~= name then name = name .. " - " .. detail end
+    end
+    return ("<!-- [%s] %s  %s -->"):format(comment_safe(block.status), comment_safe(name), block.uri)
 end
 
 function M.message_preview(block, system_notification)
@@ -35,6 +46,18 @@ function M.message_preview(block, system_notification)
     if block.kind == "user" then
         title = "System notification"
         body = system_notification(block, true) or ""
+    elseif block.kind == "subagent" then
+        title = "Subagent"
+        field("Name", block.name)
+        field("Status", block.status)
+        field("Description", block.description)
+        field("Session", block.session_id)
+        field("Error", block.error)
+        for _, message in ipairs(block.messages) do
+            fields[#fields + 1] = ""
+            field(message.direction == "to" and "Assignment" or "Reply", message.text)
+        end
+        if block.result ~= block.reply then body = block.result or "" end
     elseif block.kind == "session_message" then
         title = "Session message"
         field("From", block.sender)
@@ -413,8 +436,8 @@ function M.render_lines(env)
                 or (gap ~= false and not (previous and previous.indicator)),
         }
     end
-    local function add_message(block, text)
-        add_part("message", text)
+    local function add_message(block, text, gap)
+        add_part("message", text, nil, gap)
         parts[#parts].message = block
     end
     local function add_indicator(label)
@@ -440,7 +463,7 @@ function M.render_lines(env)
         tool_diffs[block] = text or false
         return text
     end
-    local active_blocks = require("acp.conversation").blocks(state)
+    local active_blocks = agents.group_children(state, require("acp.conversation").blocks(state))
     local tool_count_at = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
@@ -458,7 +481,8 @@ function M.render_lines(env)
     end
     if env.verbosity ~= "high" then
         for _, block in ipairs(active_blocks) do
-            if block.kind == "tool" and (summary_only or not (block.subagent or is_skill_tool(block))) then
+            if block.kind == "tool" and not agents.linked_session(state, block)
+                and (summary_only or not (block.subagent or is_skill_tool(block))) then
                 tool_run[#tool_run + 1] = block
                 if tool_diff(block) then flush_tool_run() end
             else
@@ -578,6 +602,10 @@ function M.render_lines(env)
             add_part("compaction", header .. "\n" .. body)
             parts[#parts].message = block
             prev_tool = false
+        elseif block.kind == "subagent" and block.uri then
+            local previous = parts[#parts] and parts[#parts].message
+            add_message(block, subagent_header(block), not previous or previous.kind ~= "subagent")
+            prev_tool = false
         elseif block.kind == "session_message" then
             local text = session_message_header(state, block)
             if block.text and block.text ~= "" then
@@ -587,7 +615,8 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "tool" then
             local skill = not summary_only and is_skill_tool(block)
-            local standalone = not summary_only and (block.subagent or skill)
+            local peer = agents.linked_session(state, block)
+            local standalone = peer or (not summary_only and (block.subagent or skill))
             local gap
             if skill and prev_skill then
                 gap = false
@@ -607,8 +636,7 @@ function M.render_lines(env)
                 }, "<!-- " .. comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
                 gap = false
             end
-            local peer = agents.linked_session(state, block)
-            local line = tool_line(block, peer and vim.api.nvim_buf_get_name(peer.buf))
+            local line = tool_line(block, peer and agents.buffer_name(peer))
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
                 line = line:gsub("^<!%-%-%s*", "<!-- " .. short_session_id(scope_name) .. " · ", 1)

@@ -35,11 +35,14 @@ function M.split_target(caller)
     return right or view.fallback_main_window()
 end
 
-local function status(info)
+function M.status(info)
     if info.questions.pending > 0 or info.requires_action then return "question" end
-    if info.failed or info.subagent_state == "failed" then return "failed" end
+    if info.failed or info.subagent_state == "failed" or info.stop_reason == "error" then return "failed" end
     if info.working then return "working" end
-    if info.read_only then return info.subagent_state or "idle" end
+    if info.read_only then
+        if info.stop_reason == "end_turn" or info.subagent_state == "completed" then return "done" end
+        return info.stop_reason or info.subagent_state or "unknown"
+    end
     return "idle"
 end
 
@@ -47,6 +50,11 @@ function M.display_name(name)
     name = vim.trim((name:gsub("%s+", " ")))
     if vim.fn.strchars(name) > 40 then return vim.fn.strcharpart(name, 0, 37) .. "..." end
     return name
+end
+
+function M.buffer_name(state)
+    if state.child_uri then return state.child_uri end
+    if state.buf and api.nvim_buf_is_valid(state.buf) then return api.nvim_buf_get_name(state.buf) end
 end
 
 function M.linked_session(state, block)
@@ -69,25 +77,76 @@ function M.linked_session(state, block)
         end
     end
     local peer = state.connection.views[id]
-    if peer and peer.state.buf and api.nvim_buf_is_valid(peer.state.buf) then return peer.state, direction end
+    if peer and M.buffer_name(peer.state) then return peer.state, direction end
 end
 
-local function entries(sessions)
+-- Group only direct child traffic. Leave the actual transcript intact for replay and RPC.
+function M.group_children(state, blocks)
+    if not next(state.children) then return blocks end
+    local rows, result = {}, {}
+    for _, block in ipairs(blocks) do
+        local id, direction
+        if block.kind == "subagent" then
+            id = block.session_id
+        elseif block.kind == "session_message" then
+            local peer, side = M.linked_session(state, block)
+            if peer then id, direction = peer.session_id, side end
+        end
+        local child = state.children[id]
+        if not child then
+            result[#result + 1] = block
+        else
+            local row = rows[id]
+            if not row then
+                local info = child.agent_info()
+                row = {
+                    kind = "subagent",
+                    session_id = id,
+                    uri = info.child_uri,
+                    name = info.name or info.title,
+                    description = info.description,
+                    status = M.status(info),
+                    error = info.error,
+                    messages = {},
+                }
+                rows[id] = row
+                result[#result + 1] = row
+            end
+            if direction and block.text and block.text:find("%S") then
+                row.messages[#row.messages + 1] = { direction = direction, text = block.text }
+                if direction == "to" then row.task = block.text end
+                if direction == "from" then row.reply = block.text end
+            end
+        end
+    end
+    for id, row in pairs(rows) do
+        if row.status == "done" or row.status == "idle" then
+            row.result = state.children[id].last_agent_text() or row.reply
+        end
+    end
+    return result
+end
+
+local function entries(sessions, include_idle)
     local out = {}
     for _, session in ipairs(sessions) do
         local info = session.agent_info()
-        if info.buf and api.nvim_buf_is_valid(info.buf) and (info.status ~= "dead" or info.exit_failed) then
+        local buffered = info.buf and api.nvim_buf_is_valid(info.buf)
+        local status = M.status(info)
+        local active = info.child_uri and (include_idle or info.working or status == "question" or status == "failed")
+        if (buffered or active) and (info.status ~= "dead" or info.exit_failed) then
             local name = M.display_name(info.name or info.title or info.harness or "agent")
-            local number = tostring(info.buf)
+            local address = tostring(info.buf or info.token)
             local word = not info.read_only and not info.failed and info.name or nil
-            if not word or word:find("%s") or word:match("^%d+$") then word = number end
+            if not word or word:find("%s") or word:match("^%d+$") then word = address end
             out[#out + 1] = {
                 session = session,
                 info = info,
+                address = address,
                 word = word,
                 name = name,
                 harness = info.harness or "",
-                status = status(info),
+                status = status,
             }
         end
     end
@@ -97,12 +156,11 @@ end
 function M.complete(sessions, lead)
     local matches = {}
     for _, item in ipairs(entries(sessions)) do
-        local number = tostring(item.info.buf)
         matches[#matches + 1] = {
             word = item.word,
-            abbr = item.word == number and (number .. "  " .. item.name) or item.name,
+            abbr = item.word == item.address and (item.address .. "  " .. item.name) or item.name,
             menu = item.harness .. "  " .. item.status,
-            info = table.concat({ number, item.name, item.harness, item.status }, " "),
+            info = table.concat({ item.address, item.name, item.harness, item.status }, " "),
         }
     end
     if lead and lead ~= "" then return vim.fn.matchfuzzy(matches, lead, { key = "info" }) end
@@ -117,7 +175,7 @@ function M.list(sessions)
     end
     for _, item in ipairs(items) do
         local pad = string.rep(" ", width - api.nvim_strwidth(item.name))
-        lines[#lines + 1] = ("%3d  %s%s  %-10s  %s"):format(item.info.buf, item.name, pad, item.harness, item.status)
+        lines[#lines + 1] = ("%3s  %s%s  %-10s  %s"):format(item.address, item.name, pad, item.harness, item.status)
     end
     api.nvim_echo({ { #lines == 0 and "No agents running" or table.concat(lines, "\n") } }, false, {})
 end
@@ -126,10 +184,10 @@ function M.switch(sessions, name)
     local target, workers = nil, {}
     for _, item in ipairs(entries(sessions)) do
         local info = item.info
-        if tostring(info.buf) == name or (not name:match("^%d+$") and not info.read_only and info.name == name) then
+        if item.address == name or (not name:match("^%d+$") and not info.read_only and info.name == name) then
             target = item
         end
-        if info.name or info.parent_address or info.read_only then workers[info.buf] = true end
+        if info.buf and (info.name or info.parent_address or info.read_only) then workers[info.buf] = true end
     end
     if not target then
         vim.notify("ACP: no agent named " .. name, vim.log.levels.WARN)
@@ -156,11 +214,16 @@ function M.switch(sessions, name)
     end
     if worker then
         api.nvim_set_current_win(worker)
-        vim.cmd.buffer(tostring(buf))
+        if buf then
+            vim.cmd.buffer(tostring(buf))
+        else
+            vim.cmd.edit(target.info.child_uri)
+        end
     else
         local anchor = M.split_target()
         if not anchor or not target.session.open_split { win = anchor, focus = true } then
-            vim.notify("ACP: no free agent window. Use :buffer " .. buf, vim.log.levels.WARN)
+            local command = buf and (":buffer " .. buf) or (":edit " .. target.info.child_uri)
+            vim.notify("ACP: no free agent window. Use " .. command, vim.log.levels.WARN)
             return
         end
     end
@@ -169,7 +232,7 @@ end
 
 -- Resolve the parent once per state change, outside the winbar animation.
 function M.refresh(sessions)
-    local items = entries(sessions)
+    local items = entries(sessions, true)
     local by_address = {}
     for _, item in ipairs(items) do
         local info = item.info
@@ -194,7 +257,7 @@ function M.refresh(sessions)
             seen[parent] = true
             if not failed and (not info.read_only or info.working or asks) then parent.count = parent.count + 1 end
             if hidden and (asks or (not parent.alert and not seen_failures[item.session])) then
-                local label = api.nvim_strwidth(item.name) <= 20 and item.name or ("buffer " .. info.buf)
+                local label = api.nvim_strwidth(item.name) <= 20 and item.name or item.word
                 parent.alert = label .. (asks and " asks" or " failed")
             end
             parent = by_address[parent.info.parent_token] or by_address[parent.info.parent_address]

@@ -23,13 +23,15 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 
 ## Working with agents
 
-Coterie opens up to three ACP windows per tab, including the main chat. Additional named workers keep running in hidden buffers. Workers launched from a hidden buffer and built-in subagents start hidden too. Manual splits are unrestricted.
+Coterie opens up to three ACP windows per tab, including the main chat. Additional named workers and workers launched from a hidden buffer keep running in hidden buffers. Manual splits are unrestricted.
 
-Session headers and tool calls that link to a single agent show its `acp://` buffer name. Place the cursor on that name and press `gf` to open it in the current window or `Ctrl-W f` to open it in a split.
+Each built-in subagent has one status line in the parent chat. It shows the assignment or result when available. Press `K` for the details supplied by the harness. Some harnesses provide only a name and status.
 
-Use `:Acp agent <Tab>` to complete an agent name or buffer number. The menu shows the harness and current activity. `:Acp agent reviewer` focuses a visible reviewer or reuses a worker window for a hidden one. The previous worker keeps running. The parent winbar shows the agent count or a notice such as `reviewer asks` or `reviewer failed`.
+Place the cursor on the full `acp://` name in a status line, session message or linked tool call. Use native `gf` to open it in the current window or `Ctrl-W f` for a split. The name can wrap across screen rows. Coterie creates a read-only subagent buffer on demand and wipes it when its last window closes. You can reopen the transcript from the parent while the session is connected.
 
-`:Acp agents` prints a plain list of buffer numbers, names, harnesses and states. Use `:b 12` to open a buffer in the current window or `:sbuffer 12` to split it yourself.
+Use `:Acp agent <Tab>` to complete an agent name, buffer number or subagent token. The menu shows the harness and current activity. `:Acp agent reviewer` focuses a visible reviewer or reuses a worker window for a hidden one. The previous worker keeps running. The parent winbar shows the agent count or a notice such as `reviewer asks` or `reviewer failed`.
+
+`:Acp agents` lists agents and their states. Active subagents without an open buffer show a token in place of the buffer number. Completed subagents disappear from this list when their last window closes. For open buffers, use `:b 12` or `:sbuffer 12` to switch or split manually.
 
 ## Harness configuration
 Set `vim.g.coterie` to a map of harness names to command strings, argument lists, or tables with `cmd` and optional `client_meta` fields.

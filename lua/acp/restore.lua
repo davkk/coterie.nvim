@@ -25,6 +25,7 @@ local function entries_by_buffer()
 end
 
 local function empty_placeholder(buf, name)
+    name = name:gsub("^acp://agent/", "acp://")
     if not name:match("^acp://[%w%-]*%x%x%x%x%x%x%x%x%x%x%x%x$") then return false end
     if vim.b[buf].acp_session or vim.bo[buf].buftype ~= "" or vim.bo[buf].modified then return false end
     return not vim.api.nvim_buf_is_loaded(buf)
