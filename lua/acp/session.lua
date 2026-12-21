@@ -720,14 +720,26 @@ local function new_session(on_wipe, on_sessions)
     local function message_block(role, message_id, new_message, scope)
         message_id = normalize_message_id(message_id)
         local block = last_block()
-        if
-            new_message
-            or not block
-            or block.kind ~= role
-            or block.scope ~= scope
-            or normalize_message_id(block.message_id) ~= message_id
-            or block.closed
-        then
+        local matches = block
+            and block.kind == role
+            and block.scope == scope
+            and normalize_message_id(block.message_id) == message_id
+            and not block.closed
+        if not new_message and not matches and role == "agent" and message_id ~= nil then
+            -- Other updates can arrive between chunks of one streamed message.
+            -- Keep those chunks together instead of splitting the reply.
+            for i = #state.transcript.blocks, 1, -1 do
+                local candidate = state.transcript.blocks[i]
+                if
+                    candidate.kind == role
+                    and candidate.scope == scope
+                    and normalize_message_id(candidate.message_id) == message_id
+                then
+                    return candidate
+                end
+            end
+        end
+        if new_message or not matches then
             block = { kind = role, message_id = message_id, text = "", segments = {}, scope = scope }
             table.insert(state.transcript.blocks, block)
         end
@@ -1004,18 +1016,27 @@ local function new_session(on_wipe, on_sessions)
         return value
     end
 
+    local function nested_tool_name(value)
+        if type(value) ~= "table" then return nil end
+        local name = subagent_tool_name(first_field(value, { "toolName", "tool_name" }))
+        if name then return name end
+        for _, nested in pairs(value) do
+            name = nested_tool_name(nested)
+            if name then return name end
+        end
+    end
+
     tool_subagent = function(block)
         local raw = type(block.rawInput) == "table" and block.rawInput or {}
         local block_meta = type(block._meta) == "table" and block._meta or {}
-        local claude_meta = type(block_meta.claudeCode) == "table" and block_meta.claudeCode or {}
         local role = first_field(raw, { "subagent_type", "subagentType", "agent_type", "agentType" })
         local name = subagent_tool_name(first_field(raw, { "_toolName" }))
-            or subagent_tool_name(first_field(claude_meta, { "toolName" }))
+            or nested_tool_name(block_meta)
             or subagent_tool_name(block.name)
             or subagent_tool_name(block.title)
         local agent = subagent_agent_type(role or (name and first_field(raw, { "agent", "type" })))
         if not name and not role then
-            -- Auggie names the type in the title instead: "sub-agent-<type>: ..."
+            -- Some harnesses name the type in the title instead: "sub-agent-<type>: ..."
             local title = type(block.title) == "string" and block.title or ""
             agent = subagent_agent_type(title:match "^%s*sub%-agent%-([%w_%-]+)%s*:")
             if not agent then return nil end
@@ -1531,9 +1552,58 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function child_session_meta(update)
+        local meta = type(update._meta) == "table" and update._meta or nil
+        if not meta then return end
+        for _, value in pairs(meta) do
+            if
+                type(value) == "table"
+                and type(value.id) == "string"
+                and value.id ~= ""
+                and (
+                    type(value.parentID) == "string"
+                    or type(value.parentId) == "string"
+                    or type(value.parent_id) == "string"
+                )
+            then
+                return value
+            end
+        end
+    end
+
+    local function is_child_session_update(update)
+        return child_session_meta(update) ~= nil
+    end
+
+    local function ensure_child_session(child_id, info, add_block)
+        if type(child_id) ~= "string" or child_id == "" or child_id == state.session_id then return end
+        local child = state.children[child_id]
+        if child then return child, false end
+        local ctx = {
+            connection = state.connection,
+            parent_controller = M,
+            parent_token = state.token,
+            parent_session_id = state.session_id,
+            cmd = state.cmd,
+            cwd = state.cwd,
+            root = state.root,
+            harness = state.harness or (state.agent_info and state.agent_info.name),
+            depth = (state.depth or 0) + 1,
+        }
+        ---@type Coterie.Session?
+        child = require("acp.registry").create_child_session(M, ctx, info)
+        if not child then return end
+        state.children[child_id] = child
+        if add_block then
+            table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id })
+        end
+        state.updated_at = os.time()
+        return child, true
+    end
+
     local function handle_orphan_update(params)
         local update = type(params) == "table" and params.update or nil
-        if type(update) ~= "table" then return end
+        if type(update) ~= "table" or is_child_session_update(update) then return end
         local kind = update.sessionUpdate
         local sid = tostring(params.sessionId or "?")
         local scope = "session:" .. sid
@@ -1609,7 +1679,9 @@ local function new_session(on_wipe, on_sessions)
     handle_update = function(params)
         local update = params and params.update
         if type(update) ~= "table" then return end
-        if params.sessionId ~= state.session_id then return end
+        if params.sessionId ~= state.session_id or (not state.read_only and is_child_session_update(update)) then
+            return
+        end
         local kind = update.sessionUpdate
         if kind == "session_rewound" then
             if state.rewind_pending then state.rewind_pending.rewound_to = update.cursorId end
@@ -1705,6 +1777,7 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "session_info_update" then
             if update.title ~= nil then
                 state.session_title = scalar_text(update.title)
+                if state.read_only then state.name = state.session_title end
             end
             state.updated_at = os.time()
             record_history()
@@ -1757,28 +1830,8 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "subagent_update" then
             local child_id = update.sessionId
             if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
-                ---@type Coterie.Session?
-                local child = state.children[child_id]
-                if not child then
-                    local ctx = {
-                        connection = state.connection,
-                        parent_controller = M,
-                        parent_token = state.token,
-                        parent_session_id = state.session_id,
-                        cmd = state.cmd,
-                        cwd = state.cwd,
-                        root = state.root,
-                        harness = state.harness or (state.agent_info and state.agent_info.name),
-                        depth = (state.depth or 0) + 1,
-                    }
-                    child = require("acp.registry").create_child_session(M, ctx, update)
-                    if child then
-                        state.children[child_id] = child
-                        table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id })
-                    end
-                else
-                    child.apply_subagent_update(update)
-                end
+                local child, created = ensure_child_session(child_id, update, true)
+                if child and not created then child.apply_subagent_update(update) end
                 state.updated_at = os.time()
                 M.schedule_render()
             end
@@ -2156,6 +2209,17 @@ local function new_session(on_wipe, on_sessions)
                     local called, err = pcall(conn.root_controller._unknown_update, params)
                     if not called then
                         vim.notify("ACP: update handler error: " .. tostring(err), vim.log.levels.ERROR)
+                    end
+                end
+            elseif type(msg.params) == "table" and type(msg.params.childSessionId) == "string" then
+                local params = msg.params
+                local parent_id = type(params.parentSessionId) == "string" and params.parentSessionId or nil
+                local view = parent_id and conn and conn.views and conn.views[parent_id] or nil
+                local controller = view and view.controller or (conn and conn.root_controller)
+                if controller and type(controller._child_session_update) == "function" then
+                    local ok, err = pcall(controller._child_session_update, params)
+                    if not ok then
+                        vim.notify("ACP: child update handler error: " .. tostring(err), vim.log.levels.ERROR)
                     end
                 end
             elseif conn and conn.root_controller and conn.root_controller._unknown_notification then
@@ -3608,6 +3672,70 @@ local function new_session(on_wipe, on_sessions)
                     set_activity(nil)
                 end
             end
+        end
+        state.updated_at = os.time()
+        M.schedule_render()
+    end
+
+    local function child_status_snapshot(params)
+        local status = tostring(params.status or "")
+        if status == "completed" then
+            return { state = "completed", stopReason = "end_turn" }
+        elseif status == "failed" then
+            local err = params.error
+            local message
+            if type(err) == "string" then
+                message = err
+            elseif type(err) == "table" then
+                message = scalar_text(err.message)
+                if not message and type(err.data) == "table" then message = scalar_text(err.data.message) end
+                if not message then message = scalar_text(err.name) end
+            end
+            return { state = "failed", stopReason = "error", error = message and { message = message } or err }
+        elseif status == "interrupted" then
+            return { state = "cancelled" }
+        elseif status == "running" or status == "created" then
+            return { state = "running" }
+        elseif status ~= "" then
+            return { state = status }
+        end
+    end
+
+    M._child_session_update = function(params)
+        if type(params) ~= "table" then return end
+        local child_id = params.childSessionId
+        if type(child_id) ~= "string" or child_id == "" or child_id == state.session_id then return end
+        if params.parentSessionId and params.parentSessionId ~= state.session_id then return end
+        local title = scalar_text(params.title)
+        if params.type == "status" then
+            local snapshot = child_status_snapshot(params)
+            local info = { sessionId = child_id, title = title }
+            if snapshot then info.state = snapshot end
+            local child, created = ensure_child_session(child_id, info, false)
+            if child and not created then
+                child.apply_subagent_update({ title = title, state = snapshot })
+            end
+        elseif params.type == "update" then
+            local update = type(params.update) == "table" and params.update or nil
+            if not update then return end
+            local child = state.children[child_id]
+            if not child then
+                child = ensure_child_session(child_id, {
+                    sessionId = child_id,
+                    title = title,
+                    state = { state = "running" },
+                }, false)
+            elseif title then
+                child.apply_subagent_update({ title = title })
+            end
+            if child then
+                local view = state.connection and state.connection.views and state.connection.views[child_id]
+                if view and view.handle_update then
+                    view.handle_update({ sessionId = child_id, update = update })
+                end
+            end
+        else
+            return
         end
         state.updated_at = os.time()
         M.schedule_render()

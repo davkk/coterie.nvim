@@ -132,7 +132,7 @@ function M.new()
     ---@field parent_token? string
     ---@field parent_session_id? string
     ---@field parent_address? string
-    ---@field children table<string, Coterie.Session>
+    ---@field children table<string, Coterie.Session?>
     ---@field child_uri? string
     ---@field subagent_state? string
     ---@field subagent_description? string

@@ -68,11 +68,20 @@ function M.linked_session(state, block)
             if id then return end
             id, direction = block.recipient, "to"
         end
-    elseif block.kind == "tool" and type(block.content) == "table" then
-        for _, item in ipairs(block.content) do
-            if type(item) == "table" and item.type == "session" and item.sessionId ~= state.session_id then
-                if id and id ~= item.sessionId then return end
-                id = item.sessionId
+    elseif block.kind == "tool" then
+        if type(block.content) == "table" then
+            for _, item in ipairs(block.content) do
+                if type(item) == "table" and item.type == "session" and item.sessionId ~= state.session_id then
+                    if id and id ~= item.sessionId then return end
+                    id = item.sessionId
+                end
+            end
+        end
+        if not id and type(block.rawOutput) == "table" then
+            local metadata = type(block.rawOutput.metadata) == "table" and block.rawOutput.metadata or {}
+            local child_id = metadata.sessionID or metadata.sessionId or metadata.session_id
+            if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
+                id = child_id
             end
         end
     end
