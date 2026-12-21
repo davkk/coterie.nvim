@@ -611,7 +611,9 @@ function M.render_lines(env)
             if block.text and block.text ~= "" then
                 text = text .. "\n\n" .. M.agent_text(block, width)
             end
-            add_message(block, text)
+            local previous = parts[#parts] and parts[#parts].message
+            local adjacent = previous and previous.kind == "session_message" and (previous.text or "") == ""
+            add_message(block, text, not adjacent)
             prev_tool = false
         elseif block.kind == "tool" then
             local skill = not summary_only and is_skill_tool(block)
