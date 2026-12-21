@@ -7,7 +7,7 @@ question, and rewind support. No network or model is involved, so the demo
 recording is reproducible.
 
 Usage:
-    python3 demo/demo_acp_agent.py [--agent Forge] [--model forge]
+    python3 demo/demo_acp_agent.py [--agent "Agent A"] [--effort medium]
 """
 
 import argparse
@@ -17,9 +17,8 @@ import threading
 import time
 import uuid
 
-_agent_name = "Forge"
-_model_prefix = "forge"
-_model = "forge-fast"
+_agent_name = "Agent A"
+_model = "fast"
 _effort = "medium"
 
 _out_lock = threading.Lock()
@@ -51,23 +50,16 @@ def pause(ms):
 
 
 def config_options():
-    if _model_prefix == "atlas":
-        models = [
-            {"value": "atlas-pro", "name": "Atlas Pro"},
-            {"value": "atlas-max", "name": "Atlas Max"},
-        ]
-    else:
-        models = [
-            {"value": "forge-fast", "name": "Forge Fast"},
-            {"value": "forge-pro", "name": "Forge Pro"},
-        ]
     return [
         {
             "id": "model",
             "category": "model",
             "name": "Model",
             "currentValue": _model,
-            "options": models,
+            "options": [
+                {"value": "fast", "name": "Fast"},
+                {"value": "pro", "name": "Pro"},
+            ],
         },
         {
             "id": "effort",
@@ -312,10 +304,31 @@ def scenario_changelog(session_id, prompt_text):
     stream_text(session_id, text)
 
 
-def scenario_summary(session_id, prompt_text):
+def scenario_handoff(session_id, prompt_text):
     stream_text(
         session_id,
-        "Here is the thread so far:\n\n"
+        "# Retry helper handoff\n\n"
+        "## Goal\n"
+        "Add a retry helper to `lua/http.lua`, cover it with tests, and record it in `CHANGELOG.md`.\n\n"
+        "## Done\n"
+        "- `retry(fn, opts)` uses exponential backoff and jitter for 429 and 5xx.\n"
+        "- Tests in `tests/http_spec.lua` cover 429, 503, and timeouts. 45 pass.\n"
+        "- `CHANGELOG.md` has an entry under Unreleased with the default of 4 attempts.\n\n"
+        "## Next\n"
+        "Summarize the changes for the user.",
+        delay_ms=22,
+        chunk_size=16,
+    )
+
+
+def scenario_summary(session_id, prompt_text):
+    if "end of handoff" in prompt_text.lower():
+        lead = "Picked up the handoff. Here is the thread so far:"
+    else:
+        lead = "Here is the thread so far:"
+    stream_text(
+        session_id,
+        lead + "\n\n"
         "- `retry(fn, opts)` wraps `client.request` with exponential backoff\n"
         "- Tests cover 429, 503, and timeouts\n"
         "- `CHANGELOG.md` has an entry under **Unreleased**",
@@ -324,14 +337,16 @@ def scenario_summary(session_id, prompt_text):
 
 def run_turn(req_id, session_id, prompt_text, cursor_id):
     lower = prompt_text.lower()
-    if "tests for the retry helper" in lower:
+    if "write a handoff document" in lower:
+        scenario_handoff(session_id, prompt_text)
+    elif "tests for the retry helper" in lower:
         scenario_tests(session_id, prompt_text)
+    elif "summarize" in lower or "summary" in lower:
+        scenario_summary(session_id, prompt_text)
     elif "changelog" in lower:
         scenario_changelog(session_id, prompt_text)
     elif "retry helper" in lower:
         scenario_retry(session_id, prompt_text)
-    elif "summarize" in lower or "summary" in lower:
-        scenario_summary(session_id, prompt_text)
     else:
         stream_text(
             session_id,
@@ -466,15 +481,13 @@ def handle_response(msg):
 
 
 def main():
-    global _agent_name, _model_prefix, _model, _effort
+    global _agent_name, _model, _effort
     parser = argparse.ArgumentParser()
-    parser.add_argument("--agent", default="Forge")
-    parser.add_argument("--model", default="forge")
+    parser.add_argument("--agent", default="Agent A")
     parser.add_argument("--effort", default="medium")
     args = parser.parse_args()
     _agent_name = args.agent
-    _model_prefix = args.model
-    _model = "atlas-pro" if _model_prefix == "atlas" else "forge-fast"
+    _model = "fast"
     _effort = args.effort
     for raw in sys.stdin:
         raw = raw.strip()
