@@ -112,15 +112,36 @@ local function is_skill_tool(block)
     return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
 end
 
+local strwidth = vim.api.nvim_strwidth
+local agent_text_cache = setmetatable({}, { __mode = "k" })
+
+local function display_width(s, col)
+    if s:find("\t", 1, true) then return vim.fn.strdisplaywidth(s, col or 0) end
+    return strwidth(s)
+end
+
+local BACKSLASH = string.byte("\\")
+local BACKTICK = string.byte("`")
+local PIPE = string.byte("|")
+local COLON = string.byte(":")
+local OPEN_BRACKET = string.byte("[")
+local SLASH = string.byte("/")
+local ASTERISK = string.byte("*")
+local UNDERSCORE = string.byte("_")
+local TILDE = string.byte("~")
+local SPACE = string.byte(" ")
+local TAB = string.byte("\t")
+local CR = string.byte("\r")
+
 local function skip_code_span(s, start)
     local n = #s
     local p = start + 1
-    while s:sub(p, p) == "`" do p = p + 1 end
+    while p <= n and s:byte(p) == BACKTICK do p = p + 1 end
     local run_len = p - start
     while p <= n do
-        if s:sub(p, p) == "`" then
+        if s:byte(p) == BACKTICK then
             local q = p
-            while q <= n and s:sub(q, q) == "`" do q = q + 1 end
+            while q <= n and s:byte(q) == BACKTICK do q = q + 1 end
             if q - p == run_len then return q end
             p = q
         else
@@ -133,15 +154,16 @@ end
 local function split_table_row(line)
     if not line:find("|", 1, true) then return nil end
     local s = vim.trim(line)
+    local n = #s
     local cells = {}
     local first, i = 1, 1
-    while i <= #s do
-        local ch = s:sub(i, i)
-        if ch == "\\" then
+    while i <= n do
+        local b = s:byte(i)
+        if b == BACKSLASH then
             i = i + 2
-        elseif ch == "`" then
+        elseif b == BACKTICK then
             i = skip_code_span(s, i)
-        elseif ch == "|" then
+        elseif b == PIPE then
             cells[#cells + 1] = vim.trim(s:sub(first, i - 1))
             i = i + 1
             first = i
@@ -150,9 +172,9 @@ local function split_table_row(line)
         end
     end
     if #cells == 0 then return nil end
-    local trailing_pipe = first > #s
+    local trailing_pipe = first > n
     if not trailing_pipe then cells[#cells + 1] = vim.trim(s:sub(first)) end
-    local leading_pipe = s:sub(1, 1) == "|"
+    local leading_pipe = s:byte(1) == PIPE
     if leading_pipe then table.remove(cells, 1) end
     if #cells == 0 then return nil end
     return {
@@ -171,12 +193,12 @@ local function is_table_separator(row, expected)
     return true
 end
 
-local function align_table(rows, limit, separate_rows)
+local function align_table(rows, limit, widths)
     local separator = rows[2].cells
-    local indent, indent_width = rows[1].indent, vim.fn.strdisplaywidth(rows[1].indent)
+    local indent, indent_width = rows[1].indent, display_width(rows[1].indent)
     local has_leading_pipe, has_trailing_pipe, columns = false, false, 0
     for _, row in ipairs(rows) do
-        local width = vim.fn.strdisplaywidth(row.indent)
+        local width = display_width(row.indent)
         if width < indent_width then indent, indent_width = row.indent, width end
         has_leading_pipe = has_leading_pipe or row.leading_pipe
         has_trailing_pipe = has_trailing_pipe or row.trailing_pipe
@@ -186,7 +208,7 @@ local function align_table(rows, limit, separate_rows)
     for i, row in ipairs(rows) do
         out[i] = indent .. (row.leading_pipe and "| " or has_leading_pipe and "  " or "")
     end
-    local divider = separate_rows and {}
+    local divider = widths and {}
     local prefix = out[2]
     local start = indent_width + (has_leading_pipe and 2 or 0)
     local budget = limit and limit - start - 3 * (columns - 1) - (has_trailing_pipe and 2 or 0)
@@ -196,22 +218,25 @@ local function align_table(rows, limit, separate_rows)
         for i, row in ipairs(rows) do
             local cell = row.cells[col]
             if cell then
-                sizes[i] = vim.fn.strdisplaywidth(cell, start)
+                sizes[i] = display_width(cell, start)
                 width = math.max(width, sizes[i])
             end
         end
         if remaining then
             remaining = remaining - width
-            if remaining < 0 then return nil, budget end
+            if remaining < 0 then return nil, budget, columns end
         end
-        if divider then divider[col] = string.rep("-", width) end
+        if divider then
+            width = math.min(width, widths[col])
+            divider[col] = string.rep("-", width)
+        end
         local marker = separator[col] or ""
         for i, row in ipairs(rows) do
             local cell = row.cells[col]
             if cell then
-                local pad, left = width - sizes[i], 0
-                if marker:sub(-1) == ":" then
-                    left = marker:sub(1, 1) == ":" and math.floor(pad / 2) or pad
+                local pad, left = math.max(0, width - sizes[i]), 0
+                if marker:byte(-1) == COLON then
+                    left = marker:byte(1) == COLON and math.floor(pad / 2) or pad
                     if left > 0 and cell:find("\t", 1, true) then
                         local size = vim.fn.strdisplaywidth(cell, start + left)
                         if left + size <= width then pad = width - size else left = 0 end
@@ -236,92 +261,168 @@ local function align_table(rows, limit, separate_rows)
     return lines
 end
 
--- Record byte ranges so wrapping only removes whitespace at a line break.
 local function cell_words(cell)
-    local words, first, i = {}, 1, 1
-    while i <= #cell do
-        local ch = cell:sub(i, i)
-        if ch == "\\" then
+    local words, first, i, n = {}, 1, 1, #cell
+    local protected = false
+    local function add_word(last)
+        local word = { first, last }
+        if protected then word.protected = true end
+        words[#words + 1] = word
+        protected = false
+    end
+    while i <= n do
+        local b = cell:byte(i)
+        if b == BACKSLASH then
+            protected = true
             i = i + 2
-        elseif ch == "`" then
+        elseif b == BACKTICK then
+            protected = true
             i = skip_code_span(cell, i)
-        elseif ch == "[" then
-            i = cell:match("^%b[]%b()()", i) or cell:match("^%b[]()", i) or i + 1
-        elseif i == first and (ch == "*" or ch == "_" or ch == "~") then
+        elseif b == OPEN_BRACKET then
+            local after = cell:match("^%b[]%b()()", i) or cell:match("^%b[]()", i)
+            if after then protected = true end
+            i = after or i + 1
+        elseif b == SLASH and (cell:byte(i + 1) == BACKTICK or cell:byte(i + 1) == OPEN_BRACKET) then
+            add_word(i)
+            i = i + 1
+            first = i
+        elseif i == first and (b == ASTERISK or b == UNDERSCORE or b == TILDE) then
             local marker = cell:match("^[*_~]+", i)
             local _, last = cell:find(marker, i + #marker, true)
+            if last then protected = true end
             i = (last or i) + 1
-        elseif ch:match "%s" then
-            words[#words + 1] = { first, i - 1 }
+        elseif b == SPACE or (b >= TAB and b <= CR) then
+            add_word(i - 1)
             i = cell:match("^%s+()", i)
             first = i
         else
             i = i + 1
         end
     end
-    words[#words + 1] = { first, #cell }
+    add_word(n)
     return words
 end
 
-local function wrap_cell(cell, words, width)
-    if vim.fn.strdisplaywidth(cell) <= width then return { cell } end
-    local lines, first, last = {}, 1, 0
+local function split_long_words(cell, words, width)
+    local parts = {}
     for _, word in ipairs(words) do
-        if last > 0 and vim.fn.strdisplaywidth(cell:sub(first, word[2])) > width then
-            lines[#lines + 1] = cell:sub(first, last)
-            first = word[1]
+        if word[3] <= width or word.protected then
+            parts[#parts + 1] = word
+        else
+            local first, pos, size = word[1], word[1], 0
+            for _, ch in ipairs(vim.fn.split(cell:sub(first, word[2]), "\\zs")) do
+                local w = strwidth(ch)
+                if size > 0 and size + w > width then
+                    parts[#parts + 1] = { first, pos - 1, size }
+                    first, size = pos, 0
+                end
+                pos, size = pos + #ch, size + w
+            end
+            parts[#parts + 1] = { first, word[2], size }
         end
-        last = word[2]
+    end
+    return parts
+end
+
+local function wrap_cell(cell, words, width, cell_width)
+    if (cell_width or display_width(cell)) <= width then return { cell } end
+    local lines, first, last = {}, 1, 0
+    if cell:find("\t", 1, true) then
+        for _, word in ipairs(words) do
+            if last > 0 and vim.fn.strdisplaywidth(cell:sub(first, word[2])) > width then
+                lines[#lines + 1] = cell:sub(first, last)
+                first = word[1]
+            end
+            last = word[2]
+        end
+    else
+        local line_w = 0
+        for _, word in ipairs(words) do
+            local w = word[3]
+            if last == 0 then
+                line_w = w
+            else
+                local gap_w = (word[1] == last + 2 and cell:byte(last + 1) == SPACE) and 1
+                    or strwidth(cell:sub(last + 1, word[1] - 1))
+                if line_w + gap_w + w > width then
+                    lines[#lines + 1] = cell:sub(first, last)
+                    first = word[1]
+                    line_w = w
+                else
+                    line_w = line_w + gap_w + w
+                end
+            end
+            last = word[2]
+        end
     end
     lines[#lines + 1] = cell:sub(first)
     return lines
 end
 
-local function format_markdown_table(rows, limit)
-    local lines, budget = align_table(rows, limit)
-    if lines then return lines end
-
-    -- Keep the header and separator on single lines. Reserve room for each
-    -- column's widest indivisible span before sharing space among prose cells.
-    local widths, natural = {}, {}
-    for i, row in ipairs(rows) do
-        row.words = {}
-        for col, cell in ipairs(row.cells) do
-            local size = vim.fn.strdisplaywidth(cell)
-            natural[col] = math.max(natural[col] or 0, size)
-            if i <= 2 then
-                widths[col] = math.max(widths[col] or 0, size)
-            else
-                row.words[col] = cell_words(cell)
-                for _, word in ipairs(row.words[col]) do
-                    local width = vim.fn.strdisplaywidth(cell:sub(word[1], word[2]))
-                    widths[col] = math.max(widths[col] or 0, width)
-                end
-            end
-        end
-    end
+local function grow_columns(widths, targets, budget)
+    if budget <= 0 then return budget end
     local extra = 0
     for col, width in ipairs(widths) do
-        natural[col] = math.max(natural[col], width)
-        budget = budget - width
-        extra = extra + natural[col] - width
+        extra = extra + math.max(0, targets[col] - width)
     end
-    if budget < 0 then return align_table(rows, nil, true) end
     for col, width in ipairs(widths) do
-        local need = natural[col] - width
+        local need = targets[col] - width
         if need > 0 then
             local share = math.min(need, math.floor(budget * need / extra))
             widths[col] = width + share
             budget, extra = budget - share, extra - need
         end
     end
+    return budget
+end
+
+local function format_markdown_table(rows, limit)
+    local lines, budget, columns = align_table(rows, limit)
+    if lines then return lines end
+
+    local widths, spans, longest, natural = {}, {}, {}, {}
+    for col = 1, columns do
+        local header = display_width(rows[1].cells[col] or "")
+        local marker = rows[2].cells[col] or "-"
+        widths[col] = math.max(header, #marker)
+        budget = budget - widths[col]
+        spans[col], longest[col], natural[col] = 0, 0, widths[col]
+    end
+    if budget < 0 then return nil end
+
+    for i = 3, #rows do
+        local row = rows[i]
+        row.words = {}
+        row.cell_widths = {}
+        for col, cell in ipairs(row.cells) do
+            local size = display_width(cell)
+            row.cell_widths[col] = size
+            natural[col] = math.max(natural[col], size)
+            row.words[col] = cell_words(cell)
+            for _, word in ipairs(row.words[col]) do
+                local width = display_width(cell:sub(word[1], word[2]))
+                word[3] = width
+                if not word.protected or width <= widths[col] + budget then
+                    if word.protected then spans[col] = math.max(spans[col], width) end
+                    longest[col] = math.max(longest[col], width)
+                end
+            end
+        end
+    end
+    budget = grow_columns(widths, spans, budget)
+    budget = grow_columns(widths, longest, budget)
+    grow_columns(widths, natural, budget)
 
     local wrapped = { rows[1], rows[2] }
     for i = 3, #rows do
         local row, height = rows[i], 1
         local cells = {}
         for col, cell in ipairs(row.cells) do
-            cells[col] = wrap_cell(cell, row.words[col], widths[col])
+            local words = row.words[col]
+            if row.cell_widths[col] > widths[col] and longest[col] > widths[col] then
+                words = split_long_words(cell, words, widths[col])
+            end
+            cells[col] = wrap_cell(cell, words, widths[col], row.cell_widths[col])
             height = math.max(height, #cells[col])
         end
         for line = 1, height do
@@ -336,7 +437,7 @@ local function format_markdown_table(rows, limit)
             wrapped[#wrapped + 1] = part
         end
     end
-    return align_table(wrapped, nil, true)
+    return align_table(wrapped, nil, widths)
 end
 
 local function fence_token(line)
@@ -349,6 +450,7 @@ end
 
 local function missing_fence(text)
     if type(text) ~= "string" or text == "" then return end
+    if not text:find("```", 1, true) and not text:find("~~~", 1, true) then return end
     local fence_char, fence_len = nil, 0
     for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
         local ch, len, rest = fence_token(line)
@@ -370,7 +472,7 @@ local function balance_markdown_fences(text)
 end
 
 local function render_markdown_tables(text, width)
-    if type(text) ~= "string" or not text:find("|", 1, true) then return text end
+    if type(text) ~= "string" or not text:find("|", 1, true) or not text:find("-", 1, true) then return text end
     local lines = vim.split(text, "\n", { plain = true })
     local out, fence_char, fence_len = {}, nil, 0
     local i, n = 1, #lines
@@ -386,8 +488,13 @@ local function render_markdown_tables(text, width)
             out[#out + 1] = line
             i = i + 1
         else
-            local headers = not fence_char and split_table_row(line) or nil
-            local separator = headers and i < n and split_table_row(lines[i + 1])
+            local next_line = not fence_char and i < n and lines[i + 1] or nil
+            local maybe_table = next_line
+                and next_line:find("-", 1, true)
+                and next_line:find("|", 1, true)
+                and line:find("|", 1, true)
+            local headers = maybe_table and split_table_row(line) or nil
+            local separator = headers and split_table_row(next_line) or nil
             if headers and is_table_separator(separator, #headers.cells) then
                 local rows = { headers, separator }
                 local j = i + 2
@@ -397,7 +504,7 @@ local function render_markdown_tables(text, width)
                     rows[#rows + 1] = row
                     j = j + 1
                 end
-                vim.list_extend(out, format_markdown_table(rows, width))
+                vim.list_extend(out, format_markdown_table(rows, width) or vim.list_slice(lines, i, j - 1))
                 i = j
             else
                 out[#out + 1] = line
@@ -409,7 +516,12 @@ local function render_markdown_tables(text, width)
 end
 
 function M.agent_text(segment, width)
-    return render_markdown_tables(balance_markdown_fences(segment.text), width)
+    local text = segment.text
+    local cached = agent_text_cache[segment]
+    if cached and cached.text == text and cached.width == width then return cached.rendered end
+    local rendered = render_markdown_tables(balance_markdown_fences(text), width)
+    agent_text_cache[segment] = { text = text, width = width, rendered = rendered }
+    return rendered
 end
 
 function M.render_lines(env)
@@ -594,7 +706,7 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "compaction" then
             local label = "Compaction " .. one_line(block.status, 40)
-            if block.status == "in_progress" then label = "Compacting context…" end
+            if block.status == "in_progress" then label = "Compacting context..." end
             if block.status == "completed" then label = "Context compacted" end
             local header = "<!-- " .. comment_safe(label) .. " -->"
             local _, details = M.message_preview(block, system_notification)

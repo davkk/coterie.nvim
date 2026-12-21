@@ -74,10 +74,13 @@ function M.draft_range(state, ns, buf)
     return start, finish
 end
 
--- Replace [first, last) without copying the untouched history above it.
 function M.splice(shadow, first, last, lines)
-    local delta = #lines - (last - first)
     local count = #shadow
+    if first < 0 then first = math.max(0, count + first + 1) end
+    if last < 0 then last = math.max(0, count + last + 1) end
+    if last > count then last = count end
+    if first > last then first = last end
+    local delta = #lines - (last - first)
     if delta > 0 then
         for i = count, last + 1, -1 do shadow[i + delta] = shadow[i] end
     elseif delta < 0 then
@@ -85,6 +88,7 @@ function M.splice(shadow, first, last, lines)
         for i = count + delta + 1, count do shadow[i] = nil end
     end
     for i, line in ipairs(lines) do shadow[first + i] = line end
+    if #shadow == 0 then shadow[1] = "" end
 end
 
 function M.set_lines(state, buf, first, last, lines)
@@ -95,8 +99,12 @@ function M.set_lines(state, buf, first, last, lines)
     local ok, err = pcall(api.nvim_buf_set_lines, buf, first, last, false, lines)
     if state then
         state.internal_write = math.max(0, (state.internal_write or 1) - 1)
-        if state.internal_write == 0 and not state.rendering and state.buf == buf and api.nvim_buf_is_valid(buf) then
-            state.shadow_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+        if ok and state.buf == buf and api.nvim_buf_is_valid(buf) then
+            if state.shadow_lines then
+                M.splice(state.shadow_lines, first, last, lines)
+            elseif state.internal_write == 0 and not state.rendering then
+                state.shadow_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+            end
         end
     end
     if not modified and vim.bo[buf].modified then vim.bo[buf].modified = false end

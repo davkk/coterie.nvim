@@ -49,18 +49,29 @@ local function sync(range)
     end
 end
 
-function M.set_folds(buf, ranges)
-    local levels, last = {}, 0
+function M.set_folds(buf, ranges, state)
+    local parts, last = {}, 0
     for _, range in ipairs(ranges) do
         if range.kind == "tool_summary" or range.fold then
-            last = range.last + (range.target.hidden or 0)
+            local stop = range.last + (range.target.hidden or 0)
+            last = stop
+            parts[#parts + 1] = range.first .. ":" .. stop
+        end
+    end
+    local sig = buf .. "|" .. table.concat(parts, ",")
+    if state and state._fold_sig == sig then return last end
+    local levels = {}
+    for _, range in ipairs(ranges) do
+        if range.kind == "tool_summary" or range.fold then
+            local stop = range.last + (range.target.hidden or 0)
             levels[tostring(range.first + 1)] = ">1"
-            for row = range.first + 2, last do
+            for row = range.first + 2, stop do
                 levels[tostring(row)] = 1
             end
         end
     end
     vim.b[buf].acp_folds = levels
+    if state then state._fold_sig = sig end
     return last
 end
 
@@ -119,7 +130,7 @@ function M.resize(state, range, last)
         sync(next_range)
     end
     if range.kind ~= "stream" and range.kind ~= "queue" then
-        local last_fold = M.set_folds(state.buf, state.regions)
+        local last_fold = M.set_folds(state.buf, state.regions, state)
         M.refresh_insert_folds(state.buf, range.first, last_fold)
     end
 end

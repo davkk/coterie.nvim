@@ -44,17 +44,27 @@ function M.notify(state, method, params)
 end
 
 function M.make_reader(on_line)
-    local partial = { "" }
+    local chunks = {}
     return function(data)
-        if #data == 1 and data[1] == "" then return end
-        partial[#partial] = partial[#partial] .. (data[1] or "")
-        for i = 2, #data do
-            partial[#partial + 1] = data[i]
+        local n = #data
+        if n == 0 or (n == 1 and data[1] == "") then return end
+        local first = data[1] or ""
+        if n == 1 then
+            if first ~= "" then chunks[#chunks + 1] = first end
+            return
         end
-        while #partial > 1 do
-            local line = table.remove(partial, 1)
+        if first ~= "" then chunks[#chunks + 1] = first end
+        if #chunks > 0 then
+            local line = #chunks == 1 and chunks[1] or table.concat(chunks)
+            chunks = {}
             if line ~= "" then on_line(line) end
         end
+        for i = 2, n - 1 do
+            local line = data[i]
+            if line ~= "" then on_line(line) end
+        end
+        local tail = data[n]
+        if tail and tail ~= "" then chunks[1] = tail end
     end
 end
 

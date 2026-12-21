@@ -47,6 +47,127 @@ local function edit_restored(edit, submitted_text)
     return edit.original == submitted_text or edit.original == table.concat(edit.lines, "\n")
 end
 
+local function format_size(n)
+    if n >= 1024 * 1024 then return ("%.1f MB"):format(n / (1024 * 1024)) end
+    if n >= 1024 then return ("%.1f KB"):format(n / 1024) end
+    return tostring(n) .. " B"
+end
+
+local function png_dimensions(raw)
+    if type(raw) ~= "string" or #raw < 24 then return nil end
+    if raw:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil end
+    local function u32(pos)
+        local a, b, c, d = raw:byte(pos, pos + 3)
+        if not a then return nil end
+        return ((a * 256 + b) * 256 + c) * 256 + d
+    end
+    local w, h = u32(17), u32(21)
+    if not w or not h or w == 0 or h == 0 then return nil end
+    return w, h
+end
+
+local function fit_image_cells(w, h, max_w, max_h)
+    max_w = math.max(1, math.floor(max_w))
+    max_h = math.max(1, math.floor(max_h))
+    local aspect = 2 * (w / h)
+    local cw, ch
+    if max_w / max_h > aspect then
+        ch = max_h
+        cw = math.max(1, math.floor(ch * aspect + 0.5))
+    else
+        cw = max_w
+        ch = math.max(1, math.floor(cw / aspect + 0.5))
+    end
+    cw = math.max(1, math.min(cw, max_w))
+    ch = math.max(1, math.min(ch, max_h))
+    return cw, ch
+end
+
+local function image_raw(att)
+    if att.raw then return att.raw end
+    if not att.data then return nil end
+    local raw = vim.base64.decode(att.data)
+    if raw then att.raw = raw end
+    return raw
+end
+
+local function image_dimensions(att)
+    if att._dims ~= nil then
+        if not att._dims then return nil end
+        return att._dims[1], att._dims[2]
+    end
+    local raw = image_raw(att)
+    if not raw then
+        att._dims = false
+        return nil
+    end
+    local w, h = png_dimensions(raw)
+    if not w or not h then
+        att._dims = false
+        return nil
+    end
+    att._dims = { w, h }
+    return w, h
+end
+
+local function preview_cells(att, max_w, max_h)
+    local w, h = image_dimensions(att)
+    if not w or not h then return nil end
+    return max_w, max_h
+end
+
+local function agent_preview_cells(att, max_w, max_h)
+    local w, h = image_dimensions(att)
+    if not w or not h then return nil end
+    local cw, ch
+    if max_h * 2 * (w / h) > max_w then
+        cw = max_w
+        ch = math.max(1, math.floor(cw * (h / w) / 2 + 0.5))
+    else
+        ch = max_h
+        cw = math.max(1, math.floor(ch * 2 * (w / h) + 0.5))
+    end
+    ch = math.max(1, math.min(ch, max_h))
+    cw = math.max(1, math.min(cw, max_w))
+    return cw, ch
+end
+
+local function card_lines(att, cw, ch)
+    local label = (" image · %s "):format(format_size(att.bytes or #(att.raw or "")))
+    local label_w = vim.fn.strdisplaywidth(label)
+    if label_w > cw then
+        label = " image "
+        label_w = vim.fn.strdisplaywidth(label)
+    end
+    if label_w > cw then
+        label = ""
+        label_w = 0
+    end
+    local top = "┌" .. label .. string.rep("─", cw - label_w) .. "┐"
+    local mid = "│" .. string.rep(" ", cw) .. "│"
+    local bot = "└" .. string.rep("─", cw) .. "┘"
+    local out = { top }
+    for _ = 1, ch do
+        out[#out + 1] = mid
+    end
+    out[#out + 1] = bot
+    return out
+end
+
+local function drop_pending_image(att)
+    if att and att._img_id then
+        pcall(vim.ui.img.del, att._img_id)
+        att._img_id = nil
+        att._img_key = nil
+    end
+end
+
+local function clear_pending_images(list)
+    for _, att in ipairs(list or {}) do
+        drop_pending_image(att)
+    end
+end
+
 local function new_session(on_wipe, on_sessions)
     local M = {}
     local uv = vim.uv or vim.loop
@@ -121,155 +242,140 @@ local function new_session(on_wipe, on_sessions)
         if state.activity and not state.loading then set_activity "working" end
     end
 
-    local function format_size(n)
-        if n >= 1024 * 1024 then return ("%.1f MB"):format(n / (1024 * 1024)) end
-        if n >= 1024 then return ("%.1f KB"):format(n / 1024) end
-        return tostring(n) .. " B"
-    end
-
-    local function png_dimensions(raw)
-        if type(raw) ~= "string" or #raw < 24 then return nil end
-        if raw:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil end
-        local function u32(pos)
-            local a, b, c, d = raw:byte(pos, pos + 3)
-            if not a then return nil end
-            return ((a * 256 + b) * 256 + c) * 256 + d
-        end
-        local w, h = u32(17), u32(21)
-        if not w or not h or w == 0 or h == 0 then return nil end
-        return w, h
-    end
-
-    local function fit_image_cells(w, h, max_w, max_h)
-        max_w = math.max(1, math.floor(max_w))
-        max_h = math.max(1, math.floor(max_h))
-        local aspect = 2 * (w / h)
-        local cw, ch
-        if max_w / max_h > aspect then
-            ch = max_h
-            cw = math.max(1, math.floor(ch * aspect + 0.5))
+    local image_resizer
+    local function detect_image_resizer()
+        if image_resizer ~= nil then return image_resizer or nil end
+        if vim.fn.executable "magick" == 1 then
+            image_resizer = "magick"
+        elseif vim.fn.executable "convert" == 1 then
+            image_resizer = "convert"
+        elseif vim.fn.executable "sips" == 1 then
+            image_resizer = "sips"
+        elseif vim.fn.executable "ffmpeg" == 1 then
+            image_resizer = "ffmpeg"
         else
-            cw = max_w
-            ch = math.max(1, math.floor(cw / aspect + 0.5))
+            image_resizer = false
         end
-        cw = math.max(1, math.min(cw, max_w))
-        ch = math.max(1, math.min(ch, max_h))
-        return cw, ch
+        return image_resizer or nil
     end
 
-    local function preview_cells(att, max_w, max_h)
-        local raw = att.raw or (att.data and vim.base64.decode(att.data))
-        if not raw then return nil end
+    local function cover_png_async(raw, tw, th, on_done)
         local w, h = png_dimensions(raw)
-        if not w or not h then return nil end
-        return max_w, max_h
-    end
-
-    local function agent_preview_cells(att, max_w, max_h)
-        local raw = att.raw or (att.data and vim.base64.decode(att.data))
-        if not raw then return nil end
-        local w, h = png_dimensions(raw)
-        if not w or not h then return nil end
-        local cw, ch
-        if max_h * 2 * (w / h) > max_w then
-            cw = max_w
-            ch = math.max(1, math.floor(cw * (h / w) / 2 + 0.5))
-        else
-            ch = max_h
-            cw = math.max(1, math.floor(ch * 2 * (w / h) + 0.5))
-        end
-        ch = math.max(1, math.min(ch, max_h))
-        cw = math.max(1, math.min(cw, max_w))
-        return cw, ch
-    end
-
-    local function cover_png(raw, tw, th)
-        local w, h = png_dimensions(raw)
-        if not w or not h then return nil end
+        if not w or not h then return on_done(nil) end
         local wider = w * th > h * tw
         local crop_w = wider and math.max(1, math.min(w, math.floor(h * tw / th + 0.5))) or w
         local crop_h = wider and h or math.max(1, math.min(h, math.floor(w * th / tw + 0.5)))
-        if crop_w == w and crop_h == h and w <= tw and h <= th then return raw end
-        local im = vim.fn.executable "magick" == 1 and "magick" or (vim.fn.executable "convert" == 1 and "convert")
-        if im then
+        if crop_w == w and crop_h == h and w <= tw and h <= th then return on_done(raw) end
+        local tool = detect_image_resizer()
+        if not tool then return on_done(nil) end
+        if tool == "magick" or tool == "convert" then
             local size = ("%dx%d"):format(tw, th)
-            local ok, res = pcall(
-                function()
-                    return vim.system({
-                        im,
-                        "png:-",
-                        "-gravity",
-                        "center",
-                        "-resize",
-                        size .. "^",
-                        "-extent",
-                        size,
-                        "png:-",
-                    }, { stdin = raw, text = false }):wait()
-                end
+            local ok = pcall(
+                vim.system,
+                { tool, "png:-", "-gravity", "center", "-resize", size .. "^", "-extent", size, "png:-" },
+                { stdin = raw, text = false },
+                vim.schedule_wrap(function(res)
+                    if res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then
+                        on_done(res.stdout)
+                    else
+                        on_done(nil)
+                    end
+                end)
             )
-            if ok and res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then return res.stdout end
+            if not ok then on_done(nil) end
+            return
         end
-        if vim.fn.executable "sips" == 1 then
+        if tool == "sips" then
             local tmp_in = vim.fn.tempname() .. ".png"
             local tmp_out = vim.fn.tempname() .. ".png"
-            local ok, out = pcall(function()
-                local f = assert(io.open(tmp_in, "wb"))
-                f:write(raw)
-                f:close()
-                local function run(argv)
-                    local res = vim.system(argv, { text = false }):wait()
-                    return res and res.code == 0
-                end
-                local done
-                if crop_w > tw or crop_h > th then
-                    local flag = wider and "--resampleHeight" or "--resampleWidth"
-                    local val = tostring(wider and th or tw)
-                    done = run { "sips", flag, val, tmp_in, "--out", tmp_out }
-                        and run { "sips", "-c", tostring(th), tostring(tw), tmp_out }
-                else
-                    done = run { "sips", "-c", tostring(crop_h), tostring(crop_w), tmp_in, "--out", tmp_out }
-                end
-                if not done then return nil end
-                local rf = assert(io.open(tmp_out, "rb"))
+            local f = io.open(tmp_in, "wb")
+            if not f then return on_done(nil) end
+            f:write(raw)
+            f:close()
+            local function finish(data)
+                pcall(os.remove, tmp_in)
+                pcall(os.remove, tmp_out)
+                on_done(type(data) == "string" and png_dimensions(data) and data or nil)
+            end
+            local function read_out()
+                local rf = io.open(tmp_out, "rb")
+                if not rf then return finish(nil) end
                 local data = rf:read "*a"
                 rf:close()
-                return data
-            end)
-            pcall(os.remove, tmp_in)
-            pcall(os.remove, tmp_out)
-            if ok and type(out) == "string" and png_dimensions(out) then return out end
+                finish(data)
+            end
+            if crop_w > tw or crop_h > th then
+                local flag = wider and "--resampleHeight" or "--resampleWidth"
+                local val = tostring(wider and th or tw)
+                local ok1 = pcall(
+                    vim.system,
+                    { "sips", flag, val, tmp_in, "--out", tmp_out },
+                    { text = false },
+                    vim.schedule_wrap(function(res1)
+                        if not res1 or res1.code ~= 0 then return finish(nil) end
+                        local ok2 = pcall(
+                            vim.system,
+                            { "sips", "-c", tostring(th), tostring(tw), tmp_out },
+                            { text = false },
+                            vim.schedule_wrap(function(res2)
+                                if res2 and res2.code == 0 then read_out() else finish(nil) end
+                            end)
+                        )
+                        if not ok2 then finish(nil) end
+                    end)
+                )
+                if not ok1 then finish(nil) end
+            else
+                local ok = pcall(
+                    vim.system,
+                    { "sips", "-c", tostring(crop_h), tostring(crop_w), tmp_in, "--out", tmp_out },
+                    { text = false },
+                    vim.schedule_wrap(function(res)
+                        if res and res.code == 0 then read_out() else finish(nil) end
+                    end)
+                )
+                if not ok then finish(nil) end
+            end
+            return
         end
-        if vim.fn.executable "ffmpeg" == 1 then
-            local ok, res = pcall(
-                function()
-                    return vim.system({
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-f",
-                        "png_pipe",
-                        "-i",
-                        "pipe:0",
-                        "-vf",
-                        ("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d"):format(tw, th, tw, th),
-                        "-f",
-                        "image2pipe",
-                        "-vcodec",
-                        "png",
-                        "pipe:1",
-                    }, { stdin = raw, text = false }):wait()
-                end
+        if tool == "ffmpeg" then
+            local ok = pcall(
+                vim.system,
+                {
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "png_pipe",
+                    "-i",
+                    "pipe:0",
+                    "-vf",
+                    ("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d"):format(tw, th, tw, th),
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                },
+                { stdin = raw, text = false },
+                vim.schedule_wrap(function(res)
+                    if res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then
+                        on_done(res.stdout)
+                    else
+                        on_done(nil)
+                    end
+                end)
             )
-            if ok and res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then return res.stdout end
+            if not ok then on_done(nil) end
+            return
         end
-        return nil
+        on_done(nil)
     end
 
     local thumbnail_raw
     local function display_raw(att, cw, ch)
         if att.thumbnail then return thumbnail_raw(att, cw, ch) end
-        return att.raw or (att.data and vim.base64.decode(att.data))
+        return image_raw(att)
     end
 
     thumbnail_raw = function(att, cw, ch)
@@ -278,41 +384,26 @@ local function new_session(on_wipe, on_sessions)
         local key = tw .. "x" .. th
         att._thumbs = att._thumbs or {}
         if att._thumbs[key] then return att._thumbs[key] end
-        local raw = att.raw or (att.data and vim.base64.decode(att.data))
+        local raw = image_raw(att)
         if not raw then return nil end
-        local thumb = att.mime == "image/png" and cover_png(raw, tw, th) or nil
-        att._thumbs[key] = thumb or raw
-        return att._thumbs[key]
-    end
-
-    local function card_lines(att, cw, ch)
-        local label = (" image · %s "):format(format_size(att.bytes or #(att.raw or "")))
-        local label_w = vim.fn.strdisplaywidth(label)
-        if label_w > cw then
-            label = " image "
-            label_w = vim.fn.strdisplaywidth(label)
+        if att.mime ~= "image/png" then
+            att._thumbs[key] = raw
+            return raw
         end
-        if label_w > cw then
-            label = ""
-            label_w = 0
+        att._thumb_pending = att._thumb_pending or {}
+        if not att._thumb_pending[key] then
+            att._thumb_pending[key] = true
+            local size_key = (cw or 5) .. "x" .. (ch or 2)
+            cover_png_async(raw, tw, th, function(thumb)
+                att._thumb_pending[key] = nil
+                att._thumbs[key] = thumb or raw
+                if thumb and not closed then
+                    if att._img_key == size_key then att._img_key = nil end
+                    schedule_inline_refresh()
+                end
+            end)
         end
-        local top = "┌" .. label .. string.rep("─", cw - label_w) .. "┐"
-        local mid = "│" .. string.rep(" ", cw) .. "│"
-        local bot = "└" .. string.rep("─", cw) .. "┘"
-        local out = { top }
-        for _ = 1, ch do
-            out[#out + 1] = mid
-        end
-        out[#out + 1] = bot
-        return out
-    end
-
-    local function drop_pending_image(att)
-        if att and att._img_id then
-            pcall(vim.ui.img.del, att._img_id)
-            att._img_id = nil
-            att._img_key = nil
-        end
+        return raw
     end
 
     local function reset_inline_images()
@@ -321,12 +412,6 @@ local function new_session(on_wipe, on_sessions)
         end
         state.drawn_images = {}
         state.image_geometry = nil
-    end
-
-    local function clear_pending_images(list)
-        for _, att in ipairs(list or {}) do
-            drop_pending_image(att)
-        end
     end
 
     local function clear_all_images()
@@ -697,6 +782,7 @@ local function new_session(on_wipe, on_sessions)
         if update.kind ~= nil then block.tool_kind = update.kind == vim.NIL and nil or update.kind end
         block.subagent = tool_subagent(block)
         block.skill = tool_skill(block)
+        block._ver = (block._ver or 0) + 1
         if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
@@ -1096,6 +1182,7 @@ local function new_session(on_wipe, on_sessions)
         if vim.api.nvim_strwidth(text) <= max_cols then return text end
         if max_cols <= 3 then return max_cols >= 3 and "..." or "" end
         local budget = max_cols - 3
+        if not text:find("[%z\1-\31\127-\255]") then return text:sub(1, budget) .. "..." end
         local out, width = {}, 0
         for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
             local cw = vim.api.nvim_strwidth(ch)
@@ -1190,10 +1277,25 @@ local function new_session(on_wipe, on_sessions)
         return line .. suffix
     end
 
+    local tool_line_cache = setmetatable({}, { __mode = "k" })
+
     local function tool_line(block, buffer)
         local link = buffer and ("  " .. buffer) or ""
         local max_cols = math.max(20, rule_width() - 9 - vim.api.nvim_strwidth(link))
-        return "<!-- " .. tool_summary(block, max_cols, true) .. link .. " -->"
+        local ver = block._ver or 0
+        local cached = tool_line_cache[block]
+        if
+            cached
+            and cached.ver == ver
+            and cached.max_cols == max_cols
+            and cached.link == link
+            and cached.root == state.root_prefix
+        then
+            return cached.line
+        end
+        local line = "<!-- " .. tool_summary(block, max_cols, true) .. link .. " -->"
+        tool_line_cache[block] = { ver = ver, max_cols = max_cols, link = link, root = state.root_prefix, line = line }
+        return line
     end
 
     local function tool_diff_block(block)
@@ -1226,7 +1328,10 @@ local function new_session(on_wipe, on_sessions)
             or meta.background == true
             or meta.background == "true"
             or meta.backgrounded == true
-        if flagged then block.backgrounded = true end
+        if flagged and not block.backgrounded then
+            block.backgrounded = true
+            block._ver = (block._ver or 0) + 1
+        end
         local running = block.backgrounded and block.status == "in_progress" or nil
         if state.background_tasks[block] ~= running then
             state.background_tasks[block] = running
@@ -1367,6 +1472,7 @@ local function new_session(on_wipe, on_sessions)
             else
                 tool.backgrounded = true
             end
+            tool._ver = (tool._ver or 0) + 1
             M.schedule_render()
         end
         if kind == "async_task_state_update" and terminal and not task.announced then
@@ -1418,6 +1524,7 @@ local function new_session(on_wipe, on_sessions)
                 else
                     block.content = block.content or {}
                     if update.content ~= nil then table.insert(block.content, update.content) end
+                    block._ver = (block._ver or 0) + 1
                     M.schedule_render()
                 end
             end
@@ -1571,6 +1678,7 @@ local function new_session(on_wipe, on_sessions)
             if block then
                 block.content = block.content or {}
                 if update.content ~= nil then table.insert(block.content, update.content) end
+                block._ver = (block._ver or 0) + 1
                 maybe_track_background(block)
                 M.schedule_render()
             end
@@ -2126,7 +2234,7 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.undotree).seq_cur end
+    local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.changenr) end
 
     local function replace_draft(lines, attachments)
         local buf = state.buf
@@ -2276,6 +2384,7 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         sync_editability(buf)
         undo_changes(buf, state.undo_floor)
+        state.shadow_lines = nil
         M.render()
         if not draft_has_cursor(buf) then
             local start = draft_range(buf)
@@ -2300,6 +2409,7 @@ local function new_session(on_wipe, on_sessions)
         state.undo_inline_delta = 0
         undo_changes(buf, edit.undo_floor or state.undo_floor)
         state.undoing_inline = false
+        state.shadow_lines = nil
         local internal_delta = state.undo_inline_delta or 0
         state.undo_inline_delta = nil
         local new_nlines = math.max(0, before_nlines + internal_delta)
@@ -2816,6 +2926,7 @@ local function new_session(on_wipe, on_sessions)
         end
         state.buf = buf
         state.buf_ready = buf
+        state._fold_sig = nil
         if not keep_name then name_buffer() end
         mark_composer(buf, 0)
         setup_buffer_events(buf)
@@ -2869,7 +2980,14 @@ local function new_session(on_wipe, on_sessions)
         return math.max(40, vim.o.columns)
     end
 
+    local function has_inline_images()
+        return #(state.pending_rows or {}) > 0
+            or #(state.image_cards or {}) > 0
+            or next(state.drawn_images or {}) ~= nil
+    end
+
     refresh_inline_images = function()
+        if not has_inline_images() then return end
         local rows = {}
         for _, row in ipairs(state.pending_rows or {}) do
             if row.card then rows[#rows + 1] = row end
@@ -2978,7 +3096,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     schedule_inline_refresh = function()
-        if state.image_refresh_pending then return end
+        if not has_inline_images() or state.image_refresh_pending then return end
         state.image_refresh_pending = true
         vim.defer_fn(function()
             state.image_refresh_pending = false
@@ -3135,7 +3253,6 @@ local function new_session(on_wipe, on_sessions)
         before_write()
         local replacement = vim.list_slice(lines, prefix + 1, #lines - suffix)
         set_lines(buf, first + prefix, last - suffix, replacement)
-        if state.shadow_lines then view().splice(state.shadow_lines, first + prefix, last - suffix, replacement) end
         return first + prefix
     end
 
@@ -3200,7 +3317,7 @@ local function new_session(on_wipe, on_sessions)
                 cursors[win] = { tool_rows[block], math.min(cur[2], #lines[tool_rows[block]]) }
             end
         end
-        local last_fold = regions.set_folds(buf, ranges)
+        local last_fold = regions.set_folds(buf, ranges, state)
         local start = draft_range(buf)
         local first_changed = patch_lines(buf, 0, start, lines, before_write)
         regions.refresh_insert_folds(buf, first_changed, last_fold)
@@ -3317,11 +3434,13 @@ local function new_session(on_wipe, on_sessions)
                 view().reveal_attachments(buf)
             end
         end
-        refresh_inline_images()
-        schedule_inline_refresh()
+        if has_inline_images() then
+            refresh_inline_images()
+            schedule_inline_refresh()
+        end
         state.render_dirty = false
         state.rendering = false
-        if not streaming then state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
+        if not state.shadow_lines then state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
         state.last_undo_seq = undo_sequence(buf)
         if vim.api.nvim_get_current_buf() == buf and not vim.fn.mode(1):match "^[iR]" then
             state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
@@ -5628,6 +5747,7 @@ local function new_session(on_wipe, on_sessions)
             shift_draft_bounds(delta)
             state.insert_queue = nil
             state.inline_edit = edit
+            state._winbar_dirty = true
             machine().dispatch(state, "edit_start")
         end
         vim.api.nvim_create_autocmd("BufWriteCmd", {
@@ -5659,11 +5779,24 @@ local function new_session(on_wipe, on_sessions)
         })
         vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
             group = group,
-            callback = function()
-                reset_inline_images()
+            callback = function(ev)
+                if ev.event == "WinResized" then
+                    local wins = type(vim.v.event) == "table" and vim.v.event.windows or nil
+                    if type(wins) == "table" and #wins > 0 then
+                        local hit = false
+                        for _, w in ipairs(wins) do
+                            if vim.api.nvim_win_is_valid(w) and vim.api.nvim_win_get_buf(w) == buf then
+                                hit = true
+                                break
+                            end
+                        end
+                        if not hit then return end
+                    end
+                end
+                if has_inline_images() then reset_inline_images() end
                 if host_window() then
                     M.schedule_render()
-                    schedule_inline_refresh()
+                    if has_inline_images() then schedule_inline_refresh() end
                 end
             end,
         })
@@ -5685,6 +5818,7 @@ local function new_session(on_wipe, on_sessions)
                 state.composer_mark, state.card_mark, state.stream = nil, nil, nil
                 state.regions, state.render_undo = {}, {}
                 state.shadow_lines, state.draft_bounds, state.pending_reject = nil, nil, nil
+                state._fold_sig = nil
                 state.render_dirty = true
                 vim.api.nvim_del_augroup_by_id(group)
             end,
@@ -5855,7 +5989,6 @@ local function new_session(on_wipe, on_sessions)
                         if not ok then return end
                         edit.nlines = 1
                         edit.lines = { "" }
-                        update_shadow(edit.first, edit.first, edit.first + 1)
                         if state.draft_bounds and edit.first <= state.draft_bounds[1] then
                             shift_draft_bounds(1)
                         end
@@ -5874,11 +6007,16 @@ local function new_session(on_wipe, on_sessions)
                     if edit.range then regions.resize(state, edit.range, edit.first + edit.nlines) end
                 end
                 sync_rule(buf)
-                sync_winbar(buf)
+                if state._winbar_dirty then
+                    state._winbar_dirty = nil
+                    sync_winbar(buf)
+                end
                 sync_editability(buf)
                 update_input_decorations()
-                sync_image_rows(buf)
-                refresh_inline_images()
+                if has_inline_images() then
+                    sync_image_rows(buf)
+                    refresh_inline_images()
+                end
                 state.last_undo_seq = undo_sequence(buf)
             end,
         })
@@ -5901,13 +6039,26 @@ local function new_session(on_wipe, on_sessions)
                     end
                     if not keep then close_preview() end
                 end
-                if #(state.pending_rows or {}) > 0 or #(state.image_cards or {}) > 0 then refresh_inline_images() end
+                if has_inline_images() then refresh_inline_images() end
             end,
         })
         vim.api.nvim_create_autocmd("WinScrolled", {
             group = group,
             callback = function()
-                if #(state.pending_rows or {}) > 0 or #(state.image_cards or {}) > 0 then refresh_inline_images() end
+                if not has_inline_images() then return end
+                local ev = type(vim.v.event) == "table" and vim.v.event or nil
+                if ev then
+                    local hit = false
+                    for key in pairs(ev) do
+                        local win = tonumber(key)
+                        if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+                            hit = true
+                            break
+                        end
+                    end
+                    if not hit then return end
+                end
+                refresh_inline_images()
             end,
         })
         vim.api.nvim_create_autocmd("BufWipeout", {
