@@ -43,6 +43,27 @@ local function rightmost_normal_window(tab) return buffer_view().rightmost_norma
 local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
+local NS_COMMENT = vim.api.nvim_create_namespace "acp_comment"
+
+local function highlight_comment_lines(buf, first, last)
+    vim.api.nvim_buf_clear_namespace(buf, NS_COMMENT, first, last)
+    local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
+    local in_comment = false
+    for i, line in ipairs(lines) do
+        if not in_comment and vim.startswith(line, "<!--") then in_comment = true end
+        if in_comment and #line > 0 then
+            local row = first + i - 1
+            vim.api.nvim_buf_set_extmark(buf, NS_COMMENT, row, 0, {
+                end_row = row,
+                end_col = #line,
+                hl_group = "Comment",
+                hl_mode = "combine",
+                priority = 101,
+            })
+        end
+        if in_comment and vim.endswith(line, "-->") then in_comment = false end
+    end
+end
 local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 
 local function edit_restored(edit, submitted_text)
@@ -1298,7 +1319,7 @@ local function new_session(on_wipe, on_sessions)
         return out
     end
 
-    local function tool_summary(block, max_cols, comment, full)
+    local function tool_summary(block, max_cols, full)
         local label = tool_label(block)
         local detail = tool_detail(block, shell_tool_name(block), full)
         local raw_title = display_title(tostring(block.title or ""))
@@ -1312,7 +1333,6 @@ local function new_session(on_wipe, on_sessions)
         if body == "" then body = title end
         if body:lower() == label:lower() then body = "" end
         local line = "[" .. label .. "]" .. (body ~= "" and (" " .. body) or "")
-        if comment then line = comment_safe(line) end
         local plus, minus = nil, 0
         for _, content in ipairs(type(block.content) == "table" and block.content or {}) do
             local entry = tool_diff(content)
@@ -1324,7 +1344,6 @@ local function new_session(on_wipe, on_sessions)
             .. " ["
             .. one_line(tool_status_label(block), 40)
             .. "]"
-        if comment then suffix = comment_safe(suffix) end
         if max_cols then
             local suffix_w = vim.api.nvim_strwidth(suffix)
             line = truncate_cols(line, math.max(4, max_cols - suffix_w))
@@ -1348,7 +1367,7 @@ local function new_session(on_wipe, on_sessions)
         then
             return cached.line
         end
-        local line = "<!-- " .. tool_summary(block, max_cols, true) .. link .. " -->"
+        local line = "<!-- " .. tool_summary(block, max_cols) .. link .. " -->"
         tool_line_cache[block] = { ver = ver, max_cols = max_cols, link = link, root = state.root_prefix, line = line }
         return line
     end
@@ -3429,6 +3448,7 @@ local function new_session(on_wipe, on_sessions)
         local last_fold = regions.set_folds(buf, ranges, state)
         local start = draft_range(buf)
         local first_changed = patch_lines(buf, 0, start, lines, before_write)
+        highlight_comment_lines(buf, 0, #lines)
         regions.refresh_folds(buf, first_changed, last_fold, ui.fold_refresh_pending)
         ui.fold_refresh_pending = nil
         mark_composer(buf, #lines)
@@ -3505,6 +3525,7 @@ local function new_session(on_wipe, on_sessions)
             ---@cast stream -nil
             local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
             patch_lines(buf, stream.first, stream.last, lines, before_write)
+            highlight_comment_lines(buf, stream.first, stream.first + #lines)
             regions.resize(state, stream, stream.first + #lines)
             if edit then edit.first = edit.range.first end
         else
@@ -3880,7 +3901,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function tool_hover_lines(block, body_lines)
-        local header = tool_summary(block, nil, nil, true)
+        local header = tool_summary(block, nil, true)
         if block.scope then
             header = short_session_id(tostring(block.scope):gsub("^session:", "")) .. " · " .. header
         end
