@@ -96,6 +96,18 @@ function M.message_preview(block, system_notification)
         if block.status ~= "in_progress" and not body:find "%S" then
             body = "The agent did not provide a compaction summary."
         end
+    elseif block.kind == "handoff" then
+        title = "Handoff"
+        field("From", block.from)
+        field("To", block.to)
+        field("Status", block.status)
+        field("File", block.path)
+        body = block.text or ""
+        if block.status == "in_progress" then
+            body = "Writing handoff..."
+        elseif not body:find "%S" then
+            body = "The agent did not provide a handoff document."
+        end
     end
     if body ~= "" and body ~= vim.NIL then
         if #fields > 0 then fields[#fields + 1] = "" end
@@ -523,7 +535,7 @@ function M.agent_text(segment, width)
     local text = segment.text
     local cached = agent_text_cache[segment]
     if cached and cached.text == text and cached.width == width then return cached.rendered end
-    local rendered = render_markdown_tables(balance_markdown_fences(text), width)
+    local rendered = render_markdown_tables(balance_markdown_fences(text), width):gsub("\n+$", "")
     agent_text_cache[segment] = { text = text, width = width, rendered = rendered }
     return rendered
 end
@@ -544,14 +556,16 @@ function M.render_lines(env)
     local function is_indicator(part)
         return part and part.message and part.message.kind == "indicator"
     end
+    local function is_folded_key(key) return key == "compaction" or key == "handoff" end
+
     local function add_part(key, text, cards, gap)
         local previous = parts[#parts]
         parts[#parts + 1] = {
             key = key,
             text = text,
             cards = cards,
-            gap = key == "compaction"
-                or (previous and previous.key == "compaction")
+            gap = is_folded_key(key)
+                or (previous and is_folded_key(previous.key))
                 or (gap ~= false and not is_indicator(previous)),
         }
     end
@@ -719,6 +733,19 @@ function M.render_lines(env)
             local _, details = M.message_preview(block, system_notification)
             local body = M.agent_text({ text = table.concat(details, "\n") }, width)
             add_part("compaction", header .. "\n" .. body)
+            parts[#parts].message = block
+            prev_tool = false
+        elseif block.kind == "handoff" then
+            local label
+            if block.status == "in_progress" then
+                label = "Writing handoff to " .. tostring(block.to or "agent") .. "..."
+            else
+                label = "Handoff from " .. tostring(block.from or "agent") .. " to " .. tostring(block.to or "agent")
+            end
+            local header = "<!-- " .. comment_safe(label) .. " -->"
+            local _, details = M.message_preview(block, system_notification)
+            local body = M.agent_text({ text = table.concat(details, "\n") }, width)
+            add_part("handoff", header .. "\n" .. body)
             parts[#parts].message = block
             prev_tool = false
         elseif block.kind == "subagent" and block.uri then

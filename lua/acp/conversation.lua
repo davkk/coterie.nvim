@@ -46,7 +46,8 @@ function M.archive(blocks, replace)
 end
 
 ---@param state Coterie.State
-function M.begin_segment(state, previous_harness, harness, cmd, session_id)
+---@param pending_handoff? table
+function M.begin_segment(state, previous_harness, harness, cmd, session_id, pending_handoff)
     local segments = vim.list_extend({}, state.conversation and state.conversation.segments or {})
     local snapshot = M.archive(state.transcript.blocks)
     segments[#segments + 1] = {
@@ -54,7 +55,7 @@ function M.begin_segment(state, previous_harness, harness, cmd, session_id)
         sessionId = state.session_id,
         snapshot = snapshot,
     }
-    local thread = { segments = segments }
+    local thread = { segments = segments, pendingHandoff = pending_handoff }
     local saved = history.record {
         id = state.token,
         buffer = vim.api.nvim_buf_get_name(state.buf),

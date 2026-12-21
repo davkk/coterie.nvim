@@ -98,6 +98,7 @@ function M.new()
     ---@field root_prefix? string
     ---@field connection? Coterie.Connection Shared with built-in child sessions.
     ---@field switching? Coterie.Connection
+    ---@field handoff? table
     ---@field mcp_servers? table[]
     ---@field view? table
     ---@field _on_change? fun(state?: Coterie.State)
