@@ -2013,46 +2013,6 @@ local function new_session(on_wipe, on_sessions)
             end
             return
         end
-        if msg.method == "mcp/message" then
-            local params = type(msg.params) == "table" and msg.params or {}
-            local okm, mcp = pcall(require, "acp_mcp")
-            local responded = false
-            local function finish(result, err)
-                if responded then return end
-                responded = true
-                if err then
-                    send_raw {
-                        jsonrpc = "2.0",
-                        id = msg.id,
-                        result = {
-                            error = {
-                                code = tonumber(err.code) or -32603,
-                                message = tostring(err.message or err),
-                            },
-                        },
-                    }
-                else
-                    send_raw {
-                        jsonrpc = "2.0",
-                        id = msg.id,
-                        result = { result = result == nil and vim.NIL or result },
-                    }
-                end
-            end
-            if not okm or type(mcp) ~= "table" or type(mcp.handle_acp_message) ~= "function" then
-                finish(nil, { code = -32603, message = "MCP-over-ACP is not available" })
-            else
-                local called, res = pcall(
-                    mcp.handle_acp_message,
-                    params.method,
-                    params.params,
-                    { session_id = params.sessionId },
-                    finish
-                )
-                if not called then finish(nil, { code = -32603, message = tostring(res) }) end
-            end
-            return
-        end
         local method_l = tostring(msg.method or ""):lower()
         local permission_params = type(msg.params) == "table" and msg.params or {}
         local permission_options = permission_params.options
@@ -2177,10 +2137,6 @@ local function new_session(on_wipe, on_sessions)
                     if not called then
                         vim.notify("ACP: update handler error: " .. tostring(err), vim.log.levels.ERROR)
                     end
-                end
-            elseif msg.method == "mcp/message" then
-                if conn and conn.root_controller and conn.root_controller._mcp_notification then
-                    pcall(conn.root_controller._mcp_notification, msg.params)
                 end
             elseif conn and conn.root_controller and conn.root_controller._unknown_notification then
                 pcall(conn.root_controller._unknown_notification, msg)
@@ -4110,54 +4066,22 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "The nvim_agent MCP tools manage named ACP sessions in Neovim buffers.",
+            "Manage named ACP sessions via Neovim RPC on $NVIM. See the nvim-agent skill if available.",
+            'Use nvim_exec_lua to call require("acp_rpc").call_tool(tool, args, token) with $COTERIE_SESSION_TOKEN.',
+            'While the result is pending, call require("acp_rpc").poll(result.id) over the same connection.',
         }
         if state.name then
             parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "."
         end
         if state.parent_address then
             parts[#parts + 1] = "Your caller address is " .. tostring(state.parent_address)
-                .. "; use send_agent or ask_agent to reply to it."
+                .. ". Use send_agent to reply."
         end
-        parts[#parts + 1] = "send_agent and ask_agent can reach other ACP sessions by name or session id."
+        parts[#parts + 1] = 'For send_agent or ask_agent, pass { name = "<agent name or session ID>", message = "<text>" }.'
         return {
             mode = "append",
             content = { { type = "text", text = table.concat(parts, " ") } },
         }
-    end
-
-    local function session_mcp_servers(agent_caps)
-        local ok, mcp = pcall(require, "acp_mcp")
-        if not ok or type(mcp) ~= "table" then return {} end
-        agent_caps = agent_caps or state.agent_capabilities or {}
-        local capabilities = type(agent_caps.mcpCapabilities) == "table" and agent_caps.mcpCapabilities or {}
-        if capabilities.acp == true then
-            return {
-                {
-                    type = "acp",
-                    name = "nvim_agent",
-                    serverId = mcp.server_id or "nvim-agent",
-                },
-            }
-        end
-        if capabilities.http == true and type(mcp.ensure_http) == "function" then
-            local url = type(mcp.http_url_for) == "function" and mcp.http_url_for(state.token) or mcp.ensure_http()
-            if url then
-                return {
-                    {
-                        type = "http",
-                        name = "nvim_agent",
-                        url = url,
-                        headers = {},
-                    },
-                }
-            end
-        end
-        if type(mcp.stdio_server) == "function" and vim.v.servername ~= "" then
-            local server = mcp.stdio_server(state.token)
-            if server then return { server } end
-        end
-        return {}
     end
 
     local function apply_start_config(opts, done)
@@ -4469,7 +4393,6 @@ local function new_session(on_wipe, on_sessions)
         state.session_id = id
         state.session_title = type(target) == "table" and type(target.title) == "string" and target.title or nil
         if type(target) == "table" and type(target.cwd) == "string" and target.cwd ~= "" then set_cwd(target.cwd) end
-        if not state.custom_mcp then state.mcp_servers = session_mcp_servers(state.agent_capabilities) end
         if register_view then register_view(id) end
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
             set_lines(state.buf, 0, -1, { "" })
@@ -4615,9 +4538,7 @@ local function new_session(on_wipe, on_sessions)
             elseif state.connection == conn then
                 handle_message(conn, msg)
             elseif state.switching == conn then
-                if msg.method == "mcp/message" and msg.id ~= nil then
-                    handle_server_request(msg, conn)
-                elseif msg.id ~= nil then
+                if msg.id ~= nil then
                     fail("destination requested " .. tostring(msg.method) .. " before session creation")
                 else
                     table.insert(conn.startup_messages, msg)
@@ -4631,7 +4552,7 @@ local function new_session(on_wipe, on_sessions)
         local init_settled = false
         local ok, job = pcall(vim.fn.jobstart, cmd, {
             cwd = state.cwd,
-            env = rpc().job_env(state.token, state.name),
+            env = rpc().job_env(state.token),
             on_stdout = function(_, data) on_line(data) end,
             on_stderr = function(_, data) on_err(data) end,
             on_exit = function(_, code)
@@ -4817,8 +4738,7 @@ local function new_session(on_wipe, on_sessions)
         end
         if not opts.on_init then M.schedule_render() end
 
-        state.custom_mcp = opts.mcp_servers ~= nil
-        state.mcp_servers = opts.mcp_servers
+        state.mcp_servers = opts.mcp_servers or {}
         local function fail(msg)
             machine().dispatch(state, "fail")
             if opts.on_error then opts.on_error(msg) else add_system(msg) end
@@ -4827,7 +4747,6 @@ local function new_session(on_wipe, on_sessions)
             state.agent_info = result and result.agentInfo or nil
             state.agent_capabilities = result and result.agentCapabilities or nil
             state.steering_supported = steering.supported(result) or steering.supported(state.agent_capabilities)
-            if not state.custom_mcp then state.mcp_servers = session_mcp_servers(state.agent_capabilities) end
             if opts.on_init then
                 opts.on_init()
                 return
@@ -5316,7 +5235,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local candidate = launch_connection(cmd, name, true, fail, function(conn, init)
             local caps = init.agentCapabilities or {}
-            local servers = state.custom_mcp and state.mcp_servers or session_mcp_servers(caps)
+            local servers = state.mcp_servers or {}
             create_remote_session(conn, caps, servers, function(err, result)
                 if state.switching ~= conn then return end
                 if err then return fail("session/new error: " .. json_text(err)) end

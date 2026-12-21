@@ -390,7 +390,7 @@ function M.open(opts)
     return session.start(opts)
 end
 
-local function mcp_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end
+local function tool_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end
 
 local function format_choice_values(list)
     if not list or #list == 0 then return "none" end
@@ -522,7 +522,7 @@ end
 
 local function wait_result(respond, timeout, predicate, on_done)
     if not respond then
-        return mcp_result("MCP transport does not support async tools.", true)
+        return tool_result("RPC transport requires an async response callback.", true)
     end
     wait_until(predicate, timeout, function(ok)
         respond(on_done(ok))
@@ -539,17 +539,17 @@ local function ask_agent_reply(respond, controller, item, timeout)
     end
     local function on_done(ok)
         local info = session_info(controller)
-        if not info then return mcp_result("Agent exited before replying.", true) end
-        if not ok then return mcp_result("Timed out waiting for agent:\n" .. status_line(info), true) end
-        if not item.delivered then return mcp_result("Message was removed before delivery.", true) end
+        if not info then return tool_result("Agent exited before replying.", true) end
+        if not ok then return tool_result("Timed out waiting for agent:\n" .. status_line(info), true) end
+        if not item.delivered then return tool_result("Message was removed before delivery.", true) end
         local text = controller.transcript_text(false)
         if text == "" then text = "(no reply)" end
-        return mcp_result(text, false)
+        return tool_result(text, false)
     end
     return wait_result(respond, timeout, predicate, on_done)
 end
 
-function M.mcp_tool(name, args, ctx, respond)
+function M.agent_tool(name, args, ctx, respond)
     args = type(args) == "table" and args or {}
     local caller_session, caller_info = session_from_context(ctx)
     if name == "launch_agent_ui" then
@@ -563,7 +563,7 @@ function M.mcp_tool(name, args, ctx, respond)
             caller = caller_info,
             caller_address = session_address(caller_info),
         })
-        if not controller then return mcp_result(err or "Could not launch agent.", true) end
+        if not controller then return tool_result(err or "Could not launch agent.", true) end
         local info = session_info(controller) or {}
         local visible = info.buf and #vim.fn.win_findbuf(info.buf) > 0
         local location = visible and "a Neovim split" or "a hidden Neovim buffer"
@@ -575,7 +575,7 @@ function M.mcp_tool(name, args, ctx, respond)
             text = text .. " Effort requested: " .. args.effort .. "."
         end
         if info.session_id then text = text .. " Session " .. tostring(info.session_id) .. "." end
-        return mcp_result(text, false)
+        return tool_result(text, false)
     elseif name == "list_harnesses" then
         local lines = {}
         for _, harness in ipairs(configured_harnesses()) do
@@ -599,41 +599,35 @@ function M.mcp_tool(name, args, ctx, respond)
             end
             lines[#lines + 1] = line
         end
-        if #lines == 0 then return mcp_result("No harnesses configured in vim.g.coterie.", true) end
-        return mcp_result(table.concat(lines, "\n"), false)
+        if #lines == 0 then return tool_result("No harnesses configured in vim.g.coterie.", true) end
+        return tool_result(table.concat(lines, "\n"), false)
     elseif name == "set_agent_model" then
         local controller = session_by_address(args.name)
-        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
         if type(args.model) ~= "string" or not args.model:match "%S" then
-            return mcp_result("model must be a non-empty string.", true)
+            return tool_result("model must be a non-empty string.", true)
         end
-        local immediate
-        local model = controller.request_model(args.model, function(message, is_error)
-            local result = mcp_result(tostring(args.name) .. ": " .. message, is_error)
-            if respond then respond(result) else immediate = result end
+        controller.request_model(args.model, function(message, is_error)
+            respond(tool_result(tostring(args.name) .. ": " .. message, is_error))
         end)
-        -- The synchronous stdio bridge can report validation errors and dispatch only.
-        if not respond then
-            return immediate or mcp_result(("Requested %s for %s. Change unconfirmed."):format(model, args.name), false)
-        end
         return nil, true
     elseif name == "send_agent" or name == "ask_agent" then
         local controller, target_info = session_by_address(args.name)
-        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
         if type(args.message) ~= "string" or args.message == "" then
-            return mcp_result("message must be a non-empty string.", true)
+            return tool_result("message must be a non-empty string.", true)
         end
         local message = agent_message_text(caller_info, target_info, args.message)
         local item = controller.submit_message(message)
         if not item then
-            return mcp_result("Could not send the message to " .. tostring(args.name) .. ".", true)
+            return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true)
         end
         if name == "send_agent" then
             if item.steer_state then
-                return mcp_result("Steering the active turn for " .. tostring(args.name) .. ".", false)
+                return tool_result("Steering the active turn for " .. tostring(args.name) .. ".", false)
             end
             local action = item.delivered and "Sent" or "Queued"
-            return mcp_result(action .. " message for " .. tostring(args.name) .. ".", false)
+            return tool_result(action .. " message for " .. tostring(args.name) .. ".", false)
         end
         local timeout = tonumber(args.timeout_seconds) or 600
         timeout = math.max(1, math.min(timeout, 3600))
@@ -645,10 +639,10 @@ function M.mcp_tool(name, args, ctx, respond)
             for _, wname in ipairs(names) do
                 local controller, info = session_by_address(wname)
                 if not controller then
-                    return mcp_result("No running agent named " .. tostring(wname) .. ".", true)
+                    return tool_result("No running agent named " .. tostring(wname) .. ".", true)
                 end
                 if controller == caller_session then
-                    return mcp_result("Cannot wait on the calling session itself.", true)
+                    return tool_result("Cannot wait on the calling session itself.", true)
                 end
                 targets[#targets + 1] = {
                     name = session_address(info) or tostring(wname),
@@ -671,7 +665,7 @@ function M.mcp_tool(name, args, ctx, respond)
             end
             table.sort(targets, function(a, b) return a.name < b.name end)
         end
-        if #targets == 0 then return mcp_result("No other named agents are running.", false) end
+        if #targets == 0 then return tool_result("No other named agents are running.", false) end
         local timeout = tonumber(args.timeout_seconds) or 600
         timeout = math.max(1, math.min(timeout, 3600))
         local any = args.any == true
@@ -699,19 +693,19 @@ function M.mcp_tool(name, args, ctx, respond)
                 if info then lines[#lines + 1] = "- " .. target.name .. ": " .. status_line(info) end
             end
             if not ok then
-                return mcp_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true)
+                return tool_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true)
             end
-            return mcp_result(table.concat(lines, "\n"), false)
+            return tool_result(table.concat(lines, "\n"), false)
         end
         local result, pending = wait_result(respond, timeout, settled, on_done)
         if pending then return nil, true end
         return result
     elseif name == "read_agent" then
         local controller = session_by_address(args.name)
-        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
         local text = controller.transcript_text(args.all == true)
         if text == "" then text = "(no transcript yet)" end
-        return mcp_result(text, false)
+        return tool_result(text, false)
     elseif name == "list_agents" then
         local lines = {}
         for _, session in ipairs(sessions) do
@@ -722,18 +716,18 @@ function M.mcp_tool(name, args, ctx, respond)
                 lines[#lines + 1] = prefix .. status_line(info)
             end
         end
-        if #lines == 0 then return mcp_result("No agents are running.", false) end
-        return mcp_result(table.concat(lines, "\n"), false)
+        if #lines == 0 then return tool_result("No agents are running.", false) end
+        return tool_result(table.concat(lines, "\n"), false)
     elseif name == "stop_agent" then
         local controller = session_by_address(args.name)
-        if not controller then return mcp_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
         for alias, candidate in pairs(named_sessions) do
             if candidate == controller then named_sessions[alias] = nil end
         end
         controller.close()
-        return mcp_result("Stopped " .. tostring(args.name) .. ".", false)
+        return tool_result("Stopped " .. tostring(args.name) .. ".", false)
     end
-    return mcp_result("Unknown tool: " .. tostring(name), true)
+    return tool_result("Unknown tool: " .. tostring(name), true)
 end
 
 function M.complete_session(arglead, opts)

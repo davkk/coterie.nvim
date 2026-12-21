@@ -255,8 +255,6 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
         if qok then pcall(elic.dismiss_all, "vim_leave") end
         local ok, registry = pcall(require, "acp.registry")
         if ok then pcall(registry.shutdown_agents) end
-        local mcp_ok, mcp = pcall(require, "acp_mcp")
-        if mcp_ok and type(mcp.stop_http) == "function" then pcall(mcp.stop_http) end
     end,
 })
 vim.api.nvim_create_autocmd("SessionLoadPost", {

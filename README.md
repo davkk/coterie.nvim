@@ -20,7 +20,7 @@ A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (AC
 - Changing verbosity or diffs updates the current ACP buffer and saves the setting for new buffers across Neovim restarts. Other open buffers keep their settings. Outside an ACP buffer, these commands change only the saved defaults.
 - Each compaction has its own transcript comment, initially `<!-- Compacting context... -->` and then `<!-- Context compacted -->` on success. Use `zo` on the comment to see its ID, status and any summary or error the agent supplied. Compaction folds start closed at every verbosity.
 - Press `K` on a system notification, session message, tool call, or compaction indicator to see its full details. Press `K` again to focus the preview and `q` to close it.
-- Built-in `nvim_agent` MCP server plus an RPC CLI fallback lets agents inspect and drive Neovim and delegate work to named subagents.
+- Agents can launch and message named workers directly over [Neovim RPC](#agent-rpc).
 
 ## Working with agents
 
@@ -68,65 +68,43 @@ end
 vim.g.acp_clipboard_image = false
 ```
 
-## Agent RPC CLI (no MCP required)
+## Agent RPC
 
-When MCP is available, coterie still injects the `nvim_agent` MCP server as before. If a harness or organization blocks third-party MCP servers (for example Cursor orgs), agents can use the same `nvim_agent` operations over the local Neovim RPC socket with `bin/nvim-agent-rpc`. The CLI calls `require("acp_mcp").handle_acp_message("tools/call", ...)`, so it goes through the same `acp.mcp_tool` registry controllers rather than duplicating tool logic.
+Coterie gives each harness the parent Neovim socket in `$NVIM` and its own caller token in `$COTERIE_SESSION_TOKEN`. The token identifies the sender for replies and the `(you)` marker in agent listings. Anyone with socket access can run Lua in that Neovim instance.
 
-Coterie sets these variables explicitly on each spawned ACP harness job (`jobstart(..., { env = ... })`):
+Run this from a harness shell to list live agents. Change `tool` and `args` to make another request.
 
-| Variable | Meaning |
+```bash
+nvim -l - <<'LUA'
+local tool, args = "list_agents", {}
+local ch = vim.fn.sockconnect("pipe", assert(vim.env.NVIM), { rpc = true })
+local result = vim.rpcrequest(ch, "nvim_exec_lua", 'return require("acp_rpc").call_tool(...)',
+    { tool, args, assert(vim.env.COTERIE_SESSION_TOKEN) })
+local id = result.id
+while result.status == "pending" do
+    vim.wait(200)
+    result = vim.rpcrequest(ch, "nvim_exec_lua", 'return require("acp_rpc").poll(...)', { id })
+end
+vim.fn.chanclose(ch)
+if result.isError then error(result.text, 0) end
+io.stdout:write(result.text, "\n")
+LUA
+```
+
+| Tool | Example Lua arguments |
 | --- | --- |
-| `COTERIE_RPC_CLI` | Absolute path to this repo's `bin/nvim-agent-rpc` launcher |
-| `COTERIE_RPC_SOCKET` | Neovim listen address (Unix socket; also set as `NVIM`) |
-| `COTERIE_SESSION_TOKEN` | Calling session's ACP token (identifies the caller and attaches `[from ...]`) |
-| `COTERIE_SESSION_ADDRESS` | Calling session's name if named, otherwise its token |
+| `list_agents` | `{}` |
+| `list_harnesses` | `{}` |
+| `launch_agent_ui` | `{ name = "reviewer", harness = "codex", prompt = "Review the diff" }` |
+| `set_agent_model` | `{ name = "reviewer", model = "small" }` |
+| `send_agent` | `{ name = "reviewer", message = "Focus on the queue" }` |
+| `ask_agent` | `{ name = "reviewer", message = "What did you find?", timeout_seconds = 120 }` |
+| `wait_agent` | `{ names = { "reviewer", "writer" }, any = true, timeout_seconds = 120 }` |
+| `read_agent` | `{ name = "reviewer", all = true }` |
+| `stop_agent` | `{ name = "reviewer" }` |
 
-The CLI reads those environment variables by default, so inside a coterie session no flags are needed:
+Choose a configured harness from `list_harnesses`. Launch accepts optional `cwd`, `model`, `effort` and `prompt` fields. You can request a model change mid-turn. The harness decides when it takes effect.
 
-```bash
-"$COTERIE_RPC_CLI" harnesses
-"$COTERIE_RPC_CLI" launch reviewer --harness mock --model mock-large --effort high --prompt "Review the diff"
-"$COTERIE_RPC_CLI" set-model reviewer mock-small
-"$COTERIE_RPC_CLI" ask reviewer "What did you find?"
-"$COTERIE_RPC_CLI" send reviewer "Now check the tests"
-"$COTERIE_RPC_CLI" wait reviewer --timeout 120
-"$COTERIE_RPC_CLI" read reviewer --all
-"$COTERIE_RPC_CLI" list
-"$COTERIE_RPC_CLI" stop reviewer
-```
+Address an existing session by name, session ID or token. `send_agent` returns immediately after sending, steering or queuing the message. `ask_agent` waits for the reply. `wait_agent` waits for all other named workers by default. Set `any = true` to return when one is idle. Both waits default to 600 seconds. `read_agent` returns the latest reply unless you request the full transcript with `all = true`.
 
-The CLI output is the same text returned by the MCP tools. It exits non-zero when a tool reports `isError`. Use `--json` for `{ "isError": bool, "text": string }`, `--stdin` / `--message-file` / `--prompt-file` for multi-line text, and `--socket` / `--token` to override the environment. Run `"$COTERIE_RPC_CLI" --help` for the full list.
-
-`send` and `ask` use the same steering and queue behavior as the chat buffer. `send` returns immediately and reports whether the message was sent, is being steered, or was queued. `ask` waits for the turn that receives the message to finish. `launch` reports whether the worker started in a split or a hidden buffer, and `wait` waits for workers to become idle.
-
-`set-model NAME MODEL` and the MCP tool `set_agent_model` (with `name` and `model`) match a model name or ID against the target's advertised ACP choices. Both send the request immediately, including during an active turn, and keep the existing session. The harness decides when to switch. A confirmed setting can still apply only to the next turn.
-
-The CLI waits up to 15 seconds for the harness. It reports whether the harness confirmed the model or accepted the request without confirmation. Unsupported, rejected, and timed-out requests return errors. The synchronous MCP stdio bridge can report only local validation errors or an unconfirmed request.
-
-From a shell outside the spawned job, pass `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` (or `--socket` and `--token`):
-
-```bash
-COTERIE_RPC_SOCKET=/tmp/coterie-verify/demo/nvim.sock \
-COTERIE_SESSION_TOKEN=6cbfff7aba70 \
-bin/nvim-agent-rpc list
-```
-
-Discovery: an agent can find the launcher through `COTERIE_RPC_CLI` in its environment and list the commands with `"$COTERIE_RPC_CLI" --help`; coterie does not inject extra delegation prompt text for the RPC path. The suggested `nvim-agent` skill update is:
-
-```markdown
-If the `nvim_agent` MCP tools are not in your tool list and `COTERIE_RPC_CLI` is set, use that CLI over Neovim RPC:
-
-- `"$COTERIE_RPC_CLI" harnesses`
-- `"$COTERIE_RPC_CLI" launch NAME --harness H [--model M] [--effort E] [--cwd D] [--prompt TEXT]`
-- `"$COTERIE_RPC_CLI" set-model NAME MODEL`
-- `"$COTERIE_RPC_CLI" send NAME MESSAGE`
-- `"$COTERIE_RPC_CLI" ask NAME MESSAGE [--timeout SECONDS]`
-- `"$COTERIE_RPC_CLI" wait [NAME...] [--any] [--timeout SECONDS]`
-- `"$COTERIE_RPC_CLI" read NAME [--all]`
-- `"$COTERIE_RPC_CLI" list`
-- `"$COTERIE_RPC_CLI" stop NAME`
-
-The CLI reads `COTERIE_RPC_SOCKET` and `COTERIE_SESSION_TOKEN` from the environment automatically, so the calling session identity is attached. Run `"$COTERIE_RPC_CLI" --help` for options.
-```
-
-Security and lifecycle: the server uses only Neovim's local listen address (a per-user Unix socket, started on demand if `v:servername` is empty; no TCP listener is added). Each spawned job gets only its own session token; the token only resolves the caller's existing ACP session for identity and does not grant broader control than local RPC access already provides. The CLI closes its channel after each request. Pending tool results are held in memory with a 5-minute TTL cleanup after completion, and existing `VimLeavePre`/session cleanup still stops agents and the MCP HTTP listener.
+`call_tool` returns a completed result with `text` and `isError`, or a pending request ID. Polling consumes the completed result. Unread results expire five minutes after completion.
