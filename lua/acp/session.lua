@@ -2456,7 +2456,7 @@ local function new_session(on_wipe, on_sessions)
         return not caps or (caps.promptCapabilities and caps.promptCapabilities.image)
     end
 
-    submit_prompt = function(saved_view)
+    submit_prompt = function(saved_view, force)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
         local start, finish = draft_range(buf)
@@ -2464,7 +2464,10 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if not text:match "%S" and #state.attachments == 0 then return end
         local attachments = state.attachments
+        -- An idle send starts a turn immediately. Never cancel that new turn.
+        local interrupt = force and state.turn == "running"
         if M.ask(text, attachments) then
+            if interrupt then M.cancel() end
             clear_draft()
             if saved_view then M.render(saved_view) end
         end
@@ -5062,7 +5065,7 @@ local function new_session(on_wipe, on_sessions)
         return M.set_config_option(option_id(opt), choices[next_idx].value)
     end
 
-    function M.submit_message(text, attachments)
+    function M.submit_message(text, attachments, opts)
         if state.switching then
             vim.notify("ACP: wait for the harness switch before sending", vim.log.levels.WARN)
             return nil
@@ -5085,11 +5088,9 @@ local function new_session(on_wipe, on_sessions)
         text = text or ""
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
         local item = { text = text, attachments = attachments }
-        local steer = state.turn == "running" and state.steering_supported
-        if steer then
-            local front = state.prompt_queue[1]
-            if front and front.steer_state == nil then steer = false end
-        end
+        -- Only agent RPC opts into steering. Never bypass a queued draft.
+        local steer = opts and opts.steer and state.turn == "running" and state.steering_supported
+            and (#state.prompt_queue == 0 or steering.is_pending(state.prompt_queue[#state.prompt_queue]))
         if steer then item.steer_state = "pending" end
         table.insert(state.prompt_queue, item)
         if steer then
@@ -5700,7 +5701,7 @@ local function new_session(on_wipe, on_sessions)
                 elseif question_at_cursor() then
                     submit_question(question_at_cursor(), saved_view)
                 else
-                    submit_prompt(saved_view)
+                    submit_prompt(saved_view, vim.v.cmdbang == 1)
                 end
             end,
         })

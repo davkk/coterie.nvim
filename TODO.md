@@ -2,7 +2,7 @@
 
 - [x] figure out other way to spawn /nvim-agent than via mcp. as my team org disallows 3rd party mcps in cursor so it cannot load the one we are supplying as part of acp connection. We discussed doing the RPC approach like nvimctl previously did, avoiding MCP entirely
 - [x] support question asking from agent
-- [x] message queue uses ACP steering by default for messages sent while a turn is active when the agent advertises `agentCapabilities._meta.steering.supported` (`_session/steering`), with queue fallback when unsupported, errored, or `promptRequired`/`noRunningTurn`; winbar shows `N steer` / `N queue`.
+- [x] Queue chat drafts with `:w`, queue and interrupt with `:w!`, and interrupt without submitting the draft with Ctrl-C. Keep ACP steering for agent RPC messages.
 
 ---
 

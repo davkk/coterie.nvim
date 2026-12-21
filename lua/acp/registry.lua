@@ -618,7 +618,7 @@ function M.agent_tool(name, args, ctx, respond)
             return tool_result("message must be a non-empty string.", true)
         end
         local message = agent_message_text(caller_info, target_info, args.message)
-        local item = controller.submit_message(message)
+        local item = controller.submit_message(message, nil, { steer = true })
         if not item then
             return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true)
         end
