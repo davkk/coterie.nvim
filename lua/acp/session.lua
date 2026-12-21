@@ -2945,8 +2945,31 @@ local function new_session(on_wipe, on_sessions)
                     end
                     return ""
                 end
+                local queued_card = card_row_under_cursor(ui.image_cards)
+                local item = queued_card and queued_card.queue_item
+                if item then
+                    local removed
+                    for i, att in ipairs(item.attachments or {}) do
+                        if att == queued_card.att then
+                            table.remove(item.attachments, i)
+                            drop_pending_image(att)
+                            removed = i
+                            break
+                        end
+                    end
+                    if removed then
+                        local edit = state.inline_edit
+                        if edit and edit.queue_item == item and edit.attachments and edit.attachments[removed] then
+                            table.remove(edit.attachments, removed)
+                        end
+                        vim.schedule(function()
+                            if not closed then M.render() end
+                        end)
+                        return ""
+                    end
+                end
                 return key
-            end, vim.tbl_extend("force", expr, { desc = "acp: remove pending image" }))
+            end, vim.tbl_extend("force", expr, { desc = "acp: remove pending or queued image" }))
         end
         vim.keymap.set({ "n", "i" }, "<C-c>", function()
             local question_mgr = state._question_manager
@@ -3348,7 +3371,7 @@ local function new_session(on_wipe, on_sessions)
                 add("message", part.message, first).fold = key == "compaction"
             elseif part.cards or key == "attachment" then
                 local cards = part.cards or {}
-                add(key == "attachment" and "attachment" or "cards", cards, first)
+                add(key == "attachment" and not part.queue and "attachment" or "cards", cards, first)
                 for _, card in ipairs(cards) do
                     card.card = true
                     ui.image_cards[#ui.image_cards + 1] = card

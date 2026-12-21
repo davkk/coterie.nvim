@@ -781,10 +781,14 @@ function M.render_lines(env)
         queue_parts[#queue_parts + 1] = { key = item, lines = lines, queue = true, gap = false }
         local fallback_text, card_text, entries = attachment_parts(item.attachments)
         if fallback_text then
-            queue_parts[#queue_parts + 1] = { key = "attachment", text = fallback_text, gap = false }
+            queue_parts[#queue_parts + 1] = { key = "attachment", text = fallback_text, gap = false, queue = true }
         end
         if card_text then
-            queue_parts[#queue_parts + 1] = { key = "attachment", text = card_text, cards = entries, gap = false }
+            for _, entry in ipairs(entries or {}) do
+                entry.queue_item = item
+            end
+            queue_parts[#queue_parts + 1] =
+                { key = "attachment", text = card_text, cards = entries, gap = false, queue = true }
         end
     end
     local pending_lines = {}
