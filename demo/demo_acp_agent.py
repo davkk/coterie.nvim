@@ -208,7 +208,7 @@ def scenario_retry(session_id, prompt_text):
         "Implemented **retry with backoff** in `lua/http.lua`.\n\n"
         "- Added `retry(fn, opts)` with exponential backoff and jitter\n"
         "- Wired it into `client.request` for 429 and 5xx responses\n"
-        "- Added tests in `tests/http_spec.lua` — **42 passed**\n\n"
+        "- Added tests in `tests/http_spec.lua`: **42 passed**\n\n"
         "```lua\n"
         "local res = retry(function()\n"
         "  return client.request(url)\n"
@@ -275,7 +275,7 @@ def scenario_tests(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        5200,
+        6500,
         result="45 passed in 0.91s",
     )
     stream_text(

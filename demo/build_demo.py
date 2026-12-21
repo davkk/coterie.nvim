@@ -2,14 +2,19 @@
 """Record and compose the coterie.nvim README demo GIF.
 
 The terminal part is recorded from a real Neovim TUI by VHS, driven by the
-deterministic ACP agent in demo/demo_acp_agent.py. The title cards, scene
-labels, and captions are composed around the recording with Pillow + ffmpeg.
+deterministic ACP agent in demo/demo_acp_agent.py. An arcade monochrome frame,
+scene labels, and commentary captions are composed around the recording with
+Pillow + ffmpeg.
 
 Usage (from the repository root):
     python3 demo/build_demo.py
 
-Requirements: Neovim, VHS, ffmpeg/ffprobe, Pillow, numpy, the Cantarell and
-Iosevka fonts (resolved through fontconfig).
+Requirements: Neovim, VHS, ffmpeg/ffprobe, Pillow, numpy. The arcade fonts in
+demo/fonts/ are vendored (Press Start 2P, Silkscreen, VT323; SIL OFL).
+
+Builds are cached automatically: the VHS terminal recording is reused when the
+tape and demo agent have not changed, and unchanged outputs return immediately.
+Pass --fresh to force a full re-record and re-encode.
 
 Outputs:
     assets/coterie-demo.gif
@@ -18,10 +23,14 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import os
+import random
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
@@ -30,54 +39,33 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path(os.environ.get("COTERIE_DEMO_WORK", "/tmp/opencode/coterie-demo"))
 ASSETS = ROOT / "assets"
+FONT_DIR = ROOT / "demo" / "fonts"
 
 W, H = 1280, 800
 TERM_W, TERM_H = 1200, 590
 TERM_X, TERM_Y = 40, 92
 CARD_TOP, CARD_BOTTOM = 64, 682
 PANEL_X, PANEL_W = 40, 1200
-PANEL_TOP, PANEL_BOTTOM = 696, 784
-INTRO_SECONDS = 4.0
-OUTRO_SECONDS = 4.6
+PANEL_TOP, PANEL_BOTTOM = 692, 790
+INTRO_SECONDS = 4.2
 XFADE = 0.5
 
-# Catppuccin Mocha
-BASE = "#1e1e2e"
-CRUST = "#11111b"
-MANTLE = "#181825"
-SURFACE0 = "#313244"
-SURFACE1 = "#45475a"
-SURFACE2 = "#585b70"
-OVERLAY1 = "#7f849c"
-SUBTEXT0 = "#a6adc8"
-TEXT = "#cdd6f4"
-BLUE = "#89b4fa"
-GREEN = "#a6e3a1"
-YELLOW = "#f9e2af"
-RED = "#f38ba8"
-MAUVE = "#cba6f7"
+# Arcade monochrome phosphor palette: one green hue, plus off-white and black.
+INK = "#050a07"
+INK_SOFT = "#07110b"
+PANEL_BG = "#08130d"
+GRID_DIM = "#143322"
+PHOSPHOR_DARK = "#1f4a33"
+PHOSPHOR_DIM = "#4f9e68"
+PHOSPHOR_MID = "#7bd695"
+PHOSPHOR = "#9dff8a"
+PHOSPHOR_PALE = "#e9ffe5"
+BORDER = "#3f8a5a"
 
-def resolve_font(query: str, fallback: str) -> str:
-    try:
-        path = subprocess.check_output(["fc-match", "-f", "%{file}", query], text=True).strip()
-        if path and Path(path).is_file():
-            return path
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return fallback
-
-
-FONT_CANTARELL = resolve_font(
-    "Cantarell:style=Regular", "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Regular.otf"
-)
-FONT_CANTARELL_BOLD = resolve_font(
-    "Cantarell:bold", "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Bold.otf"
-)
-FONT_CANTARELL_XBOLD = resolve_font(
-    "Cantarell:extrabold", "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-ExtraBold.otf"
-)
-FONT_IOSEVKA = resolve_font("Iosevka:style=Regular", "/home/davkk/.local/share/fonts/Iosevka/Iosevka-Regular.ttf")
-FONT_IOSEVKA_BOLD = resolve_font("Iosevka:bold", "/home/davkk/.local/share/fonts/Iosevka/Iosevka-Bold.ttf")
+FONT_PIXEL_BOLD = str(FONT_DIR / "Silkscreen-Bold.ttf")
+FONT_PIXEL = str(FONT_DIR / "Silkscreen-Regular.ttf")
+FONT_HUD = str(FONT_DIR / "PressStart2P-Regular.ttf")
+FONT_BODY = str(FONT_DIR / "VT323-Regular.ttf")
 
 
 def font(path: str, size: int) -> ImageFont.FreeTypeFont:
@@ -153,105 +141,105 @@ def build_tape(times: dict[str, float]) -> Tape:
 
     # The recording clock starts here.
     tape.t = 0.0
-    tape.sleep(0.5)
-    tape.cmd(":Acp forge", 8)
-    tape.sleep(1.1)
-    tape.sleep(0.35)
+    tape.sleep(0.8)
+    tape.cmd(":Acp forge", 10)
+    tape.sleep(1.6)
+    tape.sleep(0.6)
     tape.mark("open_done", times)
 
     # Scene 1: plain buffer, send, streamed reply, inline diff.
     tape.press("i")
-    tape.type_text("Add a retry helper to lua/http.lua and wire it into the client.", 15)
+    tape.type_text("Add a retry helper to lua/http.lua and wire it into the client.", 28)
     tape.key("Escape")
-    tape.sleep(0.25)
-    tape.cmd(":w", 20)
+    tape.sleep(0.45)
+    tape.cmd(":w", 25)
     tape.mark("send_1", times)
-    tape.sleep(5.0)
-    tape.sleep(0.8)
+    tape.sleep(6.6)
+    tape.sleep(1.2)
     tape.mark("reply_1", times)
 
-    tape.cmd(":Acp diffs on", 8)
-    tape.sleep(1.0)
+    tape.cmd(":Acp diffs on", 10)
+    tape.sleep(1.3)
     tape.mark("diff_on", times)
-    tape.sleep(2.5)
-    tape.cmd(":Acp diffs off", 8)
-    tape.sleep(0.9)
+    tape.sleep(4.0)
+    tape.cmd(":Acp diffs off", 10)
+    tape.sleep(1.4)
     tape.mark("diff_off", times)
 
     # Scene 2: inline question, answered in place, queued follow-up.
     tape.press("G")
     tape.press("i")
-    tape.type_text("Add tests for the retry helper.", 15)
+    tape.type_text("Add tests for the retry helper.", 28)
     tape.key("Escape")
-    tape.sleep(0.2)
-    tape.cmd(":w", 20)
+    tape.sleep(0.35)
+    tape.cmd(":w", 25)
     tape.mark("tests_sent", times)
-    tape.sleep(1.6)
+    tape.sleep(2.2)
     tape.mark("question", times)
-    tape.sleep(1.7)
+    tape.sleep(3.0)
     tape.press("i")
-    tape.type_text("4", 30)
+    tape.type_text("4", 40)
     tape.key("Escape")
-    tape.sleep(0.2)
-    tape.cmd(":w", 20)
+    tape.sleep(0.35)
+    tape.cmd(":w", 25)
     tape.mark("answer_sent", times)
-    tape.sleep(0.9)
+    tape.sleep(1.6)
 
     tape.press("G")
     tape.press("i")
-    tape.type_text("Also add a changelog entry.", 15)
+    tape.type_text("Also add a changelog entry.", 28)
     tape.key("Escape")
-    tape.sleep(0.2)
-    tape.cmd(":w", 20)
+    tape.sleep(0.35)
+    tape.cmd(":w", 25)
     tape.mark("queue_sent", times)
-    tape.sleep(0.8)
-    tape.sleep(2.4)
-    tape.sleep(1.2)
+    tape.sleep(1.0)
+    tape.sleep(2.8)
     tape.sleep(2.2)
+    tape.sleep(2.4)
     tape.press("G")
-    tape.sleep(1.7)
+    tape.sleep(2.6)
     tape.mark("queue_done", times)
 
     # Scene 3: search, edit an earlier message, rewind and resend.
-    tape.type_text("?Also add", 18)
+    tape.type_text("?Also add", 30)
     tape.key("Enter")
-    tape.sleep(1.3)
+    tape.sleep(2.2)
     tape.mark("search_done", times)
     tape.press("A")
-    tape.sleep(0.25)
-    tape.type_text(" Mention the retry default.", 15)
-    tape.sleep(0.3)
+    tape.sleep(0.4)
+    tape.type_text(" Mention the retry default.", 26)
+    tape.sleep(0.5)
     tape.key("Escape")
-    tape.sleep(1.5)
+    tape.sleep(2.4)
     tape.mark("edit_done", times)
-    tape.cmd(":w", 20)
+    tape.cmd(":w", 25)
     tape.mark("rewind_sent", times)
-    tape.sleep(0.7)
-    tape.sleep(2.5)
-    tape.sleep(1.4)
+    tape.sleep(1.0)
+    tape.sleep(3.2)
+    tape.sleep(2.2)
     tape.mark("rewind_done", times)
 
     # Scene 4: model, effort, then a different harness; same thread.
-    tape.cmd(":Acp model forge-pro", 6)
-    tape.sleep(1.25)
-    tape.cmd(":Acp effort high", 6)
-    tape.sleep(1.25)
-    tape.sleep(0.9)
-    tape.mark("model_done", times)
-    tape.cmd(":Acp harness atlas", 6)
+    tape.cmd(":Acp model forge-pro", 10)
     tape.sleep(2.0)
-    tape.sleep(1.5)
+    tape.cmd(":Acp effort high", 10)
+    tape.sleep(2.0)
+    tape.sleep(1.4)
+    tape.mark("model_done", times)
+    tape.cmd(":Acp harness atlas", 10)
+    tape.sleep(2.8)
+    tape.sleep(2.2)
     tape.mark("harness_done", times)
     tape.press("G")
     tape.press("i")
-    tape.type_text("Summarize what changed.", 15)
+    tape.type_text("Summarize what changed.", 28)
     tape.key("Escape")
-    tape.sleep(0.25)
-    tape.cmd(":w", 20)
+    tape.sleep(0.4)
+    tape.cmd(":w", 25)
     tape.mark("summary_sent", times)
-    tape.sleep(2.5)
+    tape.sleep(3.2)
     tape.press("G")
-    tape.sleep(2.6)
+    tape.sleep(3.8)
     tape.mark("end", times)
     return tape
 
@@ -260,129 +248,178 @@ def build_tape(times: dict[str, float]) -> Tape:
 # Overlay rendering
 
 
+SPRITES = [
+    [
+        "..XXXX..",
+        ".XXXXXX.",
+        "XX.XX.XX",
+        "XXXXXXXX",
+        ".XX..XX.",
+        "..X..X..",
+        ".X.XX.X.",
+        "X.X..X.X",
+    ],
+    [
+        "..X..X..",
+        "...XX...",
+        ".XXXXXX.",
+        "XX.XX.XX",
+        "XXXXXXXX",
+        "..XXXX..",
+        ".XX..XX.",
+        "XX....XX",
+    ],
+    [
+        "...XX...",
+        "..XXXX..",
+        ".XXXXXX.",
+        "XX.XX.XX",
+        "XXXXXXXX",
+        "..X..X..",
+        ".X.XX.X.",
+        "X.X..X.X",
+    ],
+]
+
+
+def draw_sprite(
+    d: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    pattern: list[str],
+    scale: int,
+    fill: str,
+    alpha: int = 255,
+) -> None:
+    color = hex_rgb(fill, alpha)
+    for row, line in enumerate(pattern):
+        for col, ch in enumerate(line):
+            if ch == "X":
+                d.rectangle(
+                    [x + col * scale, y + row * scale, x + (col + 1) * scale - 1, y + (row + 1) * scale - 1],
+                    fill=color,
+                )
+
+
+def add_scanlines(img: Image.Image, alpha: int = 26, step: int = 4) -> Image.Image:
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    for y in range(1, img.size[1], step):
+        d.line([(0, y), (img.size[0], y)], fill=(0, 0, 0, alpha))
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
+
 def make_background() -> Image.Image:
-    img = Image.new("RGB", (W, H), CRUST)
+    img = Image.new("RGB", (W, H), INK)
     draw = ImageDraw.Draw(img)
-    top = (16, 16, 26)
-    bottom = (24, 24, 37)
+    top = (4, 9, 6)
+    bottom = (7, 17, 12)
     for y in range(H):
         f = y / (H - 1)
         color = tuple(int(top[i] + (bottom[i] - top[i]) * f) for i in range(3))
         draw.line([(0, y), (W, y)], fill=color)
 
-    def glow(cx: int, cy: int, rx: int, ry: int, color: str, alpha: int) -> None:
+    def glow(cx: int, cy: int, rx: int, ry: int, color: str, alpha: int, blur: int) -> None:
         layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=hex_rgb(color, alpha))
-        layer = layer.filter(ImageFilter.GaussianBlur(130))
+        layer = layer.filter(ImageFilter.GaussianBlur(blur))
         img.paste(Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB"))
 
-    glow(-80, -140, 460, 330, BLUE, 46)
-    glow(1180, 730, 430, 300, MAUVE, 34)
-    glow(1050, 20, 300, 180, GREEN, 14)
+    glow(640, 360, 560, 360, "#1e6a48", 78, 170)
+    glow(80, 50, 270, 190, "#2bd67b", 30, 120)
+    glow(1210, 760, 280, 190, "#2bd67b", 26, 120)
 
-    # A very faint dot grid gives the empty space some texture.
-    dots = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    dd = ImageDraw.Draw(dots)
-    for y in range(20, H, 32):
-        for x in range(20, W, 32):
-            dd.point((x, y), fill=(205, 214, 244, 14))
-    img = Image.alpha_composite(img.convert("RGBA"), dots).convert("RGB")
-    return img
-
-
-def rounded_mask(size: tuple[int, int], box: tuple[int, int, int, int], radius: int) -> Image.Image:
-    mask = Image.new("L", size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius, fill=255)
-    return mask
+    # Pixel starfield: tiny squares and plus-shaped glints in the phosphor hue.
+    rng = random.Random(1978)
+    stars = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(stars)
+    for _ in range(96):
+        x = rng.randrange(8, W - 8)
+        y = rng.randrange(6, H - 8)
+        size = rng.choice([2, 2, 3, 4])
+        color = rng.choice([PHOSPHOR_DIM, PHOSPHOR_MID, "#2b6b4a"])
+        alpha = rng.randrange(70, 195)
+        sd.rectangle([x, y, x + size - 1, y + size - 1], fill=hex_rgb(color, alpha))
+        if rng.random() < 0.22:
+            sd.rectangle([x - 3, y + size // 2, x + size + 2, y + size // 2], fill=hex_rgb(color, alpha // 2))
+            sd.rectangle([x + size // 2, y - 3, x + size // 2, y + size + 2], fill=hex_rgb(color, alpha // 2))
+    img = Image.alpha_composite(img.convert("RGBA"), stars).convert("RGB")
+    return add_scanlines(img, alpha=24, step=4)
 
 
 def add_card_shadow(base: Image.Image) -> Image.Image:
-    """Put the terminal card's shadow behind the terminal, not over it."""
-    img = base.convert("RGBA")
-    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle(
-        [TERM_X + 2, CARD_TOP + 10, TERM_X + TERM_W + 2, CARD_BOTTOM + 10],
-        radius=12,
-        fill=(0, 0, 0, 150),
+    """Hard pixel-step shadow behind the arcade monitor card."""
+    img = base.copy().convert("RGBA")
+    d = ImageDraw.Draw(img)
+    off = 10
+    d.rectangle(
+        [TERM_X + off, CARD_TOP + off, TERM_X + TERM_W + off, CARD_BOTTOM + off],
+        fill="#020604",
     )
-    shadow = shadow.filter(ImageFilter.GaussianBlur(18))
-    img.alpha_composite(shadow)
     return img.convert("RGB")
 
 
 def make_frame(base: Image.Image) -> Image.Image:
     frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-
-    # Chrome bar with rounded top corners only.
-    chrome = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    cd = ImageDraw.Draw(chrome)
-    cd.rounded_rectangle([TERM_X, CARD_TOP, TERM_X + TERM_W, CARD_TOP + 48], radius=10, fill=MANTLE)
-    chrome = chrome.crop((0, 0, W, CARD_TOP + 28))
-    chrome_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    chrome_full.paste(chrome, (0, 0))
-    frame.alpha_composite(chrome_full)
-
     d = ImageDraw.Draw(frame)
-    d.line([(TERM_X, TERM_Y - 1), (TERM_X + TERM_W, TERM_Y - 1)], fill=SURFACE0, width=1)
-    for i, color in enumerate([RED, YELLOW, GREEN]):
-        cx = TERM_X + 18 + i * 18
-        cy = CARD_TOP + 14
-        d.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=color)
 
-    title_font = font(FONT_IOSEVKA, 12)
-    d.text((TERM_X + 74, CARD_TOP + 9), "nvim", font=title_font, fill=OVERLAY1)
-    d.text((TERM_X + 106, CARD_TOP + 9), "/", font=title_font, fill=SURFACE2)
-    d.text((TERM_X + 120, CARD_TOP + 9), "coterie.nvim", font=title_font, fill=SUBTEXT0)
+    # Plain pixel wordmark in the top bar.
+    brand_font = font(FONT_PIXEL_BOLD, 24)
+    d.text((40, 42), "coterie.nvim", font=brand_font, fill=PHOSPHOR_PALE, anchor="ls")
 
-    # Plain brand text in the header.
-    brand_font = font(FONT_CANTARELL_BOLD, 24)
-    d.text((40, 41), "coterie.nvim", font=brand_font, fill=TEXT, anchor="ls")
+    # Arcade monitor chrome strip.
+    d.rectangle([TERM_X, CARD_TOP, TERM_X + TERM_W, TERM_Y], fill="#0a1710")
+    for y in range(CARD_TOP + 3, TERM_Y, 4):
+        d.line([(TERM_X + 2, y), (TERM_X + TERM_W - 2, y)], fill=(0, 0, 0, 44))
+    d.rectangle([TERM_X + 12, CARD_TOP + 7, TERM_X + 46, CARD_TOP + 21], fill=PHOSPHOR)
+    d.text((TERM_X + 29, CARD_TOP + 14), "P1", font=font(FONT_HUD, 8), fill=INK, anchor="mm")
+    hud_font = font(FONT_PIXEL, 12)
+    x = TERM_X + 58
+    for seg, color in [("NVIM", PHOSPHOR_PALE), (" // ", PHOSPHOR_DIM), ("COTERIE.NVIM", PHOSPHOR_MID)]:
+        d.text((x, CARD_TOP + 19), seg, font=hud_font, fill=color, anchor="ls")
+        x += d.textlength(seg, font=hud_font)
+    d.text((TERM_X + TERM_W - 14, CARD_TOP + 19), "CRT-80", font=hud_font, fill=PHOSPHOR_DIM, anchor="rs")
 
-    # Round the terminal card's bottom corners and draw its border.
-    mask = rounded_mask((W, H), (TERM_X, CARD_TOP, TERM_X + TERM_W, CARD_BOTTOM), 10)
-    base_px = base.load()
-    frame_px = frame.load()
-    for y in range(CARD_BOTTOM - 11, CARD_BOTTOM + 1):
-        for x in list(range(TERM_X - 2, TERM_X + 14)) + list(range(TERM_X + TERM_W - 14, TERM_X + TERM_W + 3)):
-            if 0 <= x < W and mask.getpixel((x, y)) == 0:
-                r, g, b = base_px[x, y]
-                frame_px[x, y] = (r, g, b, 255)
-    d = ImageDraw.Draw(frame)
-    d.rounded_rectangle(
-        [TERM_X - 1, CARD_TOP - 1, TERM_X + TERM_W, CARD_BOTTOM],
-        radius=11,
-        outline=SURFACE0,
-        width=1,
-    )
+    # Monitor border and pixel-step accent.
+    d.rectangle([TERM_X - 2, CARD_TOP - 2, TERM_X + TERM_W + 1, CARD_BOTTOM + 1], outline=BORDER, width=2)
+    d.line([(TERM_X, TERM_Y - 1), (TERM_X + TERM_W, TERM_Y - 1)], fill=BORDER, width=1)
+    for cx, cy in [(TERM_X - 2, CARD_TOP - 2), (TERM_X + TERM_W + 1, CARD_TOP - 2)]:
+        d.rectangle([cx - 2, cy - 2, cx + 2, cy + 2], fill=PHOSPHOR)
 
-    # Commentary subtitle panel below the terminal card.
-    d.rounded_rectangle(
-        [PANEL_X, PANEL_TOP, PANEL_X + PANEL_W, PANEL_BOTTOM],
-        radius=12,
-        fill=MANTLE,
-        outline=SURFACE0,
-        width=1,
-    )
+    # Commentary panel.
+    panel = [PANEL_X, PANEL_TOP, PANEL_X + PANEL_W, PANEL_BOTTOM]
+    d.rectangle(panel, fill=PANEL_BG)
+    for y in range(PANEL_TOP + 3, PANEL_BOTTOM, 4):
+        d.line([(PANEL_X + 2, y), (PANEL_X + PANEL_W - 2, y)], fill=(0, 0, 0, 48))
+    d.rectangle(panel, outline=BORDER, width=2)
+    d.rectangle([PANEL_X + 5, PANEL_TOP + 5, PANEL_X + PANEL_W - 5, PANEL_BOTTOM - 5], outline=GRID_DIM, width=1)
+    d.text((PANEL_X + 24, PANEL_TOP + 23), "> COMMENTARY", font=font(FONT_HUD, 10), fill=PHOSPHOR_MID, anchor="ls")
+
+    # A little coterie of pixel agents on the right edge of the panel.
+    sprite_x = PANEL_X + PANEL_W - 102
+    for index, color in enumerate([PHOSPHOR_DIM, PHOSPHOR, PHOSPHOR_DIM]):
+        draw_sprite(d, sprite_x + index * 26, PANEL_TOP + 46, SPRITES[index % len(SPRITES)], 2, color)
     return frame
 
 
 def draw_scene_label(scene: dict) -> Image.Image:
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    num_font = font(FONT_IOSEVKA_BOLD, 14)
-    name_font = font(FONT_CANTARELL_BOLD, 17)
+    fnt = font(FONT_HUD, 10)
     right = TERM_X + TERM_W
-    baseline = 41
-    name = scene["name"]
-    num = scene["num"]
-    name_w = d.textlength(name, font=name_font)
-    d.text((right, baseline), name, font=name_font, fill=TEXT, anchor="rs")
-    sep = "  ·  "
-    sep_font = font(FONT_CANTARELL_BOLD, 17)
-    sep_w = d.textlength(sep, font=sep_font)
-    d.text((right - name_w - sep_w, baseline), sep, font=sep_font, fill=SURFACE2, anchor="rs")
-    d.text((right - name_w - sep_w, baseline), num, font=num_font, fill=BLUE, anchor="rs")
+    baseline = 42
+    name = scene["name"].upper()
+    segments = [
+        (f"STAGE {scene['num']}", PHOSPHOR),
+        (" // ", PHOSPHOR_DIM),
+        (name, PHOSPHOR_PALE),
+    ]
+    widths = [d.textlength(text, font=fnt) for text, _ in segments]
+    x = right - sum(widths)
+    for (text, color), width in zip(segments, widths):
+        d.text((x, baseline), text, font=fnt, fill=color, anchor="ls")
+        x += width
     return img
 
 
@@ -394,70 +431,94 @@ def parse_rich(text: str) -> list[tuple[str, str]]:
     return parts
 
 
-def draw_rich_line(d: ImageDraw.ImageDraw, x: int, baseline: int, text: str, size: int = 18) -> None:
-    body_font = font(FONT_CANTARELL, size)
-    code_font = font(FONT_IOSEVKA, size - 2)
-    body_color = hex_rgb(TEXT)
-    code_color = hex_rgb(BLUE)
-    pill = hex_rgb(SURFACE0)
+def rich_width(d: ImageDraw.ImageDraw, text: str, size: int = 36) -> float:
+    body_font = font(FONT_BODY, size)
+    code_font = font(FONT_PIXEL_BOLD, 20)
+    send_font = font(FONT_PIXEL_BOLD, 22)
+    total = 0.0
+    for kind, chunk in parse_rich(text):
+        if kind == "body":
+            total += d.textlength(chunk, font=body_font)
+        elif chunk == ":w":
+            total += d.textlength(chunk, font=send_font) + 26
+        else:
+            total += d.textlength(chunk, font=code_font) + 20
+    return total
+
+
+def draw_rich_line(d: ImageDraw.ImageDraw, x: int, baseline: int, text: str, size: int = 36) -> None:
+    body_font = font(FONT_BODY, size)
+    code_font = font(FONT_PIXEL_BOLD, 20)
+    send_font = font(FONT_PIXEL_BOLD, 22)
     cx = x
     for kind, chunk in parse_rich(text):
         if kind == "body":
-            d.text((cx, baseline), chunk, font=body_font, fill=body_color, anchor="ls")
+            d.text((cx, baseline), chunk, font=body_font, fill=PHOSPHOR_PALE, anchor="ls")
             cx += d.textlength(chunk, font=body_font)
+        elif chunk == ":w":
+            # The send key gets the brightest, chunkiest keycap in the panel.
+            w = d.textlength(chunk, font=send_font)
+            d.rectangle([cx - 2, baseline - 28, cx + w + 16, baseline + 9], fill=PHOSPHOR_PALE)
+            d.rectangle([cx - 5, baseline - 31, cx + w + 19, baseline + 12], outline=PHOSPHOR, width=2)
+            d.text((cx + 7, baseline + 1), chunk, font=send_font, fill=INK, anchor="ls")
+            cx += w + 26
         else:
             w = d.textlength(chunk, font=code_font)
-            d.rounded_rectangle([cx - 5, baseline - size + 1, cx + w + 5, baseline + 6], radius=5, fill=pill)
-            d.text((cx, baseline), chunk, font=code_font, fill=code_color, anchor="ls")
-            cx += w + 12
+            d.rectangle([cx, baseline - 25, cx + w + 12, baseline + 6], fill=PHOSPHOR)
+            d.rectangle([cx - 3, baseline - 28, cx + w + 15, baseline + 9], outline=PHOSPHOR_DIM, width=1)
+            d.text((cx + 6, baseline), chunk, font=code_font, fill=INK, anchor="ls")
+            cx += w + 20
 
 
 def make_caption(text: str) -> Image.Image:
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    center_y = (PANEL_TOP + PANEL_BOTTOM) // 2
-    d.rounded_rectangle([PANEL_X + 26, center_y - 22, PANEL_X + 31, center_y + 22], radius=2, fill=BLUE)
-    draw_rich_line(d, PANEL_X + 48, center_y + 9, text, size=24)
+    draw_rich_line(d, PANEL_X + 24, PANEL_TOP + 76, text, size=36)
     return img
-
-
-def draw_wordmark_centered(d: ImageDraw.ImageDraw, center_x: int, baseline: int, size: int) -> None:
-    fnt = font(FONT_CANTARELL_XBOLD, size)
-    first, second = "coterie", ".nvim"
-    total = d.textlength(first + second, font=fnt)
-    x = center_x - total / 2
-    d.text((x, baseline), first, font=fnt, fill=TEXT, anchor="ls")
-    w = d.textlength(first, font=fnt)
-    d.text((x + w, baseline), second, font=fnt, fill=BLUE, anchor="ls")
 
 
 def make_intro(base: Image.Image) -> Image.Image:
     img = base.copy().convert("RGBA")
-    d = ImageDraw.Draw(img)
     cx = W // 2
-    d.rounded_rectangle([cx - 24, 322, cx + 24, 326], radius=2, fill=GREEN)
-    draw_wordmark_centered(d, cx, 428, 104)
+
+    # A row of little arcade agents: a coterie.
+    sprite_patterns = [SPRITES[0], SPRITES[1], SPRITES[2], SPRITES[1], SPRITES[0]]
+    sprite_colors = [PHOSPHOR_DIM, PHOSPHOR, PHOSPHOR_PALE, PHOSPHOR, PHOSPHOR_DIM]
+    sprite_w = 32
+    gap = 14
+    total_w = len(sprite_patterns) * sprite_w + (len(sprite_patterns) - 1) * gap
+    x0 = cx - total_w // 2
+    d = ImageDraw.Draw(img)
+    for index, (pattern, color) in enumerate(zip(sprite_patterns, sprite_colors)):
+        draw_sprite(d, x0 + index * (sprite_w + gap), 268, pattern, 4, color)
+
+    word_font = font(FONT_PIXEL_BOLD, 108)
+    first, second = "coterie", ".nvim"
+    total = d.textlength(first + second, font=word_font)
+    x = cx - total / 2
+    baseline = 452
+    first_w = d.textlength(first, font=word_font)
+
+    # Phosphor bloom behind the wordmark.
+    bloom = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bloom)
+    bd.text((x, baseline), first + second, font=word_font, fill=hex_rgb(PHOSPHOR, 175), anchor="ls")
+    bloom = bloom.filter(ImageFilter.GaussianBlur(14))
+    img = Image.alpha_composite(img, bloom)
+    d = ImageDraw.Draw(img)
+
+    # Hard pixel offset, then crisp phosphor lettering.
+    d.text((x + 7, baseline + 7), first + second, font=word_font, fill=PHOSPHOR_DARK, anchor="ls")
+    d.text((x, baseline), first, font=word_font, fill=PHOSPHOR_PALE, anchor="ls")
+    d.text((x + first_w, baseline), second, font=word_font, fill=PHOSPHOR, anchor="ls")
+
     d.text(
-        (cx, 490),
+        (cx, 532),
         "Chat with a coding agent in a plain Neovim buffer.",
-        font=font(FONT_CANTARELL, 31),
-        fill=SUBTEXT0,
+        font=font(FONT_BODY, 42),
+        fill="#b9efc2",
         anchor="ms",
     )
-    return img.convert("RGB")
-
-
-def make_outro(base: Image.Image) -> Image.Image:
-    img = base.copy().convert("RGBA")
-    d = ImageDraw.Draw(img)
-    cx = W // 2
-    draw_wordmark_centered(d, cx, 412, 100)
-    cmd_font = font(FONT_IOSEVKA_BOLD, 28)
-    cmd = ":Acp"
-    cmd_w = int(d.textlength(cmd, font=cmd_font))
-    pill_w = cmd_w + 44
-    d.rounded_rectangle([cx - pill_w // 2, 458, cx + pill_w // 2, 512], radius=14, fill=SURFACE0)
-    d.text((cx, 486), cmd, font=cmd_font, fill=GREEN, anchor="mm")
     return img.convert("RGB")
 
 
@@ -629,56 +690,57 @@ def analyze_terminal(path: Path) -> tuple[float, dict[str, float]]:
     return len(frames) / fps, events
 
 
-def compose_terminal(
-    terminal: Path,
-    duration: float,
+def compose_final(
+    intro_png: Path,
     base_png: Path,
+    terminal: Path,
     frame_png: Path,
+    term_duration: float,
     scenes: list[dict],
     captions: list[dict],
     out_path: Path,
 ) -> None:
+    """Build the final MP4 in one ffmpeg pass: overlays, intro xfade, fade-out."""
     inputs: list[str] = []
     filters: list[str] = []
     idx = 0
 
-    def add_image_input(path: Path) -> int:
+    def add_image_input(path: Path, seconds: float) -> int:
         nonlocal idx
-        inputs.extend(["-loop", "1", "-framerate", "30", "-t", f"{duration:.3f}", "-i", str(path)])
+        inputs.extend(["-loop", "1", "-framerate", "25", "-t", f"{seconds:.3f}", "-i", str(path)])
         i = idx
         idx += 1
         return i
 
-    bg = add_image_input(base_png)
+    intro = add_image_input(intro_png, INTRO_SECONDS)
+    bg = add_image_input(base_png, term_duration)
     inputs.extend(["-i", str(terminal)])
     term = idx
     idx += 1
-    frame = add_image_input(frame_png)
+    frame = add_image_input(frame_png, term_duration)
 
-    filters.append(f"[{bg}:v]format=rgba,trim=duration={duration:.3f},setpts=PTS-STARTPTS[bg]")
-    filters.append(f"[{term}:v]fps=30,format=rgba,setpts=PTS-STARTPTS[term]")
+    filters.append(f"[{intro}:v]fps=25,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[intro]")
+    filters.append(f"[{bg}:v]format=rgba,trim=duration={term_duration:.3f},setpts=PTS-STARTPTS[bg]")
+    filters.append(f"[{term}:v]fps=25,format=rgba,settb=AVTB,setpts=PTS-STARTPTS[term]")
     filters.append(f"[bg][term]overlay={TERM_X}:{TERM_Y}:shortest=1:format=auto[card]")
     filters.append(f"[card][{frame}:v]overlay=0:0:format=auto[withframe]")
     current = "withframe"
 
-    overlays: list[tuple[int, float, float, str]] = []
+    overlays: list[tuple[int, float, float]] = []
     for scene in scenes:
-        i = add_image_input(scene["png"])
-        overlays.append((i, scene["start"], scene["end"], scene["name"]))
+        overlays.append((add_image_input(scene["png"], term_duration), scene["start"], scene["end"]))
     for caption in captions:
-        i = add_image_input(caption["png"])
-        overlays.append((i, caption["start"], caption["end"], caption["name"]))
+        overlays.append((add_image_input(caption["png"], term_duration), caption["start"], caption["end"]))
 
-    for n, (i, start, end, _name) in enumerate(overlays):
+    for n, (i, start, end) in enumerate(overlays):
         start = max(0.0, start)
-        end = min(duration, end)
-        fade_in = min(0.18, max(0.0, (end - start) / 3))
-        fade_out = min(0.18, max(0.0, (end - start) / 3))
+        end = min(term_duration, end)
+        fade = min(0.18, max(0.0, (end - start) / 3))
         label = f"ov{n}"
         filters.append(
             f"[{i}:v]format=rgba,"
-            f"fade=t=in:st={start:.3f}:d={fade_in:.3f}:alpha=1,"
-            f"fade=t=out:st={max(start, end - fade_out):.3f}:d={fade_out:.3f}:alpha=1[{label}]"
+            f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+            f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1[{label}]"
         )
         next_label = f"mix{n}"
         filters.append(
@@ -687,8 +749,14 @@ def compose_terminal(
         )
         current = next_label
 
-    filters.append(f"[{current}]format=yuv420p[out]")
-    script = WORK / "terminal.filter"
+    offset = INTRO_SECONDS - XFADE
+    total = INTRO_SECONDS + term_duration - XFADE
+    fade_start = max(0.0, total - 0.8)
+    filters.append(f"[{current}]format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[term_out]")
+    filters.append(f"[intro][term_out]xfade=transition=fade:duration={XFADE}:offset={offset:.3f}[x1]")
+    filters.append(f"[x1]fade=t=out:st={fade_start:.3f}:d=0.8:color=0x050a07[out]")
+
+    script = WORK / "final.filter"
     script.write_text(";\n".join(filters), encoding="utf-8")
     run(
         [
@@ -702,90 +770,13 @@ def compose_terminal(
             "-map",
             "[out]",
             "-t",
-            f"{duration:.3f}",
+            f"{total:.3f}",
             "-r",
-            "30",
+            "25",
             "-c:v",
             "libx264",
             "-preset",
-            "medium",
-            "-crf",
-            "16",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-an",
-            str(out_path),
-        ]
-    )
-
-
-def make_still_video(image: Path, seconds: float, out_path: Path) -> None:
-    run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-loop",
-            "1",
-            "-framerate",
-            "30",
-            "-t",
-            f"{seconds:.3f}",
-            "-i",
-            str(image),
-            "-r",
-            "30",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "16",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-an",
-            str(out_path),
-        ]
-    )
-
-
-def concat_with_xfade(intro: Path, terminal: Path, outro: Path, term_duration: float, out_path: Path) -> None:
-    offset1 = INTRO_SECONDS - XFADE
-    offset2 = INTRO_SECONDS + term_duration - 2 * XFADE
-    script = (
-        "[0:v]fps=30,format=yuv420p,settb=AVTB[v0];"
-        "[1:v]fps=30,format=yuv420p,settb=AVTB[v1];"
-        "[2:v]fps=30,format=yuv420p,settb=AVTB[v2];"
-        f"[v0][v1]xfade=transition=fade:duration={XFADE}:offset={offset1:.3f}[x1];"
-        f"[x1][v2]xfade=transition=fade:duration={XFADE}:offset={offset2:.3f}[out]"
-    )
-    filter_path = WORK / "concat.filter"
-    filter_path.write_text(script, encoding="utf-8")
-    run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            str(intro),
-            "-i",
-            str(terminal),
-            "-i",
-            str(outro),
-            "-filter_complex_script",
-            str(filter_path),
-            "-map",
-            "[out]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "slow",
+            "veryfast",
             "-crf",
             "18",
             "-pix_fmt",
@@ -821,32 +812,88 @@ def make_gif(mp4: Path, gif: Path, fps: int = 12, colors: int = 112) -> None:
     )
 
 
+def recording_fingerprint(tape_lines: list[str]) -> str:
+    digest = hashlib.sha256()
+    digest.update("\n".join(tape_lines).encode("utf-8"))
+    for path in (ROOT / "demo" / "demo_acp_agent.py", ROOT / "demo" / "init.lua"):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def main() -> int:
-    if WORK.exists():
-        shutil.rmtree(WORK)
-    (WORK / "overlays").mkdir(parents=True)
-    for name in ("state", "data", "cache"):
-        (WORK / name).mkdir(parents=True)
+    parser = argparse.ArgumentParser(description="Build the coterie.nvim README demo GIF and MP4.")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="re-record the VHS terminal even when a cached recording matches the current tape",
+    )
+    args = parser.parse_args()
+    started = time.time()
+
+    WORK.mkdir(parents=True, exist_ok=True)
     ASSETS.mkdir(exist_ok=True)
 
     times: dict[str, float] = {}
     tape = build_tape(times)
     tape_path = WORK / "coterie.tape"
     tape_path.write_text("\n".join(tape.lines) + "\n", encoding="utf-8")
-    print(f"Tape duration (estimated): {tape.t:.2f}s")
 
-    run(["vhs", str(tape_path)])
     terminal = WORK / "terminal.mp4"
+    cache_path = WORK / "terminal.cache.json"
+    fingerprint = recording_fingerprint(tape.lines)
+    final_mp4 = ASSETS / "coterie-demo.mp4"
+    final_gif = ASSETS / "coterie-demo.gif"
+
+    output_digest = hashlib.sha256(fingerprint.encode("utf-8"))
+    output_digest.update((ROOT / "demo" / "build_demo.py").read_bytes())
+    for png_font in sorted(FONT_DIR.glob("*.ttf")):
+        output_digest.update(png_font.read_bytes())
+    outputs_fp = output_digest.hexdigest()
+    outputs_cache = WORK / "outputs.cache.json"
+    if not args.fresh and final_mp4.exists() and final_gif.exists() and outputs_cache.exists():
+        try:
+            if json.loads(outputs_cache.read_text(encoding="utf-8")).get("fingerprint") == outputs_fp:
+                print("Demo assets are up to date (pass --fresh to rebuild).")
+                return 0
+        except (OSError, ValueError):
+            pass
+
+    overlays = WORK / "overlays"
+    if overlays.exists():
+        shutil.rmtree(overlays)
+    overlays.mkdir(parents=True)
+
+    cached = False
+    if not args.fresh and terminal.exists() and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8")).get("fingerprint") == fingerprint
+        except (OSError, ValueError):
+            cached = False
+
+    if cached:
+        print("Reusing cached VHS recording (pass --fresh to re-record)")
+    else:
+        for name in ("state", "data", "cache"):
+            scratch = WORK / name
+            if scratch.exists():
+                shutil.rmtree(scratch)
+            scratch.mkdir()
+        terminal.unlink(missing_ok=True)
+        print(f"Recording terminal with VHS (tape clock {tape.t:.2f}s)...")
+        run(["vhs", "-q", str(tape_path)])
+        cache_path.write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
+    recorded_at = time.time()
+
     duration, events = analyze_terminal(terminal)
-    print(f"VHS recording: {duration:.2f}s (tape clock {tape.t:.2f}s)")
+    print(f"VHS recording: {duration:.2f}s (tape clock {tape.t:.2f}s, cached={cached})")
     print("Detected events: " + ", ".join(f"{k}={v:.2f}s" for k, v in events.items()))
 
     base = make_background()
-    base_png = WORK / "overlays" / "base.png"
+    base_png = overlays / "base.png"
     terminal_base = add_card_shadow(base)
     terminal_base.save(base_png)
     frame = make_frame(terminal_base)
-    frame_png = WORK / "overlays" / "frame.png"
+    frame_png = overlays / "frame.png"
     frame.save(frame_png)
 
     # Caption/scene boundaries follow the detected action timestamps.
@@ -859,7 +906,7 @@ def main() -> int:
     ]
     for scene in scene_defs:
         img = draw_scene_label(scene)
-        path = WORK / "overlays" / f"scene_{scene['num']}.png"
+        path = overlays / f"scene_{scene['num']}.png"
         img.save(path)
         scene["png"] = path
 
@@ -867,14 +914,20 @@ def main() -> int:
         {
             "name": "open",
             "start": 0.0,
+            "end": events["open_done"] + 1.0,
+            "text": "`:Acp forge` opens a plain buffer.",
+        },
+        {
+            "name": "send",
+            "start": events["open_done"] + 1.0,
             "end": events["send_1"] - 0.05,
-            "text": "`:Acp forge` opens a plain buffer. Type a prompt and press `:w` to send.",
+            "text": "Type a prompt, then press `:w` to send.",
         },
         {
             "name": "reply",
             "start": events["send_1"] - 0.05,
             "end": events["diff_on"] - 0.05,
-            "text": "Replies stream into the buffer — Markdown, code, and tool calls render in place.",
+            "text": "Replies stream into the buffer with Markdown, code, and tool calls.",
         },
         {
             "name": "diffs",
@@ -886,25 +939,25 @@ def main() -> int:
             "name": "question",
             "start": scene_2_start,
             "end": events["answer_sent"] + 0.15,
-            "text": "Agent questions appear in the transcript. No popup — answer in place, then `:w`.",
+            "text": "Questions appear in the transcript. Answer in place, then `:w`.",
         },
         {
             "name": "queue",
             "start": events["answer_sent"] + 0.15,
             "end": events["queue_done"],
-            "text": "Keep working while the agent runs. Follow-ups queue with `:w` and send themselves.",
+            "text": "Keep working while it runs. `:w` queues a follow-up; it sends itself.",
         },
         {
             "name": "buffer",
             "start": events["queue_done"],
             "end": events["rewind_sent"],
-            "text": "It's a real buffer: search, edit, yank, quote — with normal Vim keys.",
+            "text": "It's a real buffer: search, edit, yank, and quote with normal Vim keys.",
         },
         {
             "name": "rewind",
             "start": events["rewind_sent"],
             "end": events["model_cmd_start"],
-            "text": "Edit an earlier message. `:w` rewinds the thread and resends from there.",
+            "text": "Edit an earlier message. Press `:w` to rewind and resend from there.",
         },
         {
             "name": "swap",
@@ -921,32 +974,33 @@ def main() -> int:
     ]
     for caption in caption_defs:
         img = make_caption(caption["text"])
-        path = WORK / "overlays" / f"caption_{caption['name']}.png"
+        path = overlays / f"caption_{caption['name']}.png"
         img.save(path)
         caption["png"] = path
 
-    intro_png = WORK / "overlays" / "intro.png"
-    outro_png = WORK / "overlays" / "outro.png"
+    intro_png = overlays / "intro.png"
     make_intro(base).save(intro_png)
-    make_outro(base).save(outro_png)
+    prepared_at = time.time()
 
-    terminal_composed = WORK / "terminal_composed.mp4"
-    compose_terminal(terminal, duration, base_png, frame_png, scene_defs, caption_defs, terminal_composed)
+    compose_final(intro_png, base_png, terminal, frame_png, duration, scene_defs, caption_defs, final_mp4)
+    composed_at = time.time()
 
-    intro_mp4 = WORK / "intro.mp4"
-    outro_mp4 = WORK / "outro.mp4"
-    make_still_video(intro_png, INTRO_SECONDS, intro_mp4)
-    make_still_video(outro_png, OUTRO_SECONDS, outro_mp4)
-
-    final_mp4 = ASSETS / "coterie-demo.mp4"
-    concat_with_xfade(intro_mp4, terminal_composed, outro_mp4, duration, final_mp4)
-
-    final_gif = ASSETS / "coterie-demo.gif"
     make_gif(final_mp4, final_gif)
+    outputs_cache.write_text(json.dumps({"fingerprint": outputs_fp}), encoding="utf-8")
+    finished_at = time.time()
 
+    elapsed = finished_at - started
     print(f"Wrote {final_mp4.relative_to(ROOT)} ({final_mp4.stat().st_size / 1024 / 1024:.2f} MB)")
     print(f"Wrote {final_gif.relative_to(ROOT)} ({final_gif.stat().st_size / 1024 / 1024:.2f} MB)")
     print(f"Final duration: {probe_duration(final_mp4):.2f}s")
+    print(
+        "Stage times: "
+        f"record={recorded_at - started:.1f}s, "
+        f"analyze+overlays={prepared_at - recorded_at:.1f}s, "
+        f"compose={composed_at - prepared_at:.1f}s, "
+        f"gif={finished_at - composed_at:.1f}s, "
+        f"total={elapsed:.1f}s"
+    )
     return 0
 
 
