@@ -2,25 +2,52 @@ local M = {}
 
 ---@alias Coterie.ResponseHandler fun(err?: { code?: integer, message: string, data?: any }, result?: table)
 
----@class Coterie.Transport
----@field job? integer
----@field next_id integer
----@field pending table<integer, Coterie.ResponseHandler>
----@field connection? Coterie.Connection Shared by sessions on the same job.
-
----@param state Coterie.Transport
----@return integer?
-function M.job(state)
-    local conn = state.connection
-    if conn then return conn.job end
-    return state.job
+---@param state Coterie.State
+---@param controller Coterie.Session
+---@return Coterie.Connection
+function M.new_connection(state, controller)
+    ---@class Coterie.Connection
+    ---@field job? integer
+    ---@field owner_state Coterie.State
+    ---@field root_controller Coterie.Session
+    ---@field pending table<integer, Coterie.ResponseHandler>
+    ---@field stderr string[]
+    ---@field questions? table<string, table>
+    ---@field harness? string
+    local conn = {
+        owner_state = state,
+        root_controller = controller,
+        next_id = 0,
+        pending = {},
+        stderr = {},
+        views = {},
+        startup_messages = {},
+    }
+    return conn
 end
 
----@param state Coterie.Transport
+-- A harness switch can address either process directly. Normal session
+-- traffic goes through the connection shared by the root and its children.
+---@param target Coterie.State|Coterie.Connection
+---@return Coterie.Connection?
+local function connection(target)
+    if not target.owner_state then return target.connection end
+    ---@cast target Coterie.Connection
+    return target
+end
+
+---@param target Coterie.State|Coterie.Connection
+---@return integer?
+function M.job(target)
+    local conn = connection(target)
+    return conn and conn.job
+end
+
+---@param target Coterie.State|Coterie.Connection
 ---@param msg table
 ---@return boolean
-function M.send_raw(state, msg)
-    local job = M.job(state)
+function M.send_raw(target, msg)
+    local job = M.job(target)
     if not job then return false end
     local ok, encoded = pcall(vim.json.encode, msg)
     if not ok then return false end
@@ -28,38 +55,38 @@ function M.send_raw(state, msg)
     return sent and count > 0
 end
 
----@param state Coterie.Transport
+---@param target Coterie.State|Coterie.Connection
 ---@param method string
 ---@param params table
 ---@param on_result? Coterie.ResponseHandler
----@return integer request_id
-function M.request(state, method, params, on_result)
-    local target = state.connection or state
-    target.next_id = (target.next_id or 0) + 1
-    local id = target.next_id
-    if on_result then
-        target.pending = target.pending or {}
-        target.pending[id] = on_result
+---@return integer? request_id
+function M.request(target, method, params, on_result)
+    local conn = connection(target)
+    if not conn then
+        if on_result then vim.schedule(function() on_result({ message = "No ACP connection" }) end) end
+        return nil
     end
-    local sent = M.send_raw(state, { jsonrpc = "2.0", id = id, method = method, params = params })
+    conn.next_id = conn.next_id + 1
+    local id = conn.next_id
+    if on_result then conn.pending[id] = on_result end
+    local sent = M.send_raw(conn, { jsonrpc = "2.0", id = id, method = method, params = params })
     if not sent and on_result then
         vim.schedule(function()
-            if target.pending[id] ~= on_result then return end
-            target.pending[id] = nil
+            if conn.pending[id] ~= on_result then return end
+            conn.pending[id] = nil
             on_result({ message = "Could not send " .. method .. " to the ACP agent" })
         end)
     end
     return id
 end
 
----@param state Coterie.Transport
+---@param conn Coterie.Connection
 ---@param id integer
-function M.cancel_request(state, id)
-    local target = state.connection or state
-    if target.pending then target.pending[id] = nil end
+function M.cancel_request(conn, id)
+    conn.pending[id] = nil
 end
 
----@param state Coterie.Transport
+---@param state Coterie.State
 ---@param method string
 ---@param params table
 function M.notify(state, method, params)

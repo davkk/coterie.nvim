@@ -1987,7 +1987,7 @@ local function new_session(on_wipe, on_sessions)
                         if focus_draft then state.focus_draft_after_render = true end
                         if not closed then M.schedule_render() end
                     end,
-                    can_send = function() return transport_job() ~= nil and state.connection ~= nil end,
+                    can_send = function() return transport_job() ~= nil end,
                     respond = function(record, result)
                         local payload = {
                             jsonrpc = "2.0",
@@ -2112,7 +2112,7 @@ local function new_session(on_wipe, on_sessions)
                     if view and view.handle_server_request then
                         view.handle_server_request(msg)
                     else
-                        transport().send_raw(state, {
+                        transport().send_raw(conn, {
                             jsonrpc = "2.0",
                             id = msg.id,
                             error = {
@@ -3517,13 +3517,6 @@ local function new_session(on_wipe, on_sessions)
         }
         conn.views[id] = view
         state.view = view
-        local queued = conn.pending_updates and conn.pending_updates[id]
-        if queued then
-            conn.pending_updates[id] = nil
-            for _, params in ipairs(queued) do
-                handle_update(params)
-            end
-        end
     end
 
     unregister_view = function(id)
@@ -3593,8 +3586,6 @@ local function new_session(on_wipe, on_sessions)
         state.blocks = {}
         state.tools = {}
         state.plan_block = nil
-        state.pending = {}
-        state.next_id = 0
         state.prompt_queue = {}
         state.steer_inflight = nil
         state.inline_edit = nil
@@ -4518,15 +4509,12 @@ local function new_session(on_wipe, on_sessions)
 
     local function connection_exited(conn, code)
         if state.conversation and state.conn == "ready" then M.record_history() end
-        conn.job = nil
-        state.job = nil
         state.exit_failed = code ~= 0
         elicitation().dismiss(state, "connection_exit")
         machine().dispatch(state, "exit")
         set_activity(nil)
         state.steer_inflight = nil
         steering.demote(state.prompt_queue)
-        state.pending = {}
         conn.pending = {}
         for _, view in pairs(conn.views or {}) do
             if view.state ~= state and view.on_connection_exit then pcall(view.on_connection_exit) end
@@ -4539,16 +4527,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function launch_connection(cmd, harness, switching, fail, initialized)
-        ---@class Coterie.Connection : Coterie.Transport
-        ---@field owner_state Coterie.State
-        ---@field root_controller Coterie.Session
-        ---@field stderr string[]
-        ---@field questions? table<string, table>
-        ---@field harness? string
-        local conn = {
-            owner_state = state, root_controller = M, next_id = 0, pending = {},
-            stderr = {}, views = {}, pending_updates = {}, startup_messages = {},
-        }
+        local conn = transport().new_connection(state, M)
         local on_line = transport().make_reader(function(line)
             local ok, msg = pcall(vim.json.decode, line)
             if not ok or type(msg) ~= "table" then return end
@@ -4583,7 +4562,7 @@ local function new_session(on_wipe, on_sessions)
                 elseif state.connection == conn then
                     if not init_settled then
                         init_settled = true
-                        conn.pending, state.job = {}, nil
+                        conn.pending = {}
                         local detail = #conn.stderr > 0 and (": " .. table.concat(conn.stderr, "\n")) or ""
                         fail("agent exited before initialization (code " .. code .. ")" .. detail)
                     else
@@ -4603,7 +4582,7 @@ local function new_session(on_wipe, on_sessions)
             state._on_change()
             M.schedule_render()
         else
-            state.connection, state.job, state.stderr = conn, job, conn.stderr
+            state.connection = conn
         end
         transport().request(conn, "initialize", {
             protocolVersion = 1,
@@ -4648,7 +4627,7 @@ local function new_session(on_wipe, on_sessions)
     function M.start(opts)
         if closed then return false end
         opts = opts or {}
-        if state.job then return true end
+        if transport_job() then return true end
         if type(opts.id) == "string" and opts.id ~= "" then state.token = opts.id end
         if opts.buffer ~= nil then
             if type(opts.buffer) ~= "number" or not vim.api.nvim_buf_is_valid(opts.buffer) then return false end
@@ -4677,6 +4656,7 @@ local function new_session(on_wipe, on_sessions)
         state.parent_address = opts.parent_address
         elicitation().dismiss(state, "start", { action = "decline", forget = true })
         state._question_manager = nil
+        state.view = nil
         state.connection = nil
         state.read_only = false
         state.child_uri = nil
@@ -4731,14 +4711,11 @@ local function new_session(on_wipe, on_sessions)
         state.cursors = {}
         state.turn_prompt = nil
         state.tools = {}
-        state.pending = {}
-        state.next_id = 0
         state.prompt_queue = {}
         state.steer_inflight = nil
         state.undo_floor = 0
         state.render_undo = {}
         state.prompt_in_flight = false
-        state.stderr = {}
         state.updated_at = os.time()
         state.started_at = os.time()
 
@@ -5015,7 +4992,8 @@ local function new_session(on_wipe, on_sessions)
 
     function M.request_model(model, reply)
         if state.read_only then return reply("Subagent sessions are read-only.", true) end
-        if state.switching or not transport_job() or not state.session_id or state.loading then
+        local conn = state.connection
+        if state.switching or not conn or not conn.job or not state.session_id or state.loading then
             return reply("The ACP session is not ready to change models.", true)
         end
         local opt = model_option()
@@ -5047,9 +5025,8 @@ local function new_session(on_wipe, on_sessions)
             finish(accepted .. "The requested model is unconfirmed and the change may be deferred.", false)
         end)
         if not sent or not request_id then return finish("Could not request the model change.", true) end
-        local pending = (state.connection or state).pending
         timer = vim.defer_fn(function()
-            pending[request_id] = nil
+            transport().cancel_request(conn, request_id)
             finish("Timed out waiting for the harness. The model change is unconfirmed.", true)
         end, 15000)
         return choice.value
@@ -5198,7 +5175,7 @@ local function new_session(on_wipe, on_sessions)
         elicitation().dismiss(state, "switch", { forget = true })
         state._question_manager = nil
         state.conversation, state.switching = thread, nil
-        state.connection, state.job, state.stderr = conn, conn.job, conn.stderr
+        state.connection = conn
         state.cmd, state.harness, state.mcp_servers = cmd, conn.harness, servers
         state.agent_info, state.agent_capabilities = init.agentInfo, init.agentCapabilities
         state.steering_supported = steering.supported(init) or steering.supported(init.agentCapabilities)
@@ -5343,13 +5320,12 @@ local function new_session(on_wipe, on_sessions)
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         local buf = state.buf
-        local job = conn and conn.job or state.job
+        local job = conn and conn.job
         elicitation().dismiss(state, "stop", { action = "decline" })
         state.prompt_queue = {}
         state.steer_inflight = nil
         if not is_child then machine().dispatch(state, "stop") end
         if not is_child and job and not opts.skip_release then release_agent(opts.wait_ms) end
-        state.job = nil
         if is_child then
             if state.session_id then unregister_view(state.session_id) end
             if state.parent_controller and type(state.parent_controller._remove_child) == "function" then
@@ -5366,13 +5342,11 @@ local function new_session(on_wipe, on_sessions)
                 end
                 conn.views = {}
             end
-            state.connection = nil
         end
-        state.connection = is_child and conn or nil
-        if is_child and state.session_id then unregister_view(state.session_id) end
+        state.view = nil
+        state.connection = nil
         machine().dispatch(state, "stop")
         set_activity(nil)
-        state.pending = {}
         if not closed and buf and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
             M.schedule_render()
         end

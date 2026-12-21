@@ -49,7 +49,7 @@ end
 
 ---@return Coterie.State
 function M.new()
-    ---@class Coterie.State : Coterie.Transport
+    ---@class Coterie.State
     ---@field token string Stable Coterie buffer identity.
     ---@field session_id? string Assigned by the active harness.
     ---@field buf? integer
@@ -60,6 +60,7 @@ function M.new()
     ---@field harness? string
     ---@field root? string
     ---@field root_prefix? string
+    ---@field connection? Coterie.Connection Shared with built-in child sessions.
     ---@field switching? Coterie.Connection
     ---@field mcp_servers? table[]
     ---@field view? table
@@ -122,7 +123,6 @@ function M.new()
     ---@field reveal_attachments_win? integer
     ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer }
     local state = {
-        job = nil,
         buf = nil,
         host_win = nil,
         composer_mark = nil,
@@ -141,8 +141,6 @@ function M.new()
         regions = {},
         cursors = {},
         tools = {},
-        pending = {},
-        next_id = 0,
         prompt_queue = {},
         steer_inflight = nil,
         undo_floor = 0,
@@ -150,7 +148,6 @@ function M.new()
         prompt_in_flight = false,
         render_pending = false,
         render_dirty = false,
-        stderr = {},
         attachments = {},
         agent_capabilities = nil,
         image_lines = {},
