@@ -3865,7 +3865,7 @@ local function new_session(on_wipe, on_sessions)
             add_system "image preview: invalid PNG"
             return false
         end
-        local cw, ch = fit_image_cells(w, h, 60, 16)
+        local cw, ch = fit_image_cells(w, h, 80, 20)
         local rows = {}
         for i = 1, ch do
             rows[i] = ""
