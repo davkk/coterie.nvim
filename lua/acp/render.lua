@@ -569,6 +569,22 @@ function M.render_lines(env)
     local max_card_w, max_card_h = 5, 2
     local agent_card_w = math.max(5, math.min(28, max_total_w - 2))
     local agent_card_h = 10
+    local function attachment_parts(attachments)
+        local cards, fallback = {}, {}
+        for _, att in ipairs(attachments or {}) do
+            local cw, ch = preview_cells(att, max_card_w, max_card_h)
+            if cw and ch then
+                cards[#cards + 1] = { att = att, cw = cw, ch = ch }
+            else
+                fallback[#fallback + 1] = "[Image]"
+            end
+        end
+        local card_text, entries = nil, nil
+        if #cards > 0 then
+            card_text, entries = layout_card_group(cards, max_total_w, 0)
+        end
+        return #fallback > 0 and table.concat(fallback, "\n") or nil, card_text, entries
+    end
 
     local tool_diffs = {}
     local function tool_diff(block)
@@ -619,25 +635,12 @@ function M.render_lines(env)
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
             local text = editing and table.concat(state.inline_edit.lines, "\n") or (block.text or "")
-            local cards = {}
-            local fallback = {}
-            for _, att in ipairs(block.attachments or {}) do
-                local cw, ch = preview_cells(att, max_card_w, max_card_h)
-                if cw and ch then
-                    cards[#cards + 1] = { att = att, cw = cw, ch = ch }
-                else
-                    table.insert(fallback, "[Image]")
-                end
-            end
-            local card_text, entries = nil, nil
-            if #cards > 0 then
-                card_text, entries = layout_card_group(cards, max_total_w, 0)
-            end
+            local fallback_text, card_text, entries = attachment_parts(block.attachments)
             -- Keep the editable span byte-for-byte identical to the ACP prompt.
             add_part(block, text)
             local closer = missing_fence(text)
             if closer then add_part("fence", closer, nil, false) end
-            if #fallback > 0 then add_part("attachment", table.concat(fallback, "\n"), nil, false) end
+            if fallback_text then add_part("attachment", fallback_text, nil, false) end
             if card_text then add_part("attachment", card_text, entries, false) end
             prev_tool = false
         elseif block.kind == "question" then
@@ -770,6 +773,20 @@ function M.render_lines(env)
             end
         end
     end
+    local queue_parts = {}
+    for _, item in ipairs(state.prompt_queue) do
+        local edit = state.inline_edit
+        local lines = edit and edit.queue_item == item and edit.lines
+            or vim.split(item.text or "", "\n", { plain = true })
+        queue_parts[#queue_parts + 1] = { key = item, lines = lines, queue = true, gap = false }
+        local fallback_text, card_text, entries = attachment_parts(item.attachments)
+        if fallback_text then
+            queue_parts[#queue_parts + 1] = { key = "attachment", text = fallback_text, gap = false }
+        end
+        if card_text then
+            queue_parts[#queue_parts + 1] = { key = "attachment", text = card_text, cards = entries, gap = false }
+        end
+    end
     local pending_lines = {}
     local pending_entries = {}
     local pending_cards = {}
@@ -809,7 +826,7 @@ function M.render_lines(env)
             card = false,
         }
     end
-    return parts, pending_lines, pending_entries
+    return parts, pending_lines, pending_entries, queue_parts
 end
 
 return M

@@ -3280,7 +3280,7 @@ local function new_session(on_wipe, on_sessions)
         return first + prefix
     end
 
-    local function render_transcript(buf, parts, before_write)
+    local function render_transcript(buf, parts, queue_parts, before_write)
         local lines, ranges, indicators, tool_rows = {}, {}, {}, {}
         ui.image_cards = {}
         ui.stream = nil
@@ -3295,11 +3295,10 @@ local function new_session(on_wipe, on_sessions)
             return range
         end
         local tail = parts[#parts]
-        local separator = tail and tail.indicator and table.remove(parts)
-        for _, part in ipairs(parts) do
+        local function append(part)
             if part.gap and #lines > 0 then lines[#lines + 1] = "" end
             local first = #lines
-            vim.list_extend(lines, vim.split(part.text, "\n", { plain = true }))
+            vim.list_extend(lines, part.lines or vim.split(part.text, "\n", { plain = true }))
             local key = part.key
             local kind = type(key) == "table" and key.kind
             if part.indicator then indicators[first] = part.indicator end
@@ -3312,6 +3311,8 @@ local function new_session(on_wipe, on_sessions)
                     card.card = true
                     ui.image_cards[#ui.image_cards + 1] = card
                 end
+            elseif part.queue then
+                add("queue", key, first)
             elseif kind == "user" or kind == "question" or kind == "tool" or kind == "tool_summary" then
                 add(kind, key, first)
                 if kind == "tool" then tool_rows[key] = first + 1 end
@@ -3319,20 +3320,15 @@ local function new_session(on_wipe, on_sessions)
                 ui.stream = add("stream", key, first)
             end
         end
+        local separator = tail and tail.indicator and table.remove(parts)
+        for _, part in ipairs(parts) do append(part) end
         if #lines > 0 or separator then
             if separator and separator.gap then lines[#lines + 1] = "" end
             lines[#lines + 1] = ""
             ui.separator = add("separator", nil, #lines - 1)
             ui.separator.indicator = separator and separator.indicator
         end
-        for _, item in ipairs(state.prompt_queue) do
-            local first = #lines
-            local text = edit and edit.queue_item == item and edit.lines
-                or vim.split(item.text or "", "\n", { plain = true })
-            vim.list_extend(lines, text)
-            add("queue", item, first)
-            for _ in ipairs(item.attachments or {}) do lines[#lines + 1] = "[Image]" end
-        end
+        for _, part in ipairs(queue_parts or {}) do append(part) end
         local cursors = {}
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             local cur = vim.api.nvim_win_get_cursor(win)
@@ -3430,8 +3426,8 @@ local function new_session(on_wipe, on_sessions)
             regions.resize(state, stream, stream.first + #lines)
             if edit then edit.first = edit.range.first end
         else
-            local parts, pending_lines, pending_entries = render_lines()
-            render_transcript(buf, parts, before_write)
+            local parts, pending_lines, pending_entries, queue_parts = render_lines()
+            render_transcript(buf, parts, queue_parts, before_write)
             render_cards(buf, pending_lines, pending_entries, before_write)
         end
         if before_seq then
