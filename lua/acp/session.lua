@@ -2630,10 +2630,16 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if edit_restored(edit, text) then return cancel_inline_edit() end
         local attachments = edit.attachments
-        if not text:match "%S" and #(attachments or {}) == 0 then return end
         if edit.queue_item then
-            edit.queue_item.text = text
-            edit.queue_item.attachments = attachments
+            if not text:match "%S" and #(attachments or {}) == 0 then
+                local item = edit.queue_item
+                local index = queue_index(item)
+                if index then table.remove(state.prompt_queue, index) end
+                clear_pending_images(item.attachments)
+            else
+                edit.queue_item.text = text
+                edit.queue_item.attachments = attachments
+            end
             state.inline_edit = nil
             machine().dispatch(state, "edit_cancel")
             flush_prompts()
@@ -2644,6 +2650,7 @@ local function new_session(on_wipe, on_sessions)
             vim.bo[buf].modified = table.concat(draft_lines(), "\n"):match "%S" ~= nil
             return
         end
+        if not text:match "%S" and #(attachments or {}) == 0 then return end
         if state.prompt_in_flight or state.status ~= "ready" or #state.prompt_queue > 0 then
             edit.queued_rewind = true
             if vim.api.nvim_get_mode().mode:match "^[iR]" then vim.cmd "stopinsert" end
@@ -2999,6 +3006,14 @@ local function new_session(on_wipe, on_sessions)
                         local edit = state.inline_edit
                         if edit and edit.queue_item == item and edit.attachments and edit.attachments[removed] then
                             table.remove(edit.attachments, removed)
+                        end
+                        if not tostring(item.text or ""):match "%S" and #(item.attachments or {}) == 0 then
+                            local index = queue_index(item)
+                            if index then table.remove(state.prompt_queue, index) end
+                            if edit and edit.queue_item == item then
+                                state.inline_edit = nil
+                                machine().dispatch(state, "edit_cancel")
+                            end
                         end
                         vim.schedule(function()
                             if not closed then M.render() end
