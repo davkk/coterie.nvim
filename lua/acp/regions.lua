@@ -83,9 +83,10 @@ end
 function M.setup_window(win, reset)
     local opts = vim.wo[win][0]
     local expr = "get(get(b:, 'acp_folds', {}), v:lnum, 0)"
+    -- :restart can restore foldexpr without restoring the empty foldtext.
+    if opts.foldtext ~= "" then opts.foldtext = "" end
     if not reset and opts.foldmethod == "expr" and opts.foldexpr == expr then return end
     opts.foldexpr = expr
-    opts.foldtext = ""
     opts.foldminlines = 1
     opts.foldlevel = 0
     opts.foldmethod = "expr"

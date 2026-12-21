@@ -2854,7 +2854,7 @@ local function new_session(on_wipe, on_sessions)
         local wins = vim.fn.win_findbuf(buf)
         if wins[1] then
             state.host_win = wins[1]
-            view().setup_window(wins[1])
+            for _, win in ipairs(wins) do view().setup_window(win) end
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
