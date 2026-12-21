@@ -6301,10 +6301,19 @@ local function new_session(on_wipe, on_sessions)
                 if preview then
                     local keep = false
                     if preview.win and vim.api.nvim_win_is_valid(preview.win) then
+                        local cur
                         if preview.block then
                             keep = preview_at_cursor() == preview.block
+                            if keep and preview.anchor then
+                                cur = vim.api.nvim_win_get_cursor(0)
+                                if cur[1] == preview.anchor[1] and cur[2] ~= preview.anchor[2] then
+                                    keep = false
+                                else
+                                    preview.anchor = { cur[1], cur[2] }
+                                end
+                            end
                         elseif preview.anchor then
-                            local cur = vim.api.nvim_win_get_cursor(0)
+                            cur = vim.api.nvim_win_get_cursor(0)
                             keep = cur[1] == preview.anchor[1] and cur[2] == preview.anchor[2]
                         end
                     end
