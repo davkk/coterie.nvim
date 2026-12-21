@@ -68,16 +68,6 @@ function M.format_context(usage)
     return compact_count(used) .. "/" .. compact_count(size)
 end
 
-function M.note(info)
-    info = info or {}
-    local note = info.status
-    if type(note) ~= "string" or note == "" then
-        if type(info.subagents) == "string" and info.subagents ~= "" then note = info.subagents end
-    end
-    if type(note) ~= "string" then return "" end
-    return note
-end
-
 function M.activity(info)
     ensure_hl()
     info = info or {}
@@ -88,10 +78,7 @@ function M.activity(info)
     elseif kind == "working" or kind == "thinking" or kind == "loading" then
         group = "AcpWinbarBusy"
     end
-    local pieces = { hl(group, "▪") }
-    local note = M.note(info)
-    if note ~= "" then pieces[#pieces + 1] = hl("AcpWinbarQueue", note) end
-    return table.concat(pieces, " "), group
+    return hl(group, "▪"), group
 end
 
 local function plain_width(s)
@@ -110,7 +97,7 @@ local function config_width(parts)
 end
 
 --- Full winbar statusline string.
---- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, session_id, agent_name, read_only, editing, width }
+--- info: { activity, queued, steer, question, queued_forms, harness, model, model_short, effort, context, session_id, agent_name, read_only, editing, width }
 --- width nil/0 means unbounded.
 function M.render(info)
     ensure_hl()
@@ -154,9 +141,6 @@ function M.render(info)
 
     local activity_str, activity_group = M.activity(info)
     local activity_w = plain_width(activity_str)
-    local note = M.note(info)
-    local activity_sep = note ~= "" and hl("AcpWinbarSep", " · ") or " "
-    local activity_sep_w = note ~= "" and SEP_W or 1
 
     local model_full = info.model
     local model_short = info.model_short or model_full
@@ -188,7 +172,7 @@ function M.render(info)
         if a.effort and a.effort ~= "" then parts[#parts + 1] = a.effort end
         if a.context and a.context ~= "" then parts[#parts + 1] = a.context end
         local cw = config_width(parts)
-        local left_w = activity_w + (cw > 0 and (activity_sep_w + cw) or 0)
+        local left_w = activity_w + (cw > 0 and (1 + cw) or 0)
         if width == 0 or left_w <= avail then
             chosen = a
             break
@@ -211,7 +195,7 @@ function M.render(info)
     end
     local left = activity_str
     if #config > 0 then
-        left = left .. activity_sep .. table.concat(config, hl("AcpWinbarSep", " · "))
+        left = left .. " " .. table.concat(config, hl("AcpWinbarSep", " · "))
     end
     local id = info.session_id
     if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then

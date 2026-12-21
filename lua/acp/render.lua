@@ -541,6 +541,9 @@ function M.render_lines(env)
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
+    local function is_indicator(part)
+        return part and part.message and part.message.kind == "indicator"
+    end
     local function add_part(key, text, cards, gap)
         local previous = parts[#parts]
         parts[#parts + 1] = {
@@ -549,21 +552,12 @@ function M.render_lines(env)
             cards = cards,
             gap = key == "compaction"
                 or (previous and previous.key == "compaction")
-                or (gap ~= false and not (previous and previous.indicator)),
+                or (gap ~= false and not is_indicator(previous)),
         }
     end
     local function add_message(block, text, gap)
         add_part("message", text, nil, gap)
         parts[#parts].message = block
-    end
-    local function add_indicator(label)
-        local part = parts[#parts]
-        if part and part.indicator then
-            part.indicator = part.indicator .. " " .. label
-        else
-            add_part("indicator", "", nil, false)
-            parts[#parts].indicator = label
-        end
     end
     local max_total_w = math.max(8, math.min(72, width - 2))
     local max_card_w, max_card_h = 5, 2
@@ -693,7 +687,13 @@ function M.render_lines(env)
         elseif block.kind == "indicator" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            add_indicator("[" .. text .. "]")
+            local label = "[" .. text .. "]"
+            local previous = parts[#parts]
+            if is_indicator(previous) then
+                previous.text = previous.text .. " " .. label
+            else
+                add_message(block, label, false)
+            end
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
@@ -825,6 +825,10 @@ function M.render_lines(env)
             x = 0,
             card = false,
         }
+    end
+    local tail_part = parts[#parts]
+    if tail_part and tail_part.message and tail_part.message.kind == "indicator" then
+        tail_part.gap = false
     end
     return parts, pending_lines, pending_entries, queue_parts
 end

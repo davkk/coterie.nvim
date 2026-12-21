@@ -41,7 +41,6 @@ local function rightmost_normal_window(tab) return buffer_view().rightmost_norma
 
 local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
-local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
 local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 
@@ -1291,24 +1290,6 @@ local function new_session(on_wipe, on_sessions)
         return out
     end
 
-    local function active_subagent_note()
-        local names = {}
-        for _, block in ipairs(state.transcript.blocks) do
-            if block.kind == "tool" and block.subagent and subagent_active(block) then
-                local name = block.subagent.agent
-                if type(name) ~= "string" or name == "" then
-                    name = type(block.title) == "string" and block.title ~= "" and block.title or nil
-                end
-                names[#names + 1] = name
-            end
-        end
-        if #names == 0 then return nil end
-        if #names == 1 then
-            return names[1] and ("subagent: " .. names[1]) or "subagent"
-        end
-        return ("%d subagents"):format(#names)
-    end
-
     local function tool_summary(block, max_cols, comment, full)
         local label = tool_label(block)
         local detail = tool_detail(block, shell_tool_name(block), full)
@@ -2307,7 +2288,7 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
         set_lines(buf, 0, -1, { "" })
-        for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
+        for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION } do
             vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
         end
         mark_composer(buf, 0)
@@ -3249,9 +3230,7 @@ local function new_session(on_wipe, on_sessions)
         local model = option_label(model_option())
         return {
             activity = agents.status(info),
-            status = state.switching and ("switching to " .. state.switching.harness) or nil,
             agent_name = not state.read_only and state.name or nil,
-            subagents = (ui.agent_count or 0) == 0 and active_subagent_note() or nil,
             agent_count = ui.agent_count,
             agent_alert = ui.agent_alert,
             queued = queued,
@@ -3300,8 +3279,8 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
         local row = ui.separator and ui.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
-        local text = ui.separator.indicator
-        if not text and ui.activity_timer and not state.loading then
+        local text
+        if ui.activity_timer and not state.loading then
             text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1]
         end
         if text then
@@ -3345,7 +3324,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function render_transcript(buf, parts, queue_parts, before_write)
-        local lines, ranges, indicators, tool_rows = {}, {}, {}, {}
+        local lines, ranges, tool_rows = {}, {}, {}
         ui.image_cards = {}
         ui.stream = nil
         ui.separator = nil
@@ -3365,7 +3344,6 @@ local function new_session(on_wipe, on_sessions)
             vim.list_extend(lines, part.lines or vim.split(part.text, "\n", { plain = true }))
             local key = part.key
             local kind = type(key) == "table" and key.kind
-            if part.indicator then indicators[first] = part.indicator end
             if part.message then
                 add("message", part.message, first).fold = key == "compaction"
             elseif part.cards or key == "attachment" then
@@ -3384,13 +3362,11 @@ local function new_session(on_wipe, on_sessions)
                 ui.stream = add("stream", key, first)
             end
         end
-        local separator = tail and tail.indicator and table.remove(parts)
+        local tail_indicator = tail and tail.message and tail.message.kind == "indicator"
         for _, part in ipairs(parts) do append(part) end
-        if #lines > 0 or separator then
-            if separator and separator.gap then lines[#lines + 1] = "" end
+        if #lines > 0 and not tail_indicator then
             lines[#lines + 1] = ""
             ui.separator = add("separator", nil, #lines - 1)
-            ui.separator.indicator = separator and separator.indicator
         end
         for _, part in ipairs(queue_parts or {}) do append(part) end
         local cursors = {}
@@ -3412,13 +3388,6 @@ local function new_session(on_wipe, on_sessions)
             if vim.api.nvim_win_is_valid(win) and not vim.deep_equal(vim.api.nvim_win_get_cursor(win), pos) then
                 vim.api.nvim_win_set_cursor(win, pos)
             end
-        end
-        vim.api.nvim_buf_clear_namespace(buf, NS_SEPARATOR, 0, -1)
-        for row, label in pairs(indicators) do
-            vim.api.nvim_buf_set_extmark(buf, NS_SEPARATOR, row, 0, {
-                virt_text = { { label, "AcpHint" } },
-                virt_text_pos = "overlay",
-            })
         end
     end
 
