@@ -755,16 +755,21 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function close_tail_agent(scope)
+        local tail = state.blocks[#state.blocks]
+        if tail and tail.kind == "agent" and not tail.closed and (scope == nil or tail.scope == scope) then
+            tail.closed = true
+        end
+    end
+
     local function apply_tool(update, scope)
         local id = update.toolCallId
         if not id then return end
         local key = scope and (scope .. ":" .. tostring(id)) or id
         local block = state.tools[key]
-        local tail = state.blocks[#state.blocks]
-        if tail and tail.kind == "agent" and not tail.closed and (tail.scope == scope or not scope) then
-            tail.closed = true
-        end
+        -- An earlier tool can report progress between chunks of the same reply.
         if not block then
+            close_tail_agent(scope)
             block = { kind = "tool", id = id, scope = scope }
             state.tools[key] = block
             table.insert(state.blocks, block)
@@ -1387,13 +1392,6 @@ local function new_session(on_wipe, on_sessions)
             lines[#lines + 1] = "- " .. box .. " " .. tostring(entry.content or "")
         end
         return table.concat(lines, "\n")
-    end
-
-    local function close_tail_agent(scope)
-        local tail = state.blocks[#state.blocks]
-        if tail and tail.kind == "agent" and not tail.closed and (scope == nil or tail.scope == scope) then
-            tail.closed = true
-        end
     end
 
     local function remove_block(block)
