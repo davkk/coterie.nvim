@@ -3082,6 +3082,13 @@ local function new_session(on_wipe, on_sessions)
 
     refresh_inline_images = function()
         if not has_inline_images() then return end
+        if ui.preview then
+            for att in pairs(ui.drawn_images or {}) do
+                drop_pending_image(att)
+            end
+            ui.drawn_images = {}
+            return
+        end
         local rows = {}
         for _, row in ipairs(state.pending_rows or {}) do
             if row.card then rows[#rows + 1] = row end
@@ -3815,6 +3822,7 @@ local function new_session(on_wipe, on_sessions)
         if cur == p.win and p.source_win and vim.api.nvim_win_is_valid(p.source_win) then
             pcall(vim.api.nvim_set_current_win, p.source_win)
         end
+        if has_inline_images() then schedule_inline_refresh() end
     end
 
     local function register_preview(win, buf, src_win, meta)
@@ -3850,6 +3858,7 @@ local function new_session(on_wipe, on_sessions)
         if not buf or not win then return false end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
         register_preview(win, buf, src_win, { block = opts.block })
+        if has_inline_images() then refresh_inline_images() end
         return true
     end
 
@@ -4074,6 +4083,7 @@ local function new_session(on_wipe, on_sessions)
         end
         register_preview(win, buf, src_win)
         ui.preview.img_id = img_id
+        if has_inline_images() then refresh_inline_images() end
         return true
     end
 
