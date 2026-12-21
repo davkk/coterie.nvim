@@ -3,8 +3,79 @@ local history = require "acp.history"
 local session_mod = require "acp.session"
 local agents = require "acp.agents"
 
+---@class Coterie.LaunchOptions
+---@field harness? string
+---@field cmd? string|string[]
+---@field cwd? string
+
+---@class Coterie.ResumeOptions : Coterie.LaunchOptions
+---@field focus? boolean
+---@field show? boolean
+
+---@class Coterie.StartOptions : Coterie.ResumeOptions
+---@field name? string
+---@field model? string
+---@field effort? string
+---@field resume? string|Coterie.HistoryEntry
+---@field id? string
+---@field buffer? integer
+---@field parent_address? string
+---@field parent_token? string
+---@field mcp_servers? table[]
+---@field on_init? fun()
+---@field on_ready? fun()
+---@field on_error? fun(message: string)
+
+---@alias Coterie.AttachOptions { focus?: boolean, model?: string, effort?: string }
+---@alias Coterie.StopOptions { wait_ms?: integer, skip_history?: boolean, skip_release?: boolean }
+---@alias Coterie.ConfigCallback fun(err?: string, options?: table[])
+---@alias Coterie.ListCallback fun(items?: Coterie.HistoryEntry[], err?: string)
+
+---Methods forwarded to the selected session.
+---@class Coterie.Registry
+---@field start fun(opts?: Coterie.StartOptions): boolean
+---@field ask fun(text: string, attachments?: Coterie.Attachment[]): boolean
+---@field prompt fun(text: string): boolean
+---@field cancel fun(): boolean
+---@field stop fun(opts?: Coterie.StopOptions): integer[]
+---@field close fun()
+---@field buffer fun(): integer?
+---@field info fun(): table
+---@field render fun(saved_view?: table, segment?: table)
+---@field schedule_render fun(segment?: table)
+---@field attach_image_data fun(mime: string, data: string): boolean
+---@field attach_image_file fun(path?: string): boolean
+---@field paste_image fun(): boolean
+---@field clear_attachments fun(): boolean
+---@field preview_under_cursor fun(): boolean
+---@field complete_model fun(arglead: string): string[]
+---@field complete_reasoning fun(arglead: string): string[]
+---@field set_model fun(model?: string): boolean
+---@field set_reasoning fun(level?: string): boolean
+---@field cycle_reasoning fun(step?: integer): boolean
+---@field set_config_option fun(id: string, value: string|boolean, callback?: Coterie.ConfigCallback): boolean, integer?
+---@field edit_turn fun(target: table): boolean
+---@field rewind_from fun(target: table, on_success?: fun())
+---@field show fun(focus?: boolean): boolean
+---@field focus fun(focus?: boolean): boolean
+---@field is_empty fun(): boolean
+---@field list_sessions fun(on_done?: Coterie.ListCallback): boolean
+---@field attach_session fun(target: string|Coterie.HistoryEntry, opts?: Coterie.AttachOptions): boolean
+---@field last_reply fun(): string
+---@field transcript_text fun(all?: boolean): string
+---@field edit_at_cursor fun()
+---@field rewind_at_cursor fun()
+---@field cancel_edit fun()
+---@field focus_draft fun(): boolean
+---@field reply fun(first: integer, last: integer)
+---@field prev_user fun(): boolean
+---@field next_user fun(): boolean
+---@field prev_tool fun(): boolean
+---@field next_tool fun(): boolean
 local M = {}
+---@type Coterie.Session[]
 local sessions = {}
+---@type table<string, Coterie.Session>
 local named_sessions = {}
 local tracked_sessions = setmetatable({}, { __mode = "k" })
 local harness_options_cache = {}
@@ -232,6 +303,8 @@ function M.toggle_diffs(force)
     return config.set_show_edit_diffs(force)
 end
 
+---@param value? string
+---@return Coterie.Verbosity?
 function M.set_verbosity(value)
     local session = session_at(vim.api.nvim_get_current_buf())
     if session then return session.set_verbosity(value) end
@@ -342,6 +415,7 @@ function M.pick_harness(on_choice, prompt)
     return true
 end
 
+---@param name? string
 function M.switch_harness(name)
     local session = session_at(vim.api.nvim_get_current_buf())
     if not session then
@@ -354,6 +428,7 @@ function M.switch_harness(name)
     end, "Switch ACP harness")
 end
 
+---@param opts? Coterie.LaunchOptions
 function M.new_thread(opts)
     opts = opts or {}
     local open_opts = {
@@ -366,6 +441,8 @@ function M.new_thread(opts)
     return M.open(open_opts)
 end
 
+---@param opts? Coterie.StartOptions
+---@return boolean
 function M.open(opts)
     opts = opts or {}
     if opts.cmd == nil and opts.harness == nil and not vim.g.acp_cmd then
@@ -530,6 +607,8 @@ local function wait_result(respond, timeout, predicate, on_done)
     return nil, true
 end
 
+---@param controller Coterie.Session
+---@param item Coterie.Prompt
 local function ask_agent_reply(respond, controller, item, timeout)
     local function predicate()
         local info = session_info(controller)
@@ -549,6 +628,12 @@ local function ask_agent_reply(respond, controller, item, timeout)
     return wait_result(respond, timeout, predicate, on_done)
 end
 
+---@param name Coterie.Tool
+---@param args Coterie.ToolArgs
+---@param ctx { session_token: string }?
+---@param respond fun(result: Coterie.ToolResult)
+---@return Coterie.ToolResult? result
+---@return boolean? pending
 function M.agent_tool(name, args, ctx, respond)
     args = type(args) == "table" and args or {}
     local caller_session, caller_info = session_from_context(ctx)
@@ -802,6 +887,8 @@ function M.complete_session(arglead, opts)
     return out
 end
 
+---@param session_id? string
+---@param opts? Coterie.ResumeOptions
 function M.resume(session_id, opts)
     opts = opts or {}
     local cur = session_at(vim.api.nvim_get_current_buf())

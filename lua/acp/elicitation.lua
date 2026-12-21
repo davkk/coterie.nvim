@@ -881,6 +881,13 @@ local function hide_ui(opts, record)
     if type(opts.hide_ui) == "function" then pcall(opts.hide_ui, record) end
 end
 
+---@class Coterie.QuestionManager
+---@field active? table
+---@field queue table[]
+---@field by_key table
+---@field state? Coterie.State
+---@field closing? boolean
+---@field opts table
 local Manager = {}
 Manager.__index = Manager
 

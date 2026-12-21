@@ -111,6 +111,8 @@ Address an existing session by name, session ID or token. `send_agent` returns i
 
 `call_tool` returns a completed result with `text` and `isError`, or a pending request ID. Polling consumes the completed result. Unread results expire five minutes after completion.
 
-## Linting
+## Linting and type checking
 
 Install Luacheck (`brew install luacheck` or `luarocks install luacheck`) and run `luacheck lua plugin` from the repository root.
+
+Lua Language Server (`brew install lua-language-server`) reads the type hints in the Lua source. Run `lua-language-server --check=.` from the repository root with `VIMRUNTIME` set to Neovim's runtime directory. Inside Neovim, `:!lua-language-server --check=.` inherits it automatically.

@@ -440,6 +440,10 @@ local function format_markdown_table(rows, limit)
     return align_table(wrapped, nil, widths)
 end
 
+---@param line string
+---@return string? marker
+---@return integer? length
+---@return string? rest
 local function fence_token(line)
     local indent, marker, rest = line:match "^(%s*)(```+)(.*)$"
     if not marker then indent, marker, rest = line:match "^(%s*)(~~~+)(.*)$" end
@@ -454,7 +458,7 @@ local function missing_fence(text)
     local fence_char, fence_len = nil, 0
     for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
         local ch, len, rest = fence_token(line)
-        if ch then
+        if ch and len and rest then
             if not fence_char then
                 fence_char, fence_len = ch, len
             elseif ch == fence_char and len >= fence_len and rest:match "^%s*$" then
@@ -479,7 +483,7 @@ local function render_markdown_tables(text, width)
     while i <= n do
         local line = lines[i]
         local ch, len, rest = fence_token(line)
-        if ch then
+        if ch and len and rest then
             if not fence_char then
                 fence_char, fence_len = ch, len
             elseif ch == fence_char and len >= fence_len and rest:match "^%s*$" then

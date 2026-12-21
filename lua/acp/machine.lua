@@ -1,5 +1,6 @@
 local M = {}
 
+---@param state Coterie.State
 local function sync(state)
     local conn = state.conn or "idle"
     local turn = state.turn or "idle"
@@ -38,6 +39,26 @@ local function sync(state)
     if state._on_change then state._on_change(state) end
 end
 
+---@alias Coterie.Event
+---| "start"
+---| "fail"
+---| "exit"
+---| "stop"
+---| "attach_start"
+---| "attach_ok"
+---| "session_created"
+---| "configure_done"
+---| "child_attach"
+---| "subagent"
+---| "prompt_start"
+---| "prompt_done"
+---| "cancel_requested"
+---| "edit_start"
+---| "edit_cancel"
+---| "rewind_start"
+---| "rewind_done"
+
+---@type table<Coterie.Event, fun(state: Coterie.State)>
 local TRANSITIONS = {
     start = function(state)
         state.conn = "starting"
@@ -107,6 +128,8 @@ local TRANSITIONS = {
     end,
 }
 
+---@param state Coterie.State
+---@param event Coterie.Event
 function M.dispatch(state, event, _)
     local apply = TRANSITIONS[event]
     if not apply then error("unknown ACP machine event: " .. tostring(event)) end
@@ -115,14 +138,17 @@ function M.dispatch(state, event, _)
     return true
 end
 
+---@param state Coterie.State
 function M.sync(state)
     sync(state)
 end
 
+---@param state Coterie.State
 function M.is_ready(state)
     return state.conn == "ready"
 end
 
+---@param state Coterie.State
 function M.is_idle_turn(state)
     return state.turn == "idle"
 end

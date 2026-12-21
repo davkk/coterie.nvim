@@ -1,5 +1,40 @@
 local M = {}
 
+---@alias Coterie.Tool
+---| "list_agents"
+---| "list_harnesses"
+---| "launch_agent_ui"
+---| "set_agent_model"
+---| "send_agent"
+---| "ask_agent"
+---| "wait_agent"
+---| "read_agent"
+---| "stop_agent"
+
+---@class Coterie.ToolArgs
+---@field name? string
+---@field names? string[]
+---@field harness? string
+---@field cwd? string
+---@field prompt? string
+---@field model? string
+---@field effort? string
+---@field message? string
+---@field timeout_seconds? number
+---@field any? boolean
+---@field all? boolean
+
+---@class Coterie.ToolResult
+---@field text string
+---@field isError boolean
+
+---@class Coterie.Completed : Coterie.ToolResult
+---@field status "done"
+
+---@alias Coterie.Pending { status: "pending", id: string }
+---@alias Coterie.PollError { status: "error", isError: true, text: string }
+
+---@type table<string, { done: boolean, result?: Coterie.ToolResult }>
 local pending = {}
 local request_seq = 0
 local cached_address = nil
@@ -15,10 +50,12 @@ function M.server_address()
     end
 end
 
+---@param session_token string
 function M.job_env(session_token)
     return { NVIM = M.server_address(), COTERIE_SESSION_TOKEN = session_token }
 end
 
+---@return Coterie.ToolResult
 local function normalize_result(result, err)
     if err then
         local message = type(err) == "table" and (err.message or vim.inspect(err)) or tostring(err)
@@ -30,6 +67,10 @@ local function normalize_result(result, err)
     return { isError = false, text = tostring(result or "") }
 end
 
+---@param tool Coterie.Tool
+---@param args? Coterie.ToolArgs
+---@param session_token? string
+---@return Coterie.Completed | Coterie.Pending
 function M.call_tool(tool, args, session_token)
     args = type(args) == "table" and args or {}
     local ok_acp, acp = pcall(require, "acp")
@@ -69,6 +110,8 @@ function M.call_tool(tool, args, session_token)
     return { status = "pending", id = id }
 end
 
+---@param id string
+---@return Coterie.Completed | Coterie.Pending | Coterie.PollError
 function M.poll(id)
     if type(id) ~= "string" then return { status = "error", isError = true, text = "invalid request id" } end
     local entry = pending[id]

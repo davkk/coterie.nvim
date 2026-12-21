@@ -11,10 +11,13 @@ function M.supported(caps)
     return steering.supported == true
 end
 
+---@param item Coterie.Prompt?
 function M.is_pending(item)
     return type(item) == "table" and item.steer_state ~= nil
 end
 
+---@param queue Coterie.Prompt[]
+---@return integer
 function M.count(queue)
     local count = 0
     for _, item in ipairs(queue or {}) do
@@ -23,12 +26,15 @@ function M.count(queue)
     return count
 end
 
+---@param queue Coterie.Prompt[]
 function M.demote(queue)
     for _, item in ipairs(queue or {}) do
         if type(item) == "table" then item.steer_state = nil end
     end
 end
 
+---@param items (Coterie.Prompt|string)[]
+---@return ({ type: "text", text: string } | { type: "image", mimeType: string, data: string })[]
 function M.prompt_content(items)
     local prompt = {}
     for _, item in ipairs(items or {}) do

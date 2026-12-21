@@ -1,5 +1,14 @@
 local M = {}
 
+---@alias Coterie.Verbosity "low" | "medium" | "high"
+---@alias Coterie.HarnessConfig string | string[] | { cmd: string|string[], client_meta?: table }
+
+---@class Coterie.Harness
+---@field name string
+---@field cmd string[]
+---@field client_meta? table
+
+---@type Coterie.Verbosity[]
 M.verbosity_levels = { "low", "medium", "high" }
 
 local path = vim.fs.joinpath(vim.fn.stdpath "state", "acp-settings.json")
@@ -21,6 +30,7 @@ local function save_setting(key, value)
     local ok, err = pcall(function()
         local saved = load_settings()
         saved[key] = value
+        ---@diagnostic disable-next-line: param-type-mismatch -- :help mkdir() takes numeric permission bits (0700).
         vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
         require("acp.history").write_file(path .. ".tmp-XXXXXX", vim.json.encode(saved), path)
     end)
@@ -30,10 +40,13 @@ local function save_setting(key, value)
     return value
 end
 
+---@return Coterie.Verbosity
 function M.verbosity()
     return vim.list_contains(M.verbosity_levels, settings.verbosity) and settings.verbosity or "medium"
 end
 
+---@param value string
+---@return Coterie.Verbosity?
 function M.set_verbosity(value)
     if not vim.list_contains(M.verbosity_levels, value) then return nil end
     return save_setting("verbosity", value)
@@ -43,6 +56,8 @@ function M.show_edit_diffs()
     return settings.show_diffs == true
 end
 
+---@param value? boolean Toggle when omitted.
+---@return boolean
 function M.set_show_edit_diffs(value)
     if value == nil then value = not M.show_edit_diffs() end
     return save_setting("show_diffs", not not value)
@@ -59,7 +74,9 @@ local function normalize_harness_cmd(cmd)
     return out
 end
 
+---@return Coterie.Harness[]
 function M.configured_harnesses()
+    ---@type table<string, Coterie.HarnessConfig>?
     local raw = vim.g.coterie
     local list = {}
     if type(raw) ~= "table" then return list end
@@ -82,6 +99,8 @@ function M.configured_harnesses()
     return list
 end
 
+---@param name string
+---@return string[]?
 function M.harness_command(name)
     if type(name) ~= "string" then return nil end
     for _, harness in ipairs(M.configured_harnesses()) do
@@ -89,6 +108,9 @@ function M.harness_command(name)
     end
 end
 
+---@param name string?
+---@param cmd string[]
+---@return table?
 function M.harness_client_meta(name, cmd)
     local match
     for _, harness in ipairs(M.configured_harnesses()) do
@@ -101,6 +123,8 @@ function M.harness_client_meta(name, cmd)
     return match and match.client_meta
 end
 
+---@param cwd? string
+---@return string
 function M.normalize_cwd(cwd)
     if not cwd or cwd == "" then return vim.fn.getcwd() end
     local abs = vim.fn.fnamemodify(cwd, ":p")

@@ -1,15 +1,27 @@
 -- Session history shared across harnesses and cwds.
 -- One JSON file under stdpath("state"):
--- an array of { id, sessionId, title, cwd, harness, cmd, buffer, name, model,
--- effort, parentAddress, conversation, updatedAt } records, most recently updated first.
--- id is the static coterie session id; buffer is acp://<project>-<id> (or acp://<id> without a project).
--- updatedAt is epoch seconds.
+-- an array of session records, most recently updated first.
 -- The file is re-read before every write and replaced atomically, so
 -- concurrent Neovim instances merge instead of clobbering each other
 -- (last writer still wins within the read-write window).
 
 local M = {}
 local uv = vim.uv or vim.loop
+
+---@class Coterie.HistoryEntry
+---@field sessionId string Harness session ID.
+---@field id? string Stable Coterie token.
+---@field buffer? string acp://<project>-<id> or acp://<id>
+---@field title? string
+---@field cwd? string
+---@field harness? string
+---@field cmd? string[]
+---@field name? string
+---@field model? string
+---@field effort? string
+---@field parentAddress? string
+---@field conversation? table
+---@field updatedAt? number|string Epoch seconds or an ISO timestamp from the harness.
 
 local MAX_ENTRIES = 500
 
@@ -27,9 +39,9 @@ local function parse_time(value)
     local y, mo, d, h, mi, s = value:match "^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)"
     if not y then return nil end
     local ok, epoch = pcall(os.time, {
-        year = tonumber(y),
-        month = tonumber(mo),
-        day = tonumber(d),
+        year = tonumber(y) --[[@as integer]],
+        month = tonumber(mo) --[[@as integer]],
+        day = tonumber(d) --[[@as integer]],
         hour = tonumber(h),
         min = tonumber(mi),
         sec = tonumber(s),
@@ -155,6 +167,7 @@ local function merge_into(list, entry)
 end
 
 --- All recorded sessions, most recently updated first.
+---@return Coterie.HistoryEntry[]
 function M.list()
     local entries = load()
     return entries
@@ -162,6 +175,7 @@ end
 
 --- Merge entries into the store and persist. Returns true on success;
 --- failures are reported once and never raise into session code.
+---@param entries Coterie.HistoryEntry[]
 function M.record_many(entries)
     local valid = {}
     for _, entry in ipairs(entries or {}) do
@@ -201,6 +215,7 @@ function M.record_many(entries)
     return true
 end
 
+---@param entry Coterie.HistoryEntry
 function M.record(entry)
     return M.record_many({ entry })
 end
@@ -210,6 +225,9 @@ function M.short_id(id)
 end
 
 --- Exact sessionId match, else a unique prefix match (min length 4).
+---@param id string
+---@param harness? string
+---@return Coterie.HistoryEntry?
 function M.find(id, harness)
     if type(id) ~= "string" or id == "" then return nil end
     local entries = load()

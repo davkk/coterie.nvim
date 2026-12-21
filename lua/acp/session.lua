@@ -21,6 +21,8 @@ local function steer_lock_notice(action)
     vim.notify("ACP: message is being steered; wait for it to settle before " .. action, vim.log.levels.WARN)
 end
 
+---@param list Coterie.Attachment[]?
+---@return Coterie.Attachment[]
 local function clone_attachments(list)
     local out = {}
     for _, att in ipairs(list or {}) do
@@ -168,7 +170,11 @@ local function clear_pending_images(list)
     end
 end
 
+---@param on_wipe fun(session: Coterie.Session)
+---@param on_sessions? fun(entries: Coterie.HistoryEntry[])
+---@return Coterie.Session
 local function new_session(on_wipe, on_sessions)
+    ---@class Coterie.Session
     local M = {}
     local uv = vim.uv or vim.loop
 
@@ -1106,9 +1112,10 @@ local function new_session(on_wipe, on_sessions)
         if type(path) ~= "string" or type(old) ~= "string" or type(new) ~= "string" then return nil end
         local entry = { plus = 0, minus = 0 }
         if added or old ~= new then
+            ---@diagnostic disable-next-line: deprecated -- vim.diff supports older Neovim versions.
             local diff = (vim.text and vim.text.diff) or vim.diff
             local ok, hunks = pcall(diff, old, new, { result_type = "unified", ctxlen = 3 })
-            if not ok then return nil end
+            if not ok or type(hunks) ~= "string" then return nil end
             for sign in hunks:gmatch "\n([+-])" do
                 if sign == "+" then
                     entry.plus = entry.plus + 1
@@ -1733,6 +1740,7 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "subagent_update" then
             local child_id = update.sessionId
             if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
+                ---@type Coterie.Session?
                 local child = state.children[child_id]
                 if not child then
                     local ctx = {
@@ -1889,9 +1897,10 @@ local function new_session(on_wipe, on_sessions)
 
     function M.focus_question()
         local record = state._question_manager and state._question_manager.active
-        local block = record and record.block
+        if not record then return end
+        local block = record.block
         local buf = state.buf
-        if not block or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode(1):match "^[iR]" then return end
+        if not buf or not block or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode(1):match "^[iR]" then return end
         if state.render_dirty then M.render() end
         local field = record.doc.fields[1]
         local offset = field and block.answer_rows[field.key] or 1
@@ -2320,7 +2329,7 @@ local function new_session(on_wipe, on_sessions)
             -- The render below restores streamed output. Don't reject its
             -- temporary removal as a user edit to protected transcript lines.
             state.undoing_draft = not state.undoing_inline
-            local ok, err = pcall(vim.cmd, "silent undo")
+            local ok, err = pcall(function() vim.cmd "silent undo" end)
             state.undoing_draft = nil
             if not ok then
                 state.undoing_inline = false
@@ -2373,7 +2382,7 @@ local function new_session(on_wipe, on_sessions)
             mark_composer(buf, state.draft_bounds[1])
         end
         if new_nlines < 1 and edit.first then
-            pcall(vim.cmd, "undojoin")
+            pcall(vim.cmd.undojoin)
             state.rendering = true
             local ok = pcall(set_lines, buf, edit.first, edit.first, { "" })
             state.rendering = false
@@ -2477,7 +2486,7 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if not edit or not buf or not vim.api.nvim_buf_is_valid(buf) or state.rewind_pending then return end
         local first, last = inline_range()
-        if not first then return end
+        if not first or not last then return end
         local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
         edit.lines = lines
         edit.nlines = #lines
@@ -2728,7 +2737,8 @@ local function new_session(on_wipe, on_sessions)
             if findstart == 1 then return slash_start(buf) end
             local items = state.slash_items
             if base ~= "" then
-                if vim.list_contains(vim.opt_local.completeopt:get(), "fuzzy") then
+                local completeopt = vim.opt_local.completeopt:get()
+                if type(completeopt) == "table" and vim.list_contains(completeopt, "fuzzy") then
                     items = vim.fn.matchfuzzy(items, base, { key = "word", matchseq = 1 })
                 else
                     items = vim.tbl_filter(function(item) return vim.startswith(item.word, base) end, items)
@@ -2849,7 +2859,7 @@ local function new_session(on_wipe, on_sessions)
                 and state.inline_edit.block.kind == "question"
             if state.inline_edit and not (editing_question and active_question) then
                 cancel_inline_edit()
-            elseif active_question then
+            elseif question_mgr and active_question then
                 question_mgr:cancel_active()
             elseif state.prompt_in_flight then
                 M.cancel()
@@ -3341,7 +3351,7 @@ local function new_session(on_wipe, on_sessions)
                 state.inline_edit.nlines = 1
             else
                 local first, last = inline_range()
-                if first and last > first then
+                if first and last and last > first then
                     state.inline_edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
                     state.inline_edit.nlines = #state.inline_edit.lines
                 end
@@ -3362,6 +3372,7 @@ local function new_session(on_wipe, on_sessions)
         local streaming = stream and stream.target == segment and not state.render_dirty and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
         if streaming then
+            ---@cast stream -nil
             local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
             patch_lines(buf, stream.first, stream.last, lines, before_write)
             regions.resize(state, stream, stream.first + #lines)
@@ -3828,8 +3839,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.preview_under_cursor()
-        if state.preview then
-            local preview = state.preview
+        local preview = state.preview
+        if preview then
             if preview.win and vim.api.nvim_win_is_valid(preview.win) then
                 vim.api.nvim_set_current_win(preview.win)
                 return true
@@ -4285,6 +4296,7 @@ local function new_session(on_wipe, on_sessions)
             and not state.rewind_pending
     end
 
+    ---@param on_done? Coterie.ListCallback
     function M.list_sessions(on_done)
         if not transport_job() then
             if on_done then on_done(nil, "no active agent") end
@@ -4325,6 +4337,8 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
+    ---@param target string|Coterie.HistoryEntry
+    ---@param opts? Coterie.AttachOptions
     function M.attach_session(target, opts)
         opts = opts or {}
         if state.read_only then return false end
@@ -4472,7 +4486,7 @@ local function new_session(on_wipe, on_sessions)
 
         local connection = state.connection
         local function send_attach(attempt)
-            if state.connection ~= connection or not connection.job or state.session_id ~= id then return end
+            if not connection or state.connection ~= connection or not connection.job or state.session_id ~= id then return end
             request(method, {
                 sessionId = id,
                 cwd = state.cwd,
@@ -4525,6 +4539,12 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function launch_connection(cmd, harness, switching, fail, initialized)
+        ---@class Coterie.Connection : Coterie.Transport
+        ---@field owner_state Coterie.State
+        ---@field root_controller Coterie.Session
+        ---@field stderr string[]
+        ---@field questions? table<string, table>
+        ---@field harness? string
         local conn = {
             owner_state = state, root_controller = M, next_id = 0, pending = {},
             stderr = {}, views = {}, pending_updates = {}, startup_messages = {},
@@ -4623,6 +4643,8 @@ local function new_session(on_wipe, on_sessions)
         end)
     end
 
+    ---@param opts? Coterie.StartOptions
+    ---@return boolean
     function M.start(opts)
         if closed then return false end
         opts = opts or {}
@@ -4919,6 +4941,7 @@ local function new_session(on_wipe, on_sessions)
         return false
     end
 
+    ---@param on_result? Coterie.ConfigCallback
     function M.set_config_option(config_id, value, on_result)
         if state.switching then
             local message = "wait for the harness switch before changing settings"
@@ -5023,7 +5046,7 @@ local function new_session(on_wipe, on_sessions)
             end
             finish(accepted .. "The requested model is unconfirmed and the change may be deferred.", false)
         end)
-        if not sent then return finish("Could not request the model change.", true) end
+        if not sent or not request_id then return finish("Could not request the model change.", true) end
         local pending = (state.connection or state).pending
         timer = vim.defer_fn(function()
             pending[request_id] = nil
@@ -5064,6 +5087,10 @@ local function new_session(on_wipe, on_sessions)
         return M.set_config_option(option_id(opt), choices[next_idx].value)
     end
 
+    ---@param text string?
+    ---@param attachments? Coterie.Attachment[]
+    ---@param opts? { steer?: boolean }
+    ---@return Coterie.Prompt? item Nil when the session cannot accept the message.
     function M.submit_message(text, attachments, opts)
         if state.switching then
             vim.notify("ACP: wait for the harness switch before sending", vim.log.levels.WARN)
@@ -5086,6 +5113,7 @@ local function new_session(on_wipe, on_sessions)
         if (not text or text == "") and not has_images then return nil end
         text = text or ""
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
+        ---@type Coterie.Prompt
         local item = { text = text, attachments = attachments }
         -- Only agent RPC opts into steering. Never bypass a queued draft.
         local steer = opts and opts.steer and state.turn == "running" and state.steering_supported
@@ -5154,8 +5182,8 @@ local function new_session(on_wipe, on_sessions)
         return type(sc) == "table" and sc.close ~= nil and sc.close ~= false and sc.close ~= vim.NIL
     end
 
-    local function adopt_session(conn, init, result, cmd, servers, thread)
-        local source = state.connection
+    ---@param source Coterie.Connection
+    local function adopt_session(source, conn, init, result, cmd, servers, thread)
         local source_id, close_source = state.session_id, supports_session_close()
         state.archived = state.archived or {}
         for _, block in ipairs(state.blocks) do
@@ -5194,6 +5222,12 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.switch_harness(name)
+        local function warn(reason)
+            vim.notify("ACP: " .. reason, vim.log.levels.WARN)
+            return false
+        end
+        local source = state.connection
+        if not source then return warn("switch from an active root session") end
         local function blocked()
             if closed or state.read_only or not state.session_id then return "switch from an active root session" end
             if state.status ~= "ready" or state.prompt_in_flight then return "wait for the current turn to finish" end
@@ -5201,7 +5235,8 @@ local function new_session(on_wipe, on_sessions)
             if state.inline_edit or state.rewind_pending then return "finish the current edit or rewind" end
             if elicitation().summary(state).pending > 0 then return "answer the pending question first" end
             if next(state.background_tasks) then return "wait for background work to finish" end
-            for _, child_view in pairs(state.connection.views) do
+            if state.connection ~= source then return "source session changed" end
+            for _, child_view in pairs(source.views) do
                 if child_view.state ~= state then
                     local info = child_view.controller.agent_info()
                     if info.working or info.requires_action or info.questions.pending > 0 then
@@ -5210,17 +5245,12 @@ local function new_session(on_wipe, on_sessions)
                 end
             end
         end
-        local function warn(reason)
-            vim.notify("ACP: " .. reason, vim.log.levels.WARN)
-            return false
-        end
         local reason = blocked()
         if reason then return warn(reason) end
         if state.switching then return warn("a harness switch is already in progress") end
         if state.harness == name then return true end
         local cmd = harness_command(name)
         if not cmd then return warn("unknown harness: " .. tostring(name)) end
-        local source = state.connection
         local function fail(message)
             local candidate = state.switching
             state.switching = nil
@@ -5239,11 +5269,11 @@ local function new_session(on_wipe, on_sessions)
                 if state.switching ~= conn then return end
                 if err then return fail("session/new error: " .. json_text(err)) end
                 local reason_now = blocked()
-                if reason_now or state.connection ~= source then return fail(reason_now or "source session changed") end
+                if reason_now then return fail(reason_now) end
 
                 local saved, thread = pcall(conversation.begin_segment, state, harness_name(), name, cmd, result.sessionId)
                 if not saved then return fail("could not save the harness switch: " .. tostring(thread)) end
-                adopt_session(conn, init, result, cmd, servers, thread)
+                adopt_session(source, conn, init, result, cmd, servers, thread)
                 for _, msg in ipairs(conn.startup_messages) do handle_message(conn, msg) end
                 conn.startup_messages = nil
                 record_history()
@@ -5298,6 +5328,7 @@ local function new_session(on_wipe, on_sessions)
         on_wipe(M)
     end
 
+    ---@param opts? Coterie.StopOptions
     function M.stop(opts)
         opts = type(opts) == "table" and opts or {}
         if not opts.skip_history and state.conversation and state.conn == "ready" then M.record_history() end
@@ -5561,7 +5592,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.reply(first, last)
         local buf = state.buf
-        if closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then return end
+        if not buf or closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then return end
         if state.inline_edit then
             return vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
         end
@@ -5924,7 +5955,7 @@ local function new_session(on_wipe, on_sessions)
                 local edit = state.inline_edit
                 if edit and edit.first and not state.rendering then
                     if (edit.nlines or 0) < 1 then
-                        pcall(vim.cmd, "undojoin")
+                        pcall(vim.cmd.undojoin)
                         state.rendering = true
                         local ok = pcall(set_lines, buf, edit.first, edit.first, { "" })
                         state.rendering = false
@@ -5943,7 +5974,7 @@ local function new_session(on_wipe, on_sessions)
                         end
                     else
                         local first, last = inline_range()
-                        edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
+                        if first and last then edit.lines = vim.api.nvim_buf_get_lines(buf, first, last, false) end
                     end
                     if edit.changed and edit_restored(edit) then return cancel_inline_edit() end
                     if edit.range then regions.resize(state, edit.range, edit.first + edit.nlines) end
@@ -5968,8 +5999,8 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
                 sync_editability(buf)
-                if state.preview then
-                    local preview = state.preview
+                local preview = state.preview
+                if preview then
                     local keep = false
                     if preview.win and vim.api.nvim_win_is_valid(preview.win) then
                         if preview.block then

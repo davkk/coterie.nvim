@@ -39,6 +39,7 @@ end
 function M.archive(blocks, replace)
     local data = vim.mpack.encode(snapshot_blocks(blocks))
     local dir = directory()
+    ---@diagnostic disable-next-line: param-type-mismatch -- :help mkdir() takes numeric permission bits (0700).
     vim.fn.mkdir(dir, "p", 448)
     local path = history.write_file(dir .. "/segment-XXXXXX", data, replace and snapshot_path(replace))
     return vim.fs.basename(path)

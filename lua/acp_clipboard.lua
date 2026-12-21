@@ -170,6 +170,7 @@ function M.read()
     if custom_mime then return custom_mime, custom_data end
 
     local os = (vim.uv or vim.loop).os_uname()
+    if not os then return nil end
     if os.sysname == "Darwin" then
         return capture_png { "/usr/bin/osascript", "-l", "JavaScript", "-e", macos_image }
     end

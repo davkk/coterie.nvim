@@ -1,5 +1,6 @@
 local registry = require "acp.registry"
 
+---@class Coterie : Coterie.Registry
 local M = {}
 
 for name, fn in pairs(registry) do
