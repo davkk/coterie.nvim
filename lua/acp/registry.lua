@@ -1016,11 +1016,60 @@ function M.shutdown_agents()
         end
         for _, session in ipairs(sessions) do add(session) end
         for session in pairs(tracked_sessions) do add(session) end
+        local entries = {}
+        for _, session in ipairs(active) do
+            if type(session.history_entry) == "function" then
+                local eok, entry = pcall(session.history_entry)
+                if eok and entry then entries[#entries + 1] = entry end
+            end
+        end
+        if #entries > 0 then history.record_many(entries) end
         for _, session in ipairs(active) do
             if type(session.cancel) == "function" then pcall(session.cancel) end
         end
+        local waiters = {}
         for _, session in ipairs(active) do
-            if type(session.stop) == "function" then pcall(session.stop, { wait_ms = 2000 }) end
+            if type(session._begin_release) == "function" then
+                local wok, waiter = pcall(session._begin_release)
+                if wok and type(waiter) == "function" then waiters[#waiters + 1] = waiter end
+            end
+        end
+        if #waiters > 0 then
+            vim.wait(2000, function()
+                for _, is_settled in ipairs(waiters) do
+                    if not is_settled() then return false end
+                end
+                return true
+            end, 50)
+        end
+        local jobs, seen_jobs = {}, {}
+        for _, session in ipairs(active) do
+            if type(session.stop) == "function" then
+                local sok, stopped = pcall(session.stop, { skip_history = true, skip_release = true, wait_ms = 0 })
+                if sok and type(stopped) == "table" then
+                    for _, job in ipairs(stopped) do
+                        if type(job) == "number" and job > 0 and not seen_jobs[job] then
+                            seen_jobs[job] = true
+                            jobs[#jobs + 1] = job
+                        end
+                    end
+                end
+            end
+        end
+        if #jobs > 0 then
+            local wok, results = pcall(vim.fn.jobwait, jobs, 2000)
+            if wok and type(results) == "table" then
+                local remaining = {}
+                for i, code in ipairs(results) do
+                    if code == -1 then
+                        local job = jobs[i]
+                        local pid = vim.fn.jobpid(job)
+                        if type(pid) == "number" and pid > 0 then pcall(uv.kill, pid, "sigkill") end
+                        remaining[#remaining + 1] = job
+                    end
+                end
+                if #remaining > 0 then pcall(vim.fn.jobwait, remaining, 500) end
+            end
         end
     end)
     shutting_down = false

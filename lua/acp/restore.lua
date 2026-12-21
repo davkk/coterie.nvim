@@ -7,9 +7,16 @@ function M.refresh_history()
     if not ok or type(acp.all_sessions) ~= "function" then return end
     local sessions_ok, sessions = pcall(acp.all_sessions)
     if not sessions_ok or type(sessions) ~= "table" then return end
+    local entries = {}
     for _, session in ipairs(sessions) do
-        if type(session.record_history) == "function" then pcall(session.record_history) end
+        if type(session.history_entry) == "function" then
+            local entry_ok, entry = pcall(session.history_entry)
+            if entry_ok and entry then entries[#entries + 1] = entry end
+        elseif type(session.record_history) == "function" then
+            pcall(session.record_history)
+        end
     end
+    if #entries > 0 then require("acp.history").record_many(entries) end
 end
 
 local function entries_by_buffer()

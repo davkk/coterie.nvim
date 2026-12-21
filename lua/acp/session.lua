@@ -2717,16 +2717,16 @@ local function new_session(on_wipe, on_sessions)
         if type(value) == "number" or type(value) == "boolean" then return tostring(value) end
     end
 
-    record_history = function()
-        if state.read_only or (state.depth or 0) > 0 then return end
-        if not state.session_id then return end
+    local function history_entry()
+        if state.read_only or (state.depth or 0) > 0 then return nil end
+        if not state.session_id then return nil end
         local buf = state.buf
         local buf_name = type(buf) == "number"
                 and vim.api.nvim_buf_is_valid(buf)
                 and vim.api.nvim_buf_get_name(buf)
             or nil
         if buf_name == "" then buf_name = nil end
-        return history.record {
+        return {
             id = state.token,
             sessionId = state.session_id,
             title = state.session_title,
@@ -2741,6 +2741,12 @@ local function new_session(on_wipe, on_sessions)
             conversation = state.conversation,
             updatedAt = os.time(),
         }
+    end
+
+    record_history = function()
+        local entry = history_entry()
+        if not entry then return end
+        return history.record(entry)
     end
 
     ensure_buffer = function()
@@ -5336,8 +5342,7 @@ local function new_session(on_wipe, on_sessions)
         return candidate ~= nil
     end
 
-    local function release_agent(wait_ms)
-        wait_ms = wait_ms or 3000
+    local function begin_release_agent()
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         if
@@ -5346,15 +5351,22 @@ local function new_session(on_wipe, on_sessions)
             or not transport_job()
             or not supports_session_close()
         then
-            return
+            return nil
         end
         local id = state.session_id
         local settled = false
         request("session/close", { sessionId = id }, function()
             settled = true
         end)
-        vim.wait(wait_ms, function() return settled end, 50)
+        return function() return settled end
     end
+
+    local function release_agent(wait_ms)
+        local is_settled = begin_release_agent()
+        if is_settled then vim.wait(wait_ms or 3000, is_settled, 50) end
+    end
+
+    M._begin_release = begin_release_agent
 
     local function cleanup_session()
         if closed then return end
@@ -5369,13 +5381,16 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.stop(opts)
-        if state.conversation and state.conn == "ready" then M.record_history() end
+        opts = type(opts) == "table" and opts or {}
+        if not opts.skip_history and state.conversation and state.conn == "ready" then M.record_history() end
+        local stopped_jobs = {}
         if state.switching then
             state.switching.pending = {}
-            stop_job(state.switching.job)
+            local sjob = state.switching.job
+            stop_job(sjob)
+            if sjob and sjob > 0 then stopped_jobs[#stopped_jobs + 1] = sjob end
             state.switching = nil
         end
-        opts = type(opts) == "table" and opts or {}
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
         local buf = state.buf
@@ -5384,7 +5399,7 @@ local function new_session(on_wipe, on_sessions)
         state.prompt_queue = {}
         state.steer_inflight = nil
         if not is_child then machine().dispatch(state, "stop") end
-        if not is_child and job then release_agent(opts.wait_ms) end
+        if not is_child and job and not opts.skip_release then release_agent(opts.wait_ms) end
         state.job = nil
         if is_child then
             if state.session_id then unregister_view(state.session_id) end
@@ -5394,6 +5409,7 @@ local function new_session(on_wipe, on_sessions)
         else
             if conn then conn.job = nil end
             stop_job(job, opts.wait_ms)
+            if job and job > 0 then stopped_jobs[#stopped_jobs + 1] = job end
             if conn then
                 conn.pending = {}
                 for _, view in pairs(conn.views or {}) do
@@ -5411,6 +5427,7 @@ local function new_session(on_wipe, on_sessions)
         if not closed and buf and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
             M.schedule_render()
         end
+        return stopped_jobs
     end
 
     function M.close()
@@ -5430,7 +5447,7 @@ local function new_session(on_wipe, on_sessions)
     function M.buffer() return state.buf end
     function M.child_uri() return state.child_uri end
 
-    function M.record_history()
+    function M.history_entry()
         local thread = state.conversation
         if thread and state.session_id and state.conn == "ready" then
             local ok, snapshot = pcall(conversation.archive, state.blocks, thread.activeSnapshot)
@@ -5440,7 +5457,12 @@ local function new_session(on_wipe, on_sessions)
                 vim.notify("ACP: could not save the current transcript: " .. tostring(snapshot), vim.log.levels.WARN)
             end
         end
-        record_history()
+        return history_entry()
+    end
+
+    function M.record_history()
+        local entry = M.history_entry()
+        if entry then return history.record(entry) end
     end
 
     function M._remove_child(id, child)
