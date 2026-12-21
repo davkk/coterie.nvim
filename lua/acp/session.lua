@@ -1,5 +1,6 @@
 local clipboard_image = require("acp_clipboard").read
 local rewind = require "acp_rewind"
+local agents = require "acp.agents"
 local config = require "acp.config"
 local history = require "acp.history"
 local conversation = require "acp.conversation"
@@ -39,7 +40,7 @@ local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
 local NS_SEPARATOR = vim.api.nvim_create_namespace "acp_separator"
 local NS_REGION = vim.api.nvim_create_namespace "acp_region"
-local THINKING_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
+local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
@@ -96,24 +97,17 @@ local function new_session(on_wipe, on_sessions)
     local function set_activity(kind)
         if state.activity == kind then return end
         state.activity = kind
-        if kind then
-            state.activity_frame = 0
+        if kind == "thinking" or kind == "working" then
             if not state.activity_timer then
-                local uv = vim.uv or vim.loop
+                state.activity_frame = 0
                 state.activity_timer = uv.new_timer()
                 state.activity_timer:start(
                     200,
                     200,
                     vim.schedule_wrap(function()
-                        if not state.activity then
-                            stop_activity_timer()
-                            return
-                        end
+                        if not state.activity_timer then return end
                         state.activity_frame = state.activity_frame + 1
-                        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
-                            sync_winbar(state.buf)
-                            if state.activity == "thinking" and not state.loading then sync_rule(state.buf) end
-                        end
+                        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
                     end)
                 )
             end
@@ -3045,18 +3039,10 @@ local function new_session(on_wipe, on_sessions)
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
-        local question_mgr = state._question_manager
-        local kind = "idle"
-        if state.switching or state.loading or state.status == "loading" or state.status == "starting" then
-            kind = "loading"
-        elseif state.activity == "thinking" then
-            kind = "thinking"
-        elseif state.activity then
-            kind = "working"
-        end
+        local info = M.agent_info()
         local model = option_label(model_option())
         return {
-            activity = kind,
+            activity = agents.status(info),
             status = state.switching and ("switching to " .. state.switching.harness)
                 or (not state.read_only and state.name or nil),
             subagents = (state.agent_count or 0) == 0 and active_subagent_note() or nil,
@@ -3064,8 +3050,8 @@ local function new_session(on_wipe, on_sessions)
             agent_alert = state.agent_alert,
             queued = queued,
             steer = steered,
-            question = question_mgr and question_mgr.active and true or false,
-            queued_forms = question_mgr and #question_mgr.queue or 0,
+            question = info.questions.active ~= nil,
+            queued_forms = info.questions.queued,
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
@@ -3109,8 +3095,8 @@ local function new_session(on_wipe, on_sessions)
         local row = state.separator and state.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
         local text = state.separator.indicator
-        if not text and state.activity == "thinking" and not state.loading then
-            text = THINKING_FRAMES[(state.activity_frame or 0) % #THINKING_FRAMES + 1]
+        if not text and state.activity_timer and not state.loading then
+            text = DOT_FRAMES[state.activity_frame % #DOT_FRAMES + 1]
         end
         if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
@@ -3123,7 +3109,7 @@ local function new_session(on_wipe, on_sessions)
     sync_winbar = function(buf)
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             if vim.api.nvim_win_is_valid(win) then
-                local rendered = winbar().render(winbar_info(vim.api.nvim_win_get_width(win)), state.activity_frame)
+                local rendered = winbar().render(winbar_info(vim.api.nvim_win_get_width(win)))
                 local opts = vim.wo[win][0]
                 if opts.winbar ~= rendered then opts.winbar = rendered end
             end
@@ -4744,6 +4730,7 @@ local function new_session(on_wipe, on_sessions)
                 apply_start_config(opts, function()
                     machine().dispatch(state, "configure_done")
                     capture_turn_config_baseline()
+                    M.schedule_render()
                     if type(opts.on_ready) == "function" then pcall(opts.on_ready) end
                     flush_prompts()
                     M.list_sessions()

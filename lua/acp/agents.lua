@@ -230,7 +230,7 @@ function M.switch(sessions, name)
     target.session.focus_question()
 end
 
--- Resolve the parent once per state change, outside the winbar animation.
+-- Resolve the parent once per state change.
 function M.refresh(sessions)
     local items = entries(sessions, true)
     local by_address = {}

@@ -1,48 +1,39 @@
 local M = {}
 
-M.BUSY_FRAMES = { "▫", "▪" }
-M.IDLE_FRAME = "▪"
 M.SHORT_WIDTH = 72
 
 local function ensure_hl()
     if M._hl then return end
     M._hl = true
     local rule = vim.api.nvim_get_hl(0, { name = "AcpRule", link = false })
-    local defs = {
-        "AcpWinbarBusy",
-        "AcpWinbarQueue",
-        "AcpWinbarSteer",
-        "AcpWinbarHarness",
-        "AcpWinbarModel",
-        "AcpWinbarEffort",
-        "AcpWinbarContext",
-        "AcpWinbarSep",
-    }
-    for _, name in ipairs(defs) do
+    local function define(name, fg, ctermfg)
         vim.api.nvim_set_hl(0, name, {
-            fg = rule.fg,
+            fg = fg or rule.fg,
+            ctermfg = ctermfg,
             bg = rule.bg,
             sp = rule.sp,
             bold = false,
             nocombine = true,
         })
     end
+    define("AcpWinbarIdle", 0x98c379, 10)
+    define("AcpWinbarBusy", 0xe5c07b, 11)
+    define("AcpWinbarAlert", 0xe06c75, 9)
+    local defs = {
+        "AcpWinbarQueue",
+        "AcpWinbarSteer",
+        "AcpWinbarModel",
+        "AcpWinbarEffort",
+        "AcpWinbarContext",
+        "AcpWinbarSep",
+    }
+    for _, name in ipairs(defs) do
+        define(name)
+    end
     local warn = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })
     local warning = vim.api.nvim_get_hl(0, { name = "WarningMsg", link = false })
-    vim.api.nvim_set_hl(0, "AcpWinbarEdit", {
-        fg = (warn and warn.fg) or (warning and warning.fg) or 0xe5c07b,
-        bg = rule.bg,
-        sp = rule.sp,
-        bold = false,
-        nocombine = true,
-    })
-    vim.api.nvim_set_hl(0, "AcpWinbarQuestion", {
-        fg = 0xc678dd,
-        bg = rule.bg,
-        sp = rule.sp,
-        bold = false,
-        nocombine = true,
-    })
+    define("AcpWinbarEdit", warn.fg or warning.fg or 0xe5c07b)
+    define("AcpWinbarQuestion", 0xc678dd)
 end
 
 local function esc(text)
@@ -51,10 +42,6 @@ end
 
 local function hl(name, text)
     return "%#" .. name .. "#" .. esc(text)
-end
-
-local function frame(frames, frame_idx)
-    return frames[(frame_idx or 0) % #frames + 1]
 end
 
 local function compact_count(n)
@@ -91,19 +78,20 @@ function M.note(info)
     return note
 end
 
---- Activity slot: toggle2 spinner when busy, static filled box when idle.
---- info.activity: idle|loading|thinking|working
---- info.status: optional activity text shown next to the spinner.
-function M.activity(info, frame_idx)
+function M.activity(info)
     ensure_hl()
     info = info or {}
-    local kind = info.activity or "idle"
-    local busy = kind == "loading" or kind == "thinking" or kind == "working"
-    local spinner = busy and frame(M.BUSY_FRAMES, frame_idx) or M.IDLE_FRAME
-    local pieces = { hl("AcpWinbarBusy", spinner) }
+    local kind = info.activity
+    local group = "AcpWinbarIdle"
+    if kind == "question" or kind == "failed" or info.question or info.agent_alert then
+        group = "AcpWinbarAlert"
+    elseif kind == "working" or kind == "thinking" or kind == "loading" then
+        group = "AcpWinbarBusy"
+    end
+    local pieces = { hl(group, "▪") }
     local note = M.note(info)
     if note ~= "" then pieces[#pieces + 1] = hl("AcpWinbarQueue", note) end
-    return table.concat(pieces, " ")
+    return table.concat(pieces, " "), group
 end
 
 local function plain_width(s)
@@ -124,7 +112,7 @@ end
 --- Full winbar statusline string.
 --- info: { activity, queued, steer, question, queued_forms, status, subagents, harness, model, model_short, effort, context, session_id, read_only, editing, width }
 --- width nil/0 means unbounded.
-function M.render(info, frame_idx)
+function M.render(info)
     ensure_hl()
     info = info or {}
     local width = info.width or 0
@@ -159,7 +147,7 @@ function M.render(info, frame_idx)
     local reserved = #badges > 0 and (1 + plain_width(badge_body)) or 0
     local avail = width > 0 and math.max(0, width - reserved) or 0
 
-    local activity_str = M.activity(info, frame_idx)
+    local activity_str, activity_group = M.activity(info)
     local activity_w = plain_width(activity_str)
     local note = M.note(info)
     local activity_sep = note ~= "" and hl("AcpWinbarSep", " · ") or " "
@@ -205,7 +193,7 @@ function M.render(info, frame_idx)
 
     local config = {}
     if chosen.harness and chosen.harness ~= "" then
-        config[#config + 1] = hl("AcpWinbarHarness", chosen.harness)
+        config[#config + 1] = hl(activity_group, chosen.harness)
     end
     if chosen.model and chosen.model ~= "" then
         config[#config + 1] = hl("AcpWinbarModel", chosen.model)

@@ -5,6 +5,7 @@ Chat with coding agents in a plain Neovim buffer.
 A Neovim client for [Agent Client Protocol](https://agentclientprotocol.com) (ACP) agents, built to feel native: no terminal pane or separate TUI, just buffers, windows, and commands.
 
 - Chat lives in a normal buffer over any ACP harness (opencode, Claude Code, Codex, Cursor).
+- The solid square and harness name in the winbar share a status color. Green means idle, yellow means busy or loading, and red flags a question or failure. Dots above the prompt keep moving as the agent goes from thinking to working.
 - Persistent sessions: history, harness-agnostic `:Acp resume`, `:Acp <harness> <session>` with fuzzy session completion, and automatic buffer restore after Neovim `:restart`.
 - Run `:Acp id` in a chat to print `:Acp resume <full-session-id>`. The winbar shows the first 12 characters when space permits. You can resume with that prefix if it uniquely identifies a saved session. Read-only subagents show their ID only.
 - Between turns, use `:Acp harness [name]` to switch the current buffer to a fresh session in the same directory. With no name, it opens the harness picker. Set the destination model or effort before sending to show all three settings in one switch indicator.
