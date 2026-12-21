@@ -4293,6 +4293,10 @@ local function new_session(on_wipe, on_sessions)
         next_step()
     end
 
+    local function rewind_hook()
+        return config.harness_rewind(state.harness, state.cmd)
+    end
+
     local function can_rewind(target)
         if state.switching then
             vim.notify("ACP: wait for the harness switch before rewinding", vim.log.levels.WARN)
@@ -4300,7 +4304,7 @@ local function new_session(on_wipe, on_sessions)
             vim.notify("ACP: place the cursor on a sent message", vim.log.levels.WARN)
         elseif state.read_only then
             vim.notify("ACP: subagent sessions are read-only", vim.log.levels.WARN)
-        elseif not target.rewind_cursor then
+        elseif not target.rewind_cursor and not rewind_hook() then
             vim.notify("ACP: the agent provided no rewind point for this message", vim.log.levels.WARN)
         elseif state.rewind_pending then
             vim.notify("ACP: a rewind is already in progress", vim.log.levels.WARN)
@@ -4368,7 +4372,20 @@ local function new_session(on_wipe, on_sessions)
         end
         if not transport_job() or not state.session_id then return end
         if system_notification(target) or not vim.list_contains(state.transcript.blocks, target) then return end
-        local token = { cursor_id = target.rewind_cursor }
+        local cursor_id = target.rewind_cursor
+        local hook = not cursor_id and rewind_hook() or nil
+        local prompts, ordinal
+        if not cursor_id then
+            prompts, ordinal = {}, nil
+            for _, block in ipairs(state.transcript.blocks) do
+                if block.kind == "user" and not system_notification(block) then
+                    prompts[#prompts + 1] = block.text
+                    if block == target then ordinal = #prompts end
+                end
+            end
+            if not ordinal then return end
+        end
+        local token = { cursor_id = cursor_id }
         state.rewind_pending = token
         machine().dispatch(state, "rewind_start")
         if vim.api.nvim_get_mode().mode:match "^[iR]" then vim.cmd "stopinsert" end
@@ -4384,14 +4401,7 @@ local function new_session(on_wipe, on_sessions)
             sync_editability(state.buf)
             if err then vim.notify("ACP: " .. err, vim.log.levels.WARN) end
         end
-        timer = vim.defer_fn(function() finish "rewind timed out" end, 90000)
-        request("session/rewind", { sessionId = state.session_id, cursorId = token.cursor_id }, function(err, result)
-            if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
-            if err then return finish(type(err) == "table" and err.message or json_text(err)) end
-            if not result then return finish "rewind failed" end
-            if token.rewound_to and token.rewound_to ~= token.cursor_id then
-                return finish "the agent rewound to a different cursor. Reload the session"
-            end
+        local function apply_result()
             if not rewind.truncate(state.transcript, target) then return finish "history changed. Reload the session" end
             local tail = last_block()
             if tail and tail.harness_switch then
@@ -4409,7 +4419,34 @@ local function new_session(on_wipe, on_sessions)
             vim.bo[state.buf].undolevels = undolevels
             ui.undo_floor = undo_sequence(state.buf)
             ui.render_undo = {}
-        end)
+        end
+        timer = vim.defer_fn(function() finish "rewind timed out" end, 90000)
+        if cursor_id then
+            request("session/rewind", { sessionId = state.session_id, cursorId = cursor_id }, function(err, result)
+                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
+                if err then return finish(type(err) == "table" and err.message or json_text(err)) end
+                if not result then return finish "rewind failed" end
+                if token.rewound_to and token.rewound_to ~= cursor_id then
+                    return finish "the agent rewound to a different cursor. Reload the session"
+                end
+                apply_result()
+            end)
+        elseif hook then
+            local function on_done(err)
+                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
+                if err and err ~= "" then return finish(tostring(err)) end
+                apply_result()
+            end
+            local ok, err = pcall(hook, {
+                cmd = state.cmd,
+                cwd = state.cwd,
+                harness = state.harness,
+                session_id = state.session_id,
+                prompts = prompts,
+                ordinal = ordinal,
+            }, on_done)
+            if not ok then on_done(tostring(err)) end
+        end
     end
 
     function M.show(focus)

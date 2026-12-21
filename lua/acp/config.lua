@@ -1,12 +1,24 @@
 local M = {}
 
 ---@alias Coterie.Verbosity "low" | "medium" | "high"
----@alias Coterie.HarnessConfig string | string[] | { cmd: string|string[], client_meta?: table }
+---@class Coterie.RewindContext
+---@field cmd string[]
+---@field cwd string
+---@field harness? string
+---@field session_id string
+---@field prompts string[]
+---@field ordinal integer
+---@alias Coterie.RewindHook fun(ctx: Coterie.RewindContext, done: fun(err?: string))
+---@alias Coterie.HarnessConfig
+--- | string
+--- | string[]
+--- | { cmd: string|string[], client_meta?: table, rewind?: Coterie.RewindHook }
 
 ---@class Coterie.Harness
 ---@field name string
 ---@field cmd string[]
 ---@field client_meta? table
+---@field rewind? Coterie.RewindHook
 
 ---@type Coterie.Verbosity[]
 M.verbosity_levels = { "low", "medium", "high" }
@@ -92,6 +104,7 @@ function M.configured_harnesses()
                     name = name,
                     cmd = cmd,
                     client_meta = type(spec.client_meta) == "table" and spec.client_meta or nil,
+                    rewind = type(spec.rewind) == "function" and spec.rewind or nil,
                 }
             end
         end
@@ -110,17 +123,33 @@ end
 
 ---@param name string?
 ---@param cmd string[]
----@return table?
-function M.harness_client_meta(name, cmd)
+---@return Coterie.Harness?
+local function find_harness(name, cmd)
     local match
     for _, harness in ipairs(M.configured_harnesses()) do
-        if harness.name == name then return harness.client_meta end
+        if harness.name == name then return harness end
         if not name and vim.deep_equal(harness.cmd, cmd) then
             if match then return nil end
             match = harness
         end
     end
-    return match and match.client_meta
+    return match
+end
+
+---@param name string?
+---@param cmd string[]
+---@return table?
+function M.harness_client_meta(name, cmd)
+    local harness = find_harness(name, cmd)
+    return harness and harness.client_meta
+end
+
+---@param name string?
+---@param cmd string[]
+---@return Coterie.RewindHook?
+function M.harness_rewind(name, cmd)
+    local harness = find_harness(name, cmd)
+    return harness and harness.rewind
 end
 
 ---@param cwd? string
