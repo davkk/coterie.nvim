@@ -12,7 +12,7 @@ local function winbar() return require "acp.winbar" end
 local function machine() return require "acp.machine" end
 local function render() return require "acp.render" end
 local function comment_safe(text) return render().comment_safe(text) end
-local function view() return require "acp.view" end
+local function buffer_view() return require "acp.view" end
 local function transport() return require "acp.transport" end
 local function rpc() return require "acp_rpc" end
 local function elicitation() return require "acp.elicitation" end
@@ -33,8 +33,8 @@ end
 
 local function normalize_cwd(path) return config.normalize_cwd(path) end
 local function harness_command(name) return config.harness_command(name) end
-local function fallback_main_window() return view().fallback_main_window() end
-local function rightmost_normal_window(tab) return view().rightmost_normal_window(tab) end
+local function fallback_main_window() return buffer_view().fallback_main_window() end
+local function rightmost_normal_window(tab) return buffer_view().rightmost_normal_window(tab) end
 
 local NS_RULE = vim.api.nvim_create_namespace "acp_rule"
 local NS_INPUT = vim.api.nvim_create_namespace "acp_input"
@@ -425,21 +425,21 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function card_row_under_cursor(rows, base)
-        return view().card_row_under_cursor(rows, base)
+        return buffer_view().card_row_under_cursor(rows, base)
     end
 
     local function mark_composer(buf, row)
-        return view().mark_composer(state, NS_REGION, buf, row)
+        return buffer_view().mark_composer(state, NS_REGION, buf, row)
     end
 
-    local function draft_range(buf) return view().draft_range(state, NS_REGION, buf) end
+    local function draft_range(buf) return buffer_view().draft_range(state, NS_REGION, buf) end
 
     local function set_lines(buf, first, last, lines)
-        return view().set_lines(state, buf, first, last, lines)
+        return buffer_view().set_lines(state, buf, first, last, lines)
     end
 
     local function draft_has_cursor(buf)
-        return view().draft_has_cursor(state, NS_REGION, buf)
+        return buffer_view().draft_has_cursor(state, NS_REGION, buf)
     end
 
     local function slash_start(buf)
@@ -469,20 +469,20 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function inline_range() return view().inline_range(state) end
+    local function inline_range() return buffer_view().inline_range(state) end
 
-    local function in_inline_edit(buf) return view().in_inline_edit(state, buf) end
+    local function in_inline_edit(buf) return buffer_view().in_inline_edit(state, buf) end
 
     local function sync_editability(buf)
-        return view().sync_editability(state, NS_REGION, buf)
+        return buffer_view().sync_editability(state, NS_REGION, buf)
     end
 
     local function ensure_draft(buf)
-        return view().ensure_draft(state, NS_REGION, buf)
+        return buffer_view().ensure_draft(state, NS_REGION, buf)
     end
 
     local function pending_card_under_cursor()
-        return view().pending_card_under_cursor(state, NS_REGION)
+        return buffer_view().pending_card_under_cursor(state, NS_REGION)
     end
 
     local function remove_attachment(att)
@@ -498,8 +498,6 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function transport_job() return transport().job(state) end
-
-    local function send_raw(msg) return transport().send_raw(state, msg) end
 
     local function request(method, params, on_result)
         return transport().request(state, method, params, on_result)
@@ -765,13 +763,13 @@ local function new_session(on_wipe, on_sessions)
     local function apply_tool(update, scope)
         local id = update.toolCallId
         if not id then return end
-        local key = scope and (scope .. ":" .. tostring(id)) or id
-        local block = state.tools[key]
+        local tool_key = scope and (scope .. ":" .. tostring(id)) or id
+        local block = state.tools[tool_key]
         -- An earlier tool can report progress between chunks of the same reply.
         if not block then
             close_tail_agent(scope)
             block = { kind = "tool", id = id, scope = scope }
-            state.tools[key] = block
+            state.tools[tool_key] = block
             table.insert(state.blocks, block)
         end
         for _, key in ipairs { "title", "name", "status", "rawInput", "rawOutput", "content", "locations", "_meta" } do
@@ -1699,6 +1697,7 @@ local function new_session(on_wipe, on_sessions)
             end
         elseif kind == "current_mode_update" then
             -- Modes are intentionally not surfaced.
+            return
         elseif kind == "usage_update" then
             local usage = {
                 used = tonumber(update.used) or 0,
@@ -2104,14 +2103,14 @@ local function new_session(on_wipe, on_sessions)
                     if view and view.handle_server_request then
                         view.handle_server_request(msg)
                     else
-                        send_raw {
+                        transport().send_raw(state, {
                             jsonrpc = "2.0",
                             id = msg.id,
                             error = {
                                 code = -32602,
                                 message = "unknown elicitation session: " .. tostring(params.sessionId),
                             },
-                        }
+                        })
                     end
                 end
                 if vim.in_fast_event() then
@@ -2142,7 +2141,7 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function host_window() return view().host_window(state) end
+    local function host_window() return buffer_view().host_window(state) end
 
     local function skill_token_spans(line)
         local spans = {}
@@ -2593,7 +2592,7 @@ local function new_session(on_wipe, on_sessions)
     function M.prev_user() return jump_user(-1) end
     function M.next_user() return jump_user(1) end
 
-    local function tool_rows()
+    local function visible_tool_rows()
         local out = {}
         for _, range in ipairs(state.regions) do
             if range.kind == "tool" or range.kind == "tool_summary" then
@@ -2609,7 +2608,7 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
         local row = vim.api.nvim_win_get_cursor(0)[1]
-        local targets = tool_rows()
+        local targets = visible_tool_rows()
         for i = #targets, 1, -1 do
             if targets[i] < row then return jump_to_row(targets[i]) end
         end
@@ -2620,7 +2619,7 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.api.nvim_get_current_buf() ~= buf then return false end
         local row = vim.api.nvim_win_get_cursor(0)[1]
-        for _, target in ipairs(tool_rows()) do
+        for _, target in ipairs(visible_tool_rows()) do
             if target > row then return jump_to_row(target) end
         end
         return false
@@ -2922,13 +2921,13 @@ local function new_session(on_wipe, on_sessions)
         local wins = vim.fn.win_findbuf(buf)
         if wins[1] then
             state.host_win = wins[1]
-            for _, win in ipairs(wins) do view().setup_window(win) end
+            for _, win in ipairs(wins) do buffer_view().setup_window(win) end
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
         local win = fallback_main_window()
         vim.api.nvim_win_set_buf(win, buf)
-        view().setup_window(win)
+        buffer_view().setup_window(win)
         state.host_win = win
         return win
     end
@@ -3086,7 +3085,7 @@ local function new_session(on_wipe, on_sessions)
         local lines = {}
         local entries = {}
         local offset = 0
-        for ri, r in ipairs(rows) do
+        for _, r in ipairs(rows) do
             local row_h = 0
             for _, c in ipairs(r.cards) do
                 c.lines = card_lines(c.att, c.cw, c.ch)
@@ -3395,7 +3394,7 @@ local function new_session(on_wipe, on_sessions)
                 and #state.pending_rows > 0
                 and draft_has_cursor(buf)
             then
-                view().reveal_attachments(buf)
+                buffer_view().reveal_attachments(buf)
             end
         end
         if has_inline_images() then
@@ -3650,7 +3649,7 @@ local function new_session(on_wipe, on_sessions)
             win = target,
         })
         if not ok or not win then return nil end
-        view().setup_window(win)
+        buffer_view().setup_window(win)
         state.host_win = win
         state.preferred_win = win
         M.render()
@@ -5598,7 +5597,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local function update_shadow(first, last, new_last)
             local lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
-            view().splice(shadow_lines(), first, last, lines)
+            buffer_view().splice(shadow_lines(), first, last, lines)
         end
         local function reject_change(message)
             if state.pending_reject then return end
@@ -5662,7 +5661,7 @@ local function new_session(on_wipe, on_sessions)
             if row > ds and row <= df and not state.read_only then
                 return { kind = "draft", first = ds, last = df }
             end
-            return view().editable_region(state, row)
+            return buffer_view().editable_region(state, row)
         end
         local function change_within(range, first, last)
             return range and first >= range.first and last <= range.last
@@ -5788,7 +5787,7 @@ local function new_session(on_wipe, on_sessions)
                     schedule_inline_refresh()
                     if vim.api.nvim_get_current_buf() == buf then
                         state.host_win = vim.api.nvim_get_current_win()
-                        view().setup_window(state.host_win)
+                        buffer_view().setup_window(state.host_win)
                     end
                 end
                 if state.render_dirty or state.fold_refresh_pending then M.schedule_render() end
@@ -5800,7 +5799,7 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 if draft_has_cursor(buf) or state.rewind_pending then return end
                 if in_inline_edit(buf) then return end
-                if view().editable_region(state, vim.api.nvim_win_get_cursor(0)[1]) then return end
+                if buffer_view().editable_region(state, vim.api.nvim_win_get_cursor(0)[1]) then return end
                 local edit_first, edit_last = inline_range()
                 if state.inline_edit and edit_first and edit_last and edit_last > edit_first then
                     local cur = vim.api.nvim_win_get_cursor(0)

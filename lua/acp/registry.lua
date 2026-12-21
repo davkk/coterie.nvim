@@ -46,7 +46,7 @@ local function add_session()
     return session
 end
 
-function M.create_child_session(parent, ctx, info)
+function M.create_child_session(_parent, ctx, info)
     if not ctx or not ctx.connection then return nil end
     local child = add_session()
     local ok, attached = pcall(child._attach_child, ctx, info)

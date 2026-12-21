@@ -789,9 +789,9 @@ local function parse_content(fields, blocks, content)
     for i, field in ipairs(fields) do
         local block = blocks[i]
         local sel = read_block(field, block)
-        local assignments, errs = {}, {}
+        local assignments, errs
         if #sel.errors > 0 then
-            errs = sel.errors
+            assignments, errs = {}, sel.errors
         elseif field.options and sel.option_lines > 0 then
             assignments, errs = resolve_choices(field, block, sel)
         else
@@ -1031,7 +1031,7 @@ function Manager:cancel_request(request_id)
     return self:resolve(record, "cancel")
 end
 
-function Manager:close_all(reason, opts)
+function Manager:close_all(_reason, opts)
     opts = type(opts) == "table" and opts or {}
     local records = {}
     if self.active then records[#records + 1] = self.active end

@@ -110,3 +110,7 @@ Choose a configured harness from `list_harnesses`. Launch accepts optional `cwd`
 Address an existing session by name, session ID or token. `send_agent` returns immediately after sending, steering or queuing the message. `ask_agent` waits for the reply. `wait_agent` waits for all other named workers by default. Set `any = true` to return when one is idle. Both waits default to 600 seconds. `read_agent` returns the latest reply unless you request the full transcript with `all = true`.
 
 `call_tool` returns a completed result with `text` and `isError`, or a pending request ID. Polling consumes the completed result. Unread results expire five minutes after completion.
+
+## Linting
+
+Install Luacheck (`brew install luacheck` or `luarocks install luacheck`) and run `luacheck lua plugin` from the repository root.

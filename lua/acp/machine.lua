@@ -92,7 +92,7 @@ local TRANSITIONS = {
         state.turn = "idle"
         state.editor = "composer"
     end,
-    subagent = function(state) end,
+    subagent = function() end,
     edit_start = function(state)
         state.editor = "inline_edit"
     end,

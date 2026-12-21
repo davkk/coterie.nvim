@@ -101,9 +101,9 @@ function M.harness_client_meta(name, cmd)
     return match and match.client_meta
 end
 
-function M.normalize_cwd(path)
-    if not path or path == "" then return vim.fn.getcwd() end
-    local abs = vim.fn.fnamemodify(path, ":p")
+function M.normalize_cwd(cwd)
+    if not cwd or cwd == "" then return vim.fn.getcwd() end
+    local abs = vim.fn.fnamemodify(cwd, ":p")
     if #abs > 1 then abs = abs:gsub("/+$", "") end
     return abs
 end

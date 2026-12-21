@@ -13,10 +13,10 @@ local function session_message_header(state, block)
         return ("<!-- Session message %s %s  %s -->"):format(direction, comment_safe(name), buffer)
     end
     local header = "<!-- Session message"
-    local function endpoint(direction, id)
+    local function endpoint(preposition, id)
         if type(id) ~= "string" or id == state.session_id then return end
         local label = #id > 12 and ("..." .. id:sub(-12)) or id
-        header = header .. " " .. direction .. " " .. comment_safe(label)
+        header = header .. " " .. preposition .. " " .. comment_safe(label)
     end
     endpoint("from", block.sender)
     endpoint("to", block.recipient)
