@@ -7,6 +7,7 @@ local conversation = require "acp.conversation"
 local scheduler = require "acp.scheduler"
 local steering = require "acp.steering"
 local regions = require "acp.regions"
+local session_state = require "acp.state"
 local function winbar() return require "acp.winbar" end
 
 local function machine() return require "acp.machine" end
@@ -178,7 +179,40 @@ local function new_session(on_wipe, on_sessions)
     local M = {}
     local uv = vim.uv or vim.loop
 
-    local state = require("acp.state").new()
+    local state = session_state.new()
+    ---@class Coterie.SessionUI
+    ---@field buf_ready? integer
+    ---@field adopt_existing_buf? boolean
+    ---@field stream? table
+    ---@field separator? table
+    ---@field fold_refresh_pending? boolean
+    ---@field focus_draft_after_render? boolean
+    ---@field winbar_dirty? boolean
+    ---@field agent_count? integer
+    ---@field agent_alert? string
+    ---@field activity_timer? uv.uv_timer_t
+    ---@field normal_cursor_row? integer
+    ---@field insert_queue? Coterie.Prompt
+    ---@field pending_reject? table
+    ---@field undoing_draft? boolean
+    ---@field undoing_inline? boolean
+    ---@field undo_inline_delta? integer
+    ---@field last_undo_seq? integer
+    ---@field image_geometry? string
+    ---@field img_supported? boolean
+    ---@field reveal_attachments_win? integer
+    ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer }
+    local ui = {
+        render_pending = false,
+        render_dirty = false,
+        activity_frame = 0,
+        undo_floor = 0,
+        render_undo = {},
+        image_refresh_pending = false,
+        image_cards = {},
+        drawn_images = {},
+    }
+
     local closed = false
     state._on_change = function()
         pcall(require("acp.events").emit, "state_changed", state)
@@ -214,10 +248,10 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function stop_activity_timer()
-        if state.activity_timer then
-            state.activity_timer:stop()
-            state.activity_timer:close()
-            state.activity_timer = nil
+        if ui.activity_timer then
+            ui.activity_timer:stop()
+            ui.activity_timer:close()
+            ui.activity_timer = nil
         end
     end
 
@@ -225,15 +259,15 @@ local function new_session(on_wipe, on_sessions)
         if state.activity == kind then return end
         state.activity = kind
         if kind == "thinking" or kind == "working" then
-            if not state.activity_timer then
-                state.activity_frame = 0
-                state.activity_timer = uv.new_timer()
-                state.activity_timer:start(
+            if not ui.activity_timer then
+                ui.activity_frame = 0
+                ui.activity_timer = uv.new_timer()
+                ui.activity_timer:start(
                     200,
                     200,
                     vim.schedule_wrap(function()
-                        if not state.activity_timer then return end
-                        state.activity_frame = state.activity_frame + 1
+                        if not ui.activity_timer then return end
+                        ui.activity_frame = ui.activity_frame + 1
                         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_rule(state.buf) end
                     end)
                 )
@@ -413,11 +447,11 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function reset_inline_images()
-        for att in pairs(state.drawn_images or {}) do
+        for att in pairs(ui.drawn_images or {}) do
             drop_pending_image(att)
         end
-        state.drawn_images = {}
-        state.image_geometry = nil
+        ui.drawn_images = {}
+        ui.image_geometry = nil
     end
 
     local function clear_all_images()
@@ -511,18 +545,23 @@ local function new_session(on_wipe, on_sessions)
 
     local function notify(method, params) return transport().notify(state, method, params) end
 
+    local function last_block()
+        local blocks = state.transcript.blocks
+        return blocks[#blocks]
+    end
+
     local function add_system(text)
-        local last = state.blocks[#state.blocks]
+        local last = last_block()
         if last and last.kind == "system" and last.text == text then return end
-        table.insert(state.blocks, { kind = "system", text = text })
+        table.insert(state.transcript.blocks, { kind = "system", text = text })
         M.schedule_render()
     end
 
     local function add_indicator(text)
         text = tostring(text or "")
-        local last = state.blocks[#state.blocks]
+        local last = last_block()
         if last and last.kind == "indicator" and last.text == text then return end
-        table.insert(state.blocks, { kind = "indicator", text = text })
+        table.insert(state.transcript.blocks, { kind = "indicator", text = text })
         M.schedule_render()
     end
 
@@ -680,7 +719,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function message_block(role, message_id, new_message, scope)
         message_id = normalize_message_id(message_id)
-        local block = state.blocks[#state.blocks]
+        local block = last_block()
         if
             new_message
             or not block
@@ -690,13 +729,13 @@ local function new_session(on_wipe, on_sessions)
             or block.closed
         then
             block = { kind = role, message_id = message_id, text = "", segments = {}, scope = scope }
-            table.insert(state.blocks, block)
+            table.insert(state.transcript.blocks, block)
         end
         return block
     end
 
     local function close_agent_blocks()
-        for _, block in ipairs(state.blocks) do
+        for _, block in ipairs(state.transcript.blocks) do
             if block.kind == "agent" then block.closed = true end
         end
     end
@@ -760,7 +799,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function close_tail_agent(scope)
-        local tail = state.blocks[#state.blocks]
+        local tail = last_block()
         if tail and tail.kind == "agent" and not tail.closed and (scope == nil or tail.scope == scope) then
             tail.closed = true
         end
@@ -770,13 +809,13 @@ local function new_session(on_wipe, on_sessions)
         local id = update.toolCallId
         if not id then return end
         local tool_key = scope and (scope .. ":" .. tostring(id)) or id
-        local block = state.tools[tool_key]
+        local block = state.transcript.tools[tool_key]
         -- An earlier tool can report progress between chunks of the same reply.
         if not block then
             close_tail_agent(scope)
             block = { kind = "tool", id = id, scope = scope }
-            state.tools[tool_key] = block
-            table.insert(state.blocks, block)
+            state.transcript.tools[tool_key] = block
+            table.insert(state.transcript.blocks, block)
         end
         for _, key in ipairs { "title", "name", "status", "rawInput", "rawOutput", "content", "locations", "_meta" } do
             local value = update[key]
@@ -809,9 +848,9 @@ local function new_session(on_wipe, on_sessions)
         label = one_line(label or "", 240)
         if label == "" then return false end
         local text = "Switched to " .. label
-        local last = state.blocks[#state.blocks]
+        local last = last_block()
         if last and last.kind == "indicator" and last.text == text then return false end
-        table.insert(state.blocks, { kind = "indicator", text = text, harness_switch = harness_switch })
+        table.insert(state.transcript.blocks, { kind = "indicator", text = text, harness_switch = harness_switch })
         state.updated_at = os.time()
         M.schedule_render()
         return true
@@ -840,9 +879,7 @@ local function new_session(on_wipe, on_sessions)
     local function capture_turn_config_baseline()
         local cfg = current_turn_config()
         state.turn_model_value = cfg.model_value
-        state.turn_model_label = cfg.model_label
         state.turn_effort_value = cfg.effort_value
-        state.turn_effort_label = cfg.effort_label
     end
 
     local function emit_turn_config_separators()
@@ -865,9 +902,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         state.turn_model_value = cfg.model_value
-        state.turn_model_label = cfg.model_label
         state.turn_effort_value = cfg.effort_value
-        state.turn_effort_label = cfg.effort_label
     end
 
     local function slash_completion_items(commands)
@@ -1219,7 +1254,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function builtin_subagents()
         local out = {}
-        for _, block in ipairs(state.blocks or {}) do
+        for _, block in ipairs(state.transcript.blocks) do
             if block.kind == "tool" and block.subagent then
                 out[#out + 1] = {
                     id = block.id,
@@ -1237,7 +1272,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function active_subagent_note()
         local names = {}
-        for _, block in ipairs(state.blocks or {}) do
+        for _, block in ipairs(state.transcript.blocks) do
             if block.kind == "tool" and block.subagent and subagent_active(block) then
                 local name = block.subagent.agent
                 if type(name) ~= "string" or name == "" then
@@ -1343,8 +1378,8 @@ local function new_session(on_wipe, on_sessions)
             block._ver = (block._ver or 0) + 1
         end
         local running = block.backgrounded and block.status == "in_progress" or nil
-        if state.background_tasks[block] ~= running then
-            state.background_tasks[block] = running
+        if state.transcript.background_tasks[block] ~= running then
+            state.transcript.background_tasks[block] = running
         end
     end
 
@@ -1400,25 +1435,24 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function remove_block(block)
-        for i = #state.blocks, 1, -1 do
-            if state.blocks[i] == block then
-                table.remove(state.blocks, i)
+        for i = #state.transcript.blocks, 1, -1 do
+            if state.transcript.blocks[i] == block then
+                table.remove(state.transcript.blocks, i)
                 break
             end
         end
-        if state.plan_block == block then state.plan_block = nil end
     end
 
     local function apply_compaction(update, scope)
         local id = tostring(update.compactionId or "")
         if id == "" then return end
         local key = scope and (scope .. ":" .. id) or id
-        local block = state.compactions[key]
+        local block = state.transcript.compactions[key]
         if not block then
             close_tail_agent(scope)
             block = { kind = "compaction", compaction_id = id, scope = scope, status = "in_progress", summary = "" }
-            state.compactions[key] = block
-            table.insert(state.blocks, block)
+            state.transcript.compactions[key] = block
+            table.insert(state.transcript.blocks, block)
         end
         if update.sessionUpdate == "compaction_summary_chunk" then
             block.summary = block.summary .. message_text(update.content)
@@ -1447,12 +1481,11 @@ local function new_session(on_wipe, on_sessions)
     local function apply_async_task(update, scope)
         local id = update.asyncTaskId
         if type(id) ~= "string" or id == "" then return end
-        state.async_tasks = state.async_tasks or {}
         local key = scope and (scope .. ":" .. id) or id
-        local task = state.async_tasks[key]
+        local task = state.transcript.async_tasks[key]
         if not task then
             task = { id = id, state = "running" }
-            state.async_tasks[key] = task
+            state.transcript.async_tasks[key] = task
         end
         if type(update.name) == "string" and update.name ~= "" then task.name = update.name end
         if type(update.description) == "string" and update.description ~= "" then task.description = update.description end
@@ -1464,14 +1497,14 @@ local function new_session(on_wipe, on_sessions)
         end
         local terminal = TERMINAL_TASK_STATES[tostring(task.state):lower()] == true
         local running = not terminal or nil
-        if state.background_tasks[task] ~= running then state.background_tasks[task] = running end
+        if state.transcript.background_tasks[task] ~= running then state.transcript.background_tasks[task] = running end
         local tool_key = task.tool_call_id and (scope and (scope .. ":" .. task.tool_call_id) or task.tool_call_id) or nil
-        local tool = tool_key and state.tools[tool_key] or nil
+        local tool = tool_key and state.transcript.tools[tool_key] or nil
         if tool then
             if terminal then
                 tool.backgrounded = false
                 tool.status = (task.state == "failed" or task.state == "error") and "failed" or task.state
-                state.background_tasks[tool] = nil
+                state.transcript.background_tasks[tool] = nil
             else
                 tool.backgrounded = true
             end
@@ -1485,7 +1518,7 @@ local function new_session(on_wipe, on_sessions)
             if task.name then detail[#detail + 1] = task.name end
             if task.state ~= "" then detail[#detail + 1] = task.state end
             if task.summary then detail[#detail + 1] = task.summary end
-            table.insert(state.blocks, {
+            table.insert(state.transcript.blocks, {
                 kind = "notice",
                 severity = (task.state == "failed" or task.state == "error") and "warning" or "info",
                 title = "System notification",
@@ -1521,7 +1554,7 @@ local function new_session(on_wipe, on_sessions)
             local id = update.toolCallId
             if id then
                 local key = scope .. ":" .. tostring(id)
-                local block = state.tools[key]
+                local block = state.transcript.tools[key]
                 if not block then
                     apply_tool({ toolCallId = id, content = update.content and { update.content } or {} }, scope)
                 else
@@ -1534,13 +1567,12 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "plan_update" then
             local plan = type(update.plan) == "table" and update.plan or {}
             local plan_id = plan.planId or "orphan"
-            state.plans = state.plans or {}
             local key = scope .. ":" .. tostring(plan_id)
-            local block = state.plans[key]
+            local block = state.transcript.plans[key]
             if not block then
                 block = { kind = "plan", plan_id = key, text = "", scope = scope }
-                state.plans[key] = block
-                table.insert(state.blocks, block)
+                state.transcript.plans[key] = block
+                table.insert(state.transcript.blocks, block)
             end
             block.text = plan.type == "markdown" and tostring(plan.content or "") or render_plan_entries(plan.entries)
         elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
@@ -1555,12 +1587,12 @@ local function new_session(on_wipe, on_sessions)
                 update = update,
                 scope = scope,
             }
-            table.insert(state.blocks, block)
+            table.insert(state.transcript.blocks, block)
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
             return apply_compaction(update, scope)
         else
             local summary = one_line(json_text(update), 240)
-            table.insert(state.blocks, {
+            table.insert(state.transcript.blocks, {
                 kind = "notice",
                 severity = "info",
                 title = "Session update · " .. short_session_id(sid),
@@ -1586,7 +1618,7 @@ local function new_session(on_wipe, on_sessions)
 
         if kind == "user_message_chunk" then
             close_agent_blocks()
-            local last = state.blocks[#state.blocks]
+            local last = last_block()
             local anonymous = not update.messageId or update.messageId == vim.NIL
             local chunk = message_text(update.content)
             local followup_query = chunk and vim.trim(chunk):match "^<user_query>[^<]*</user_query>$" ~= nil
@@ -1595,21 +1627,12 @@ local function new_session(on_wipe, on_sessions)
                 and last.kind == "user"
                 and not followup_query
                 and (system_notification(last) or notification_body(chunk))
-            if
-                new_message
-                or not last
-                or last.kind ~= "user"
-                or normalize_message_id(last.message_id) ~= normalize_message_id(update.messageId)
-            then
-                state.plan_block = nil
-            end
             local block = message_block("user", update.messageId, new_message)
             append_user_content(block, update.content)
             state.updated_at = os.time()
             M.schedule_render()
         elseif kind == "user_message" then
             close_agent_blocks()
-            state.plan_block = nil
             local block = message_block("user", update.messageId, not update.messageId or update.messageId == vim.NIL)
             block.text = ""
             block.attachments = nil
@@ -1632,43 +1655,37 @@ local function new_session(on_wipe, on_sessions)
             M.schedule_render()
         elseif kind == "agent_thought_chunk" then
             close_tail_agent()
-            state.last_thought = chunk_text(update.content)
             state.updated_at = os.time()
         elseif kind == "plan" then
             touch_working()
-            state.plan_block = nil
             local block = { kind = "plan", text = render_plan_entries(update.entries) }
-            state.plan_block = block
-            table.insert(state.blocks, block)
+            table.insert(state.transcript.blocks, block)
             M.schedule_render()
         elseif kind == "plan_update" then
             touch_working()
             local plan = type(update.plan) == "table" and update.plan or {}
             local plan_id = plan.planId
             if plan_id ~= nil then
-                state.plans = state.plans or {}
-                local block = state.plans[plan_id]
+                local block = state.transcript.plans[plan_id]
                 if not block then
                     block = { kind = "plan", plan_id = plan_id, text = "" }
-                    state.plans[plan_id] = block
-                    table.insert(state.blocks, block)
+                    state.transcript.plans[plan_id] = block
+                    table.insert(state.transcript.blocks, block)
                 end
                 if plan.type == "markdown" then
                     block.text = tostring(plan.content or "")
                 else
                     block.text = render_plan_entries(plan.entries)
                 end
-                state.plan_block = block
                 M.schedule_render()
             end
         elseif kind == "plan_removed" then
             local plan_id = update.planId or update.planId == nil and nil
             if plan_id ~= nil then
-                state.plans = state.plans or {}
-                local block = state.plans[plan_id]
+                local block = state.transcript.plans[plan_id]
                 if block then
                     remove_block(block)
-                    state.plans[plan_id] = nil
+                    state.transcript.plans[plan_id] = nil
                 end
             end
             M.schedule_render()
@@ -1677,7 +1694,7 @@ local function new_session(on_wipe, on_sessions)
             apply_tool(update)
         elseif kind == "tool_call_content_chunk" then
             local id = update.toolCallId
-            local block = id and state.tools[id]
+            local block = id and state.transcript.tools[id]
             if block then
                 block.content = block.content or {}
                 if update.content ~= nil then table.insert(block.content, update.content) end
@@ -1702,8 +1719,8 @@ local function new_session(on_wipe, on_sessions)
                 if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
                 M.schedule_render()
             end
-        elseif kind == "current_mode_update" then
-            -- Modes are intentionally not surfaced.
+        elseif kind == "current_mode_update" or kind == "prompt_suggestions_update" then
+            -- Neither update is displayed in the transcript.
             return
         elseif kind == "usage_update" then
             local usage = {
@@ -1732,7 +1749,7 @@ local function new_session(on_wipe, on_sessions)
                 description = update.description and one_line(update.description, 400) or "",
                 update = update,
             }
-            table.insert(state.blocks, block)
+            table.insert(state.transcript.blocks, block)
             state.updated_at = os.time()
             M.schedule_render()
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
@@ -1757,7 +1774,7 @@ local function new_session(on_wipe, on_sessions)
                     child = require("acp.registry").create_child_session(M, ctx, update)
                     if child then
                         state.children[child_id] = child
-                        table.insert(state.blocks, { kind = "subagent", session_id = child_id })
+                        table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id })
                     end
                 else
                     child.apply_subagent_update(update)
@@ -1768,8 +1785,7 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "session_message" or kind == "session_message_chunk" then
             local message_id = normalize_message_id(update.messageId)
             if message_id ~= nil then
-                state.session_messages = state.session_messages or {}
-                local block = state.session_messages[message_id]
+                local block = state.transcript.session_messages[message_id]
                 if not block then
                     close_tail_agent()
                     block = {
@@ -1778,8 +1794,8 @@ local function new_session(on_wipe, on_sessions)
                         text = "",
                         segments = {},
                     }
-                    state.session_messages[message_id] = block
-                    table.insert(state.blocks, block)
+                    state.transcript.session_messages[message_id] = block
+                    table.insert(state.transcript.blocks, block)
                 end
                 if update.senderSessionId ~= nil then
                     block.sender = normalize_message_id(update.senderSessionId)
@@ -1802,14 +1818,12 @@ local function new_session(on_wipe, on_sessions)
                 state.updated_at = os.time()
                 M.schedule_render()
             end
-        elseif kind == "prompt_suggestions_update" then
-            state.prompt_suggestions = update.suggestions
         elseif kind == "cursor_update" then
-            rewind.update_cursor(state, update)
+            rewind.update_cursor(state.transcript, update)
             sync_editability(state.buf)
         elseif kind ~= nil then
             local summary = one_line(json_text(update), 240)
-            table.insert(state.blocks, {
+            table.insert(state.transcript.blocks, {
                 kind = "notice",
                 severity = "info",
                 title = "Session update",
@@ -1901,13 +1915,13 @@ local function new_session(on_wipe, on_sessions)
         local block = record.block
         local buf = state.buf
         if not buf or not block or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode(1):match "^[iR]" then return end
-        if state.render_dirty then M.render() end
+        if ui.render_dirty then M.render() end
         local field = record.doc.fields[1]
         local offset = field and block.answer_rows[field.key] or 1
         local row = math.max(1, math.min(vim.api.nvim_buf_line_count(buf), (block.first or 0) + offset))
         local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
         vim.api.nvim_win_set_cursor(0, { row, field and field.options and 3 or #line })
-        state.normal_cursor_row = row
+        ui.normal_cursor_row = row
         sync_editability(buf)
     end
 
@@ -1957,7 +1971,7 @@ local function new_session(on_wipe, on_sessions)
                             answer_rows = record.rendered and record.rendered.answer_rows or {},
                         }
                         record.block = block
-                        table.insert(state.blocks, block)
+                        table.insert(state.transcript.blocks, block)
                         state.updated_at = os.time()
                         M.render()
                         state._on_change()
@@ -1984,7 +1998,7 @@ local function new_session(on_wipe, on_sessions)
                             state.inline_edit = nil
                             machine().dispatch(state, "edit_cancel")
                         end
-                        if focus_draft then state.focus_draft_after_render = true end
+                        if focus_draft then ui.focus_draft_after_render = true end
                         if not closed then M.schedule_render() end
                     end,
                     can_send = function() return transport_job() ~= nil end,
@@ -1997,7 +2011,7 @@ local function new_session(on_wipe, on_sessions)
                         send_raw(payload)
                     end,
                     on_resolved = function(record, result)
-                        table.insert(state.blocks, {
+                        table.insert(state.transcript.blocks, {
                             kind = "question_result",
                             text = elicitation().result_text(record, result),
                         })
@@ -2198,6 +2212,44 @@ local function new_session(on_wipe, on_sessions)
 
     local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.changenr) end
 
+    local function reset_rows()
+        reset_inline_images()
+        ui.image_cards = {}
+        ui.stream = nil
+        ui.separator = nil
+        state.regions = {}
+        state.pending_rows = {}
+        state._fold_sig = nil
+    end
+
+    local function reset_editor()
+        close_preview()
+        reset_rows()
+        state.inline_edit = nil
+        state.rewind_pending = nil
+        state.attachments = {}
+        state.shadow_lines = nil
+        state.draft_bounds = nil
+        state.composer_mark = nil
+        state.card_mark = nil
+        ui.pending_reject = nil
+        ui.insert_queue = nil
+        ui.normal_cursor_row = nil
+        ui.last_undo_seq = nil
+        ui.focus_draft_after_render = nil
+        ui.reveal_attachments_win = nil
+        ui.undo_floor = 0
+        ui.render_undo = {}
+        local buf = state.buf
+        if not buf or not vim.api.nvim_buf_is_valid(buf) then return end
+        set_lines(buf, 0, -1, { "" })
+        for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
+            vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+        end
+        mark_composer(buf, 0)
+        ui.undo_floor = undo_sequence(buf)
+    end
+
     local function replace_draft(lines, attachments)
         local buf = state.buf
         clear_pending_images(state.attachments)
@@ -2207,8 +2259,8 @@ local function new_session(on_wipe, on_sessions)
         set_lines(buf, start, finish, lines)
         mark_composer(buf, start)
         vim.bo[buf].undolevels = vim.bo[buf].undolevels
-        state.undo_floor = undo_sequence(buf)
-        state.render_undo = {}
+        ui.undo_floor = undo_sequence(buf)
+        ui.render_undo = {}
         local _, new_finish = draft_range(buf)
         state.draft_bounds = { start, new_finish }
         if vim.api.nvim_get_current_buf() == buf then vim.api.nvim_win_set_cursor(0, { start + 1, 0 }) end
@@ -2279,9 +2331,9 @@ local function new_session(on_wipe, on_sessions)
         }
         machine().dispatch(state, "edit_start")
         M.render()
-        state.undo_floor = undo_sequence(state.buf)
-        state.render_undo = {}
-        state.inline_edit.undo_floor = state.undo_floor
+        ui.undo_floor = undo_sequence(state.buf)
+        ui.render_undo = {}
+        state.inline_edit.undo_floor = ui.undo_floor
         local first, last = inline_range()
         if first and last then
             local row = vim.api.nvim_win_get_cursor(0)[1]
@@ -2325,14 +2377,14 @@ local function new_session(on_wipe, on_sessions)
         local count = vim.v.count1
         local seq = undo_sequence(buf)
         while seq > floor and count > 0 do
-            local rendered = state.render_undo[seq]
+            local rendered = ui.render_undo[seq]
             -- The render below restores streamed output. Don't reject its
             -- temporary removal as a user edit to protected transcript lines.
-            state.undoing_draft = not state.undoing_inline
+            ui.undoing_draft = not ui.undoing_inline
             local ok, err = pcall(function() vim.cmd "silent undo" end)
-            state.undoing_draft = nil
+            ui.undoing_draft = nil
             if not ok then
-                state.undoing_inline = false
+                ui.undoing_inline = false
                 error(err)
             end
             local previous = undo_sequence(buf)
@@ -2345,7 +2397,7 @@ local function new_session(on_wipe, on_sessions)
     local function undo_draft()
         local buf = state.buf
         sync_editability(buf)
-        undo_changes(buf, state.undo_floor)
+        undo_changes(buf, ui.undo_floor)
         state.shadow_lines = nil
         M.render()
         if not draft_has_cursor(buf) then
@@ -2357,23 +2409,23 @@ local function new_session(on_wipe, on_sessions)
 
     local function can_undo_draft(buf)
         local seq = undo_sequence(buf)
-        while state.render_undo[seq] do
-            seq = state.render_undo[seq]
+        while ui.render_undo[seq] do
+            seq = ui.render_undo[seq]
         end
-        return seq > state.undo_floor
+        return seq > ui.undo_floor
     end
 
     local function undo_inline_edit(buf)
         local edit = state.inline_edit
         if not edit then return end
         local before_nlines = edit.nlines or #edit.lines
-        state.undoing_inline = true
-        state.undo_inline_delta = 0
-        undo_changes(buf, edit.undo_floor or state.undo_floor)
-        state.undoing_inline = false
+        ui.undoing_inline = true
+        ui.undo_inline_delta = 0
+        undo_changes(buf, edit.undo_floor or ui.undo_floor)
+        ui.undoing_inline = false
         state.shadow_lines = nil
-        local internal_delta = state.undo_inline_delta or 0
-        state.undo_inline_delta = nil
+        local internal_delta = ui.undo_inline_delta or 0
+        ui.undo_inline_delta = nil
         local new_nlines = math.max(0, before_nlines + internal_delta)
         if internal_delta ~= 0 and edit.first and state.draft_bounds and edit.first < state.draft_bounds[1] then
             local ds = state.draft_bounds[1] + internal_delta
@@ -2444,7 +2496,7 @@ local function new_session(on_wipe, on_sessions)
                 row = math.max(1, math.min(count, row))
                 local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
                 pcall(vim.api.nvim_win_set_cursor, 0, { row, #line })
-                state.normal_cursor_row = row
+                ui.normal_cursor_row = row
                 sync_editability(buf)
             end
         end
@@ -2506,8 +2558,8 @@ local function new_session(on_wipe, on_sessions)
             flush_prompts()
             M.render(saved_view)
             if not saved_view then focus_prompt(false) end
-            state.undo_floor = undo_sequence(buf)
-            state.render_undo = {}
+            ui.undo_floor = undo_sequence(buf)
+            ui.render_undo = {}
             vim.bo[buf].modified = table.concat(draft_lines(), "\n"):match "%S" ~= nil
             return
         end
@@ -2549,8 +2601,8 @@ local function new_session(on_wipe, on_sessions)
         machine().dispatch(state, "edit_cancel")
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
             M.render()
-            state.undo_floor = undo_sequence(state.buf)
-            state.render_undo = {}
+            ui.undo_floor = undo_sequence(state.buf)
+            ui.render_undo = {}
             local draft_text = table.concat(draft_lines(), "\n")
             vim.bo[state.buf].modified = draft_text:match "%S" ~= nil or #state.attachments > 0
         end
@@ -2563,8 +2615,8 @@ local function new_session(on_wipe, on_sessions)
     local function user_turn_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "user") end
 
     local function last_user_turn()
-        for i = #state.blocks, 1, -1 do
-            local block = state.blocks[i]
+        for i = #state.transcript.blocks, 1, -1 do
+            local block = state.transcript.blocks[i]
             if block.kind == "user" and not system_notification(block) then return block end
         end
     end
@@ -2576,7 +2628,7 @@ local function new_session(on_wipe, on_sessions)
         local count = vim.api.nvim_buf_line_count(buf)
         row = math.max(1, math.min(count, row))
         vim.api.nvim_win_set_cursor(0, { row, 0 })
-        state.normal_cursor_row = row
+        ui.normal_cursor_row = row
         sync_editability(buf)
         return true
     end
@@ -2716,14 +2768,14 @@ local function new_session(on_wipe, on_sessions)
 
     ensure_buffer = function()
         if closed then return state.buf end
-        if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf_ready == state.buf then
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) and ui.buf_ready == state.buf then
             return state.buf
         end
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) then
             buf = vim.api.nvim_create_buf(not state.read_only, true)
         end
-        local keep_name = state.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
+        local keep_name = ui.adopt_existing_buf == true and vim.api.nvim_buf_get_name(buf) ~= ""
         state.verbosity = config.verbosity()
         state.show_diffs = config.show_edit_diffs()
         vim.b[buf].acp_session = true
@@ -2897,7 +2949,7 @@ local function new_session(on_wipe, on_sessions)
             end, expr)
         end
         state.buf = buf
-        state.buf_ready = buf
+        ui.buf_ready = buf
         state._fold_sig = nil
         if not keep_name then name_buffer() end
         mark_composer(buf, 0)
@@ -2920,7 +2972,7 @@ local function new_session(on_wipe, on_sessions)
         local _, target = ensure_draft(buf)
         local text = vim.api.nvim_buf_get_lines(buf, target - 1, target, false)[1] or ""
         vim.api.nvim_win_set_cursor(win, { target, #text })
-        state.normal_cursor_row = target
+        ui.normal_cursor_row = target
         sync_editability(buf)
         if insert ~= false and vim.fn.mode() ~= "i" then vim.cmd "startinsert!" end
     end
@@ -2954,8 +3006,8 @@ local function new_session(on_wipe, on_sessions)
 
     local function has_inline_images()
         return #(state.pending_rows or {}) > 0
-            or #(state.image_cards or {}) > 0
-            or next(state.drawn_images or {}) ~= nil
+            or #(ui.image_cards or {}) > 0
+            or next(ui.drawn_images or {}) ~= nil
     end
 
     refresh_inline_images = function()
@@ -2964,17 +3016,17 @@ local function new_session(on_wipe, on_sessions)
         for _, row in ipairs(state.pending_rows or {}) do
             if row.card then rows[#rows + 1] = row end
         end
-        for _, row in ipairs(state.image_cards or {}) do
+        for _, row in ipairs(ui.image_cards or {}) do
             rows[#rows + 1] = row
         end
         local active = {}
         for _, row in ipairs(rows) do
             active[row.att] = row
         end
-        for att in pairs(state.drawn_images or {}) do
+        for att in pairs(ui.drawn_images or {}) do
             if not active[att] then drop_pending_image(att) end
         end
-        state.drawn_images = active
+        ui.drawn_images = active
         if not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
             for _, row in ipairs(rows) do
                 drop_pending_image(row.att)
@@ -3011,12 +3063,12 @@ local function new_session(on_wipe, on_sessions)
             vim.o.columns,
             vim.o.lines,
         }, ":")
-        if state.image_geometry ~= geom then
-            for att in pairs(state.drawn_images or {}) do
+        if ui.image_geometry ~= geom then
+            for att in pairs(ui.drawn_images or {}) do
                 drop_pending_image(att)
             end
-            state.drawn_images = active
-            state.image_geometry = geom
+            ui.drawn_images = active
+            ui.image_geometry = geom
         end
         local retry = false
         for _, row in ipairs(rows) do
@@ -3068,10 +3120,10 @@ local function new_session(on_wipe, on_sessions)
     end
 
     schedule_inline_refresh = function()
-        if not has_inline_images() or state.image_refresh_pending then return end
-        state.image_refresh_pending = true
+        if not has_inline_images() or ui.image_refresh_pending then return end
+        ui.image_refresh_pending = true
         vim.defer_fn(function()
-            state.image_refresh_pending = false
+            ui.image_refresh_pending = false
             refresh_inline_images()
         end, 30)
     end
@@ -3135,9 +3187,9 @@ local function new_session(on_wipe, on_sessions)
             activity = agents.status(info),
             status = state.switching and ("switching to " .. state.switching.harness) or nil,
             agent_name = not state.read_only and state.name or nil,
-            subagents = (state.agent_count or 0) == 0 and active_subagent_note() or nil,
-            agent_count = state.agent_count,
-            agent_alert = state.agent_alert,
+            subagents = (ui.agent_count or 0) == 0 and active_subagent_note() or nil,
+            agent_count = ui.agent_count,
+            agent_alert = ui.agent_alert,
             queued = queued,
             steer = steered,
             question = info.questions.active ~= nil,
@@ -3182,11 +3234,11 @@ local function new_session(on_wipe, on_sessions)
 
     sync_rule = function(buf)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
-        local row = state.separator and state.separator.first
+        local row = ui.separator and ui.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
-        local text = state.separator.indicator
-        if not text and state.activity_timer and not state.loading then
-            text = DOT_FRAMES[state.activity_frame % #DOT_FRAMES + 1]
+        local text = ui.separator.indicator
+        if not text and ui.activity_timer and not state.loading then
+            text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1]
         end
         if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
@@ -3207,8 +3259,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.set_agent_summary(count, alert)
-        if state.agent_count == count and state.agent_alert == alert then return end
-        state.agent_count, state.agent_alert = count, alert
+        if ui.agent_count == count and ui.agent_alert == alert then return end
+        ui.agent_count, ui.agent_alert = count, alert
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
     end
 
@@ -3230,9 +3282,9 @@ local function new_session(on_wipe, on_sessions)
 
     local function render_transcript(buf, parts, before_write)
         local lines, ranges, indicators, tool_rows = {}, {}, {}, {}
-        state.image_cards = {}
-        state.stream = nil
-        state.separator = nil
+        ui.image_cards = {}
+        ui.stream = nil
+        ui.separator = nil
         local edit = state.inline_edit
         local function add(kind, target, first)
             local range = { kind = kind, target = target, first = first, last = #lines, index = #ranges + 1 }
@@ -3258,20 +3310,20 @@ local function new_session(on_wipe, on_sessions)
                 add(key == "attachment" and "attachment" or "cards", cards, first)
                 for _, card in ipairs(cards) do
                     card.card = true
-                    state.image_cards[#state.image_cards + 1] = card
+                    ui.image_cards[#ui.image_cards + 1] = card
                 end
             elseif kind == "user" or kind == "question" or kind == "tool" or kind == "tool_summary" then
                 add(kind, key, first)
                 if kind == "tool" then tool_rows[key] = first + 1 end
             elseif part == tail and type(key) == "table" and key.type == "text" then
-                state.stream = add("stream", key, first)
+                ui.stream = add("stream", key, first)
             end
         end
         if #lines > 0 or separator then
             if separator and separator.gap then lines[#lines + 1] = "" end
             lines[#lines + 1] = ""
-            state.separator = add("separator", nil, #lines - 1)
-            state.separator.indicator = separator and separator.indicator
+            ui.separator = add("separator", nil, #lines - 1)
+            ui.separator.indicator = separator and separator.indicator
         end
         for _, item in ipairs(state.prompt_queue) do
             local first = #lines
@@ -3292,8 +3344,8 @@ local function new_session(on_wipe, on_sessions)
         local last_fold = regions.set_folds(buf, ranges, state)
         local start = draft_range(buf)
         local first_changed = patch_lines(buf, 0, start, lines, before_write)
-        regions.refresh_folds(buf, first_changed, last_fold, state.fold_refresh_pending)
-        state.fold_refresh_pending = nil
+        regions.refresh_folds(buf, first_changed, last_fold, ui.fold_refresh_pending)
+        ui.fold_refresh_pending = nil
         mark_composer(buf, #lines)
         regions.replace(state, ranges)
         for win, pos in pairs(cursors) do
@@ -3328,13 +3380,13 @@ local function new_session(on_wipe, on_sessions)
 
     function M.render(saved_view, segment)
         if closed then return end
-        if state.pending_reject or (state.read_only and not state.buf) then
-            state.render_dirty = true
+        if ui.pending_reject or (state.read_only and not state.buf) then
+            ui.render_dirty = true
             return
         end
         local buf = ensure_buffer()
         if not buf then return end
-        if saved_view then state.render_pending = false end
+        if saved_view then ui.render_pending = false end
         local completion = completion_snapshot(buf)
         local completion_win, completion_view, completion_pos, completion_tick
         if completion then
@@ -3367,9 +3419,9 @@ local function new_session(on_wipe, on_sessions)
         local start, finish = draft_range(buf)
         if start == finish then before_write() end
         ensure_draft(buf)
-        local stream = state.stream
+        local stream = ui.stream
         local edit = state.inline_edit
-        local streaming = stream and stream.target == segment and not state.render_dirty and start < finish
+        local streaming = stream and stream.target == segment and not ui.render_dirty and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
         if streaming then
             ---@cast stream -nil
@@ -3385,20 +3437,20 @@ local function new_session(on_wipe, on_sessions)
         if before_seq then
             vim.bo[buf].undolevels = vim.bo[buf].undolevels
             local seq = undo_sequence(buf)
-            if seq ~= before_seq then state.render_undo[seq] = before_seq end
+            if seq ~= before_seq then ui.render_undo[seq] = before_seq end
         end
         sync_image_rows(buf)
         sync_rule(buf)
         sync_winbar(buf)
         if saved_view and vim.api.nvim_get_current_buf() == buf then
-            state.focus_draft_after_render = nil
+            ui.focus_draft_after_render = nil
             vim.fn.winrestview(saved_view)
         end
         sync_editability(buf)
         update_input_decorations()
-        if state.reveal_attachments_win and not streaming then
-            local win = state.reveal_attachments_win
-            state.reveal_attachments_win = nil
+        if ui.reveal_attachments_win and not streaming then
+            local win = ui.reveal_attachments_win
+            ui.reveal_attachments_win = nil
             if
                 win == vim.api.nvim_get_current_win()
                 and vim.api.nvim_get_current_buf() == buf
@@ -3412,15 +3464,15 @@ local function new_session(on_wipe, on_sessions)
             refresh_inline_images()
             schedule_inline_refresh()
         end
-        state.render_dirty = false
+        ui.render_dirty = false
         state.rendering = false
         if not state.shadow_lines then state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
-        state.last_undo_seq = undo_sequence(buf)
+        ui.last_undo_seq = undo_sequence(buf)
         if vim.api.nvim_get_current_buf() == buf and not vim.fn.mode(1):match "^[iR]" then
-            state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
+            ui.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
         end
-        if state.focus_draft_after_render then
-            state.focus_draft_after_render = nil
+        if ui.focus_draft_after_render then
+            ui.focus_draft_after_render = nil
             local question_mgr = state._question_manager
             if
                 not state.read_only
@@ -3469,23 +3521,23 @@ local function new_session(on_wipe, on_sessions)
 
     function M.schedule_render(segment)
         -- A structural change always takes precedence over coalesced text chunks.
-        if state.stream and state.stream.target ~= segment then state.stream = nil end
-        if closed or state.render_pending then return end
+        if ui.stream and ui.stream.target ~= segment then ui.stream = nil end
+        if closed or ui.render_pending then return end
         local buf = state.buf
         if (state.read_only and not buf)
             or (buf and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) == 0)
         then
-            state.render_dirty = true
+            ui.render_dirty = true
             return
         end
-        state.render_pending = true
+        ui.render_pending = true
         scheduler.defer(state, function()
-            if not state.render_pending then return end
-            state.render_pending = false
+            if not ui.render_pending then return end
+            ui.render_pending = false
             if closed then return end
             local target = state.buf
             if target and vim.api.nvim_buf_is_valid(target) and #vim.fn.win_findbuf(target) == 0 then
-                state.render_dirty = true
+                ui.render_dirty = true
                 return
             end
             if not target or (vim.api.nvim_buf_is_valid(target) and vim.api.nvim_buf_is_loaded(target)) then
@@ -3553,7 +3605,6 @@ local function new_session(on_wipe, on_sessions)
                 state.subagent_state = name
                 state.subagent_stop_reason = scalar_text(snapshot.stopReason)
                 state.subagent_error = type(snapshot.error) == "table" and scalar_text(snapshot.error.message) or nil
-                if type(snapshot.usage) == "table" then state.subagent_usage = snapshot.usage end
                 machine().dispatch(state, "subagent")
                 if name == "running" then
                     set_activity "working"
@@ -3583,29 +3634,7 @@ local function new_session(on_wipe, on_sessions)
         state.name = state.session_title
         state.subagent_description = type(info.description) == "string" and info.description or nil
         state.subagent_capabilities = type(info.capabilities) == "table" and info.capabilities or nil
-        state.blocks = {}
-        state.tools = {}
-        state.plan_block = nil
-        state.prompt_queue = {}
-        state.steer_inflight = nil
-        state.inline_edit = nil
-        state.rewind_pending = nil
-        state.prompt_in_flight = false
-        state.attachments = {}
-        state.pending_rows = {}
-        state.image_cards = {}
-        state.drawn_images = {}
-        state.regions = {}
-        state.stream = nil
-        state.separator = nil
-        state.undo_floor = 0
-        state.render_undo = {}
-        state.background_tasks = {}
-        state.async_tasks = {}
-        state.compactions = {}
-        state.plans = nil
-        state.session_messages = nil
-        state.usage = nil
+        session_state.reset_transcript(state)
         state.updated_at = os.time()
         state.started_at = os.time()
         if type(info.cwd) == "string" and info.cwd ~= "" then
@@ -3616,7 +3645,7 @@ local function new_session(on_wipe, on_sessions)
         state.child_uri = desired_buf_name()
         register_view(info.sessionId)
         M.apply_subagent_update(info)
-        state.render_dirty = true
+        ui.render_dirty = true
         return true
     end
 
@@ -3635,7 +3664,6 @@ local function new_session(on_wipe, on_sessions)
         for _, win in ipairs(wins) do
             if vim.api.nvim_win_is_valid(win) then
                 state.host_win = win
-                state.preferred_win = win
                 if opts.focus then vim.api.nvim_set_current_win(win) end
                 return win
             end
@@ -3653,16 +3681,15 @@ local function new_session(on_wipe, on_sessions)
         if not ok or not win then return nil end
         buffer_view().setup_window(win)
         state.host_win = win
-        state.preferred_win = win
         M.render()
         if enter and not state.read_only then focus_prompt(false) end
         return win
     end
 
     close_preview = function()
-        local p = state.preview
+        local p = ui.preview
         if not p then return end
-        state.preview = nil
+        ui.preview = nil
         if p.img_id then pcall(vim.ui.img.del, p.img_id) end
         local cur = vim.api.nvim_get_current_win()
         if p.win and vim.api.nvim_win_is_valid(p.win) then pcall(vim.api.nvim_win_close, p.win, true) end
@@ -3678,7 +3705,7 @@ local function new_session(on_wipe, on_sessions)
             local ok, cur = pcall(vim.api.nvim_win_get_cursor, src_win)
             if ok then anchor = { cur[1], cur[2] } end
         end
-        state.preview = {
+        ui.preview = {
             win = win,
             buf = buf,
             source_win = src_win,
@@ -3830,7 +3857,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.preview_under_cursor()
-        local preview = state.preview
+        local preview = ui.preview
         if preview then
             if preview.win and vim.api.nvim_win_is_valid(preview.win) then
                 vim.api.nvim_set_current_win(preview.win)
@@ -3849,18 +3876,18 @@ local function new_session(on_wipe, on_sessions)
             return open_preview(lines, { title = " " .. title .. " ", filetype = "text", wrap = true, block = block })
         end
         sync_image_rows(state.buf)
-        local row = pending_card_under_cursor() or card_row_under_cursor(state.image_cards)
+        local row = pending_card_under_cursor() or card_row_under_cursor(ui.image_cards)
         if not row then return false end
         local att = row.att
         if att.mime ~= "image/png" then
             add_system("image preview supports PNG only (" .. tostring(att.mime) .. ")")
             return false
         end
-        if state.img_supported == nil then
+        if ui.img_supported == nil then
             local ok, supported = pcall(vim.ui.img._supported, { timeout = 500 })
-            state.img_supported = ok and supported or false
+            ui.img_supported = ok and supported or false
         end
-        if not state.img_supported then
+        if not ui.img_supported then
             add_system "terminal does not support image preview"
             return false
         end
@@ -3928,7 +3955,7 @@ local function new_session(on_wipe, on_sessions)
             return false
         end
         register_preview(win, buf, src_win)
-        state.preview.img_id = img_id
+        ui.preview.img_id = img_id
         return true
     end
 
@@ -3966,7 +3993,7 @@ local function new_session(on_wipe, on_sessions)
                 front.steer_state = nil
                 front.delivered = true
                 close_tail_agent()
-                table.insert(state.blocks, {
+                table.insert(state.transcript.blocks, {
                     kind = "user",
                     text = front.text or "",
                     attachments = front.attachments,
@@ -4005,7 +4032,7 @@ local function new_session(on_wipe, on_sessions)
         steering.demote(state.prompt_queue)
         local take = #state.prompt_queue
         -- Don't send a queued prompt between entering Insert mode and the first change.
-        local editing_queue = state.inline_edit and state.inline_edit.queue_item or state.insert_queue
+        local editing_queue = state.inline_edit and state.inline_edit.queue_item or ui.insert_queue
         if editing_queue then
             for i, queued_item in ipairs(state.prompt_queue) do
                 if queued_item == editing_queue then
@@ -4021,8 +4048,7 @@ local function new_session(on_wipe, on_sessions)
         end
         machine().dispatch(state, "prompt_start")
         state.turn_seq = state.turn_seq + 1
-        state.tools = {}
-        state.plan_block = nil
+        state.transcript.tools = {}
         set_activity "thinking"
         emit_turn_config_separators()
         for i, item in ipairs(items) do
@@ -4030,8 +4056,8 @@ local function new_session(on_wipe, on_sessions)
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
-            if i == 1 then state.turn_prompt = block end
-            table.insert(state.blocks, block)
+            if i == 1 then state.transcript.turn_prompt = block end
+            table.insert(state.transcript.blocks, block)
         end
         local prompt = steering.prompt_content(items)
         M.schedule_render()
@@ -4039,9 +4065,9 @@ local function new_session(on_wipe, on_sessions)
             sessionId = state.session_id,
             prompt = prompt,
         }, function(err, result)
-            state.turn_prompt = nil
+            state.transcript.turn_prompt = nil
             machine().dispatch(state, "prompt_done")
-            local tail = state.blocks[#state.blocks]
+            local tail = last_block()
             if tail and tail.kind == "agent" then tail.closed = true end
             set_activity(nil)
             if err then
@@ -4203,9 +4229,9 @@ local function new_session(on_wipe, on_sessions)
         }
         machine().dispatch(state, "edit_start")
         M.render()
-        state.undo_floor = undo_sequence(state.buf)
-        state.render_undo = {}
-        state.inline_edit.undo_floor = state.undo_floor
+        ui.undo_floor = undo_sequence(state.buf)
+        ui.render_undo = {}
+        state.inline_edit.undo_floor = ui.undo_floor
         local first, last = inline_range()
         if first and last then
             local row = vim.api.nvim_win_get_cursor(0)[1]
@@ -4225,7 +4251,7 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         if not transport_job() or not state.session_id then return end
-        if system_notification(target) or not vim.list_contains(state.blocks, target) then return end
+        if system_notification(target) or not vim.list_contains(state.transcript.blocks, target) then return end
         local token = { cursor_id = target.rewind_cursor }
         state.rewind_pending = token
         machine().dispatch(state, "rewind_start")
@@ -4250,10 +4276,10 @@ local function new_session(on_wipe, on_sessions)
             if token.rewound_to and token.rewound_to ~= token.cursor_id then
                 return finish "the agent rewound to a different cursor. Reload the session"
             end
-            if not rewind.truncate(state, target) then return finish "history changed. Reload the session" end
-            local tail = state.blocks[#state.blocks]
+            if not rewind.truncate(state.transcript, target) then return finish "history changed. Reload the session" end
+            local tail = last_block()
             if tail and tail.harness_switch then
-                table.remove(state.blocks)
+                table.remove(state.transcript.blocks)
                 state.conversation.label = nil
                 state.turn_seq = 0
                 record_history()
@@ -4265,8 +4291,8 @@ local function new_session(on_wipe, on_sessions)
             if on_success then on_success() end
             M.render()
             vim.bo[state.buf].undolevels = undolevels
-            state.undo_floor = undo_sequence(state.buf)
-            state.render_undo = {}
+            ui.undo_floor = undo_sequence(state.buf)
+            ui.render_undo = {}
         end)
     end
 
@@ -4280,7 +4306,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.is_empty()
-        return not state.conversation and #state.blocks == 0
+        return not state.conversation and #state.transcript.blocks == 0
             and not state.prompt_in_flight
             and #state.prompt_queue == 0
             and not state.loading
@@ -4363,54 +4389,16 @@ local function new_session(on_wipe, on_sessions)
             state.conversation = thread
             state.archived = conversation.restore(thread and thread.segments)
         elseif thread and thread.activeSnapshot and not state.session_id then
-            saved_blocks = state.blocks
+            saved_blocks = state.transcript.blocks
         end
-        state.blocks = {}
-        state.cursors = {}
-        state.turn_prompt = nil
-        state.tools = {}
-        state.plan_block = nil
-        state.config_options = {}
-        state.slash_items = {}
-        state.config_seq = 0
-        state.attachments = {}
-        state.pending_rows = {}
-        state.image_cards = {}
-        state.drawn_images = {}
-        state.regions = {}
-        state.stream = nil
-        state.separator = nil
-        state.inline_edit = nil
-        state.steer_inflight = nil
-        state.children = {}
-        state.background_tasks = {}
-        state.async_tasks = {}
-        state.compactions = {}
-        state.plans = nil
-        state.session_messages = nil
-        state.usage = nil
-        state.turn_model_value = nil
-        state.turn_model_label = nil
-        state.turn_effort_value = nil
-        state.turn_effort_label = nil
-        state.turn_seq = 0
+        session_state.reset_transcript(state)
+        reset_editor()
         state.parent_address = type(target) == "table" and target.parentAddress or nil
         state.parent_token = nil
         state.session_id = id
         state.session_title = type(target) == "table" and type(target.title) == "string" and target.title or nil
         if type(target) == "table" and type(target.cwd) == "string" and target.cwd ~= "" then set_cwd(target.cwd) end
         if register_view then register_view(id) end
-        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
-            set_lines(state.buf, 0, -1, { "" })
-            state.composer_mark = nil
-            state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
-                vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
-            end
-            mark_composer(state.buf, 0)
-            state.undo_floor = undo_sequence(state.buf)
-            state.render_undo = {}
-        end
         machine().dispatch(state, "attach_start")
         set_activity "loading"
         M.schedule_render()
@@ -4425,7 +4413,7 @@ local function new_session(on_wipe, on_sessions)
 
         local function restore_turns()
             local first_message
-            for i, block in ipairs(state.blocks) do
+            for i, block in ipairs(state.transcript.blocks) do
                 if (block.kind == "user" and not system_notification(block)) or block.kind == "agent" then
                     first_message = i
                     break
@@ -4433,14 +4421,14 @@ local function new_session(on_wipe, on_sessions)
             end
             if not first_message and thread and thread.activeSnapshot then
                 local saved = saved_blocks or conversation.restore { { snapshot = thread.activeSnapshot } }
-                state.blocks = vim.list_extend(saved, state.blocks)
+                state.transcript.blocks = vim.list_extend(saved, state.transcript.blocks)
             elseif thread and thread.label then
-                table.insert(state.blocks, first_message or 1, {
+                table.insert(state.transcript.blocks, first_message or 1, {
                     kind = "indicator",
                     text = "Switched to " .. thread.label,
                     harness_switch = true,
                 })
-            elseif method == "session/resume" and #state.blocks == 0 then
+            elseif method == "session/resume" and #state.transcript.blocks == 0 then
                 add_system "resumed session (agent does not replay history)"
             end
         end
@@ -4463,8 +4451,8 @@ local function new_session(on_wipe, on_sessions)
                 vim.bo[buf].undolevels = -1
                 M.render()
                 vim.bo[buf].undolevels = undolevels
-                state.undo_floor = undo_sequence(buf)
-                state.render_undo = {}
+                ui.undo_floor = undo_sequence(buf)
+                ui.render_undo = {}
                 if opts.focus then focus_prompt(false) end
                 flush_prompts()
             end
@@ -4633,9 +4621,9 @@ local function new_session(on_wipe, on_sessions)
             if type(opts.buffer) ~= "number" or not vim.api.nvim_buf_is_valid(opts.buffer) then return false end
             if state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.buf ~= opts.buffer then return false end
             state.buf = opts.buffer
-            state.adopt_existing_buf = true
+            ui.adopt_existing_buf = true
         else
-            state.adopt_existing_buf = false
+            ui.adopt_existing_buf = false
         end
         local cmd = opts.cmd or vim.g.acp_cmd
         if not cmd and opts.harness then cmd = harness_command(opts.harness) end
@@ -4663,72 +4651,31 @@ local function new_session(on_wipe, on_sessions)
         state.parent_controller = nil
         state.parent_session_id = nil
         state.depth = 0
-        state.children = {}
-        state.usage = nil
-        state.background_tasks = {}
-        state.async_tasks = {}
-        state.compactions = {}
-        state.plans = nil
-        state.session_messages = nil
-        state.subagent_state = nil
+        state.subagent_error = nil
+        state.replayed = nil
         state.subagent_capabilities = nil
         state.subagent_description = nil
-        state.parent_controller = nil
         state.parent_token = opts.parent_token
         state.exit_failed = nil
-        state.turn_model_value = nil
-        state.turn_model_label = nil
-        state.turn_effort_value = nil
-        state.turn_effort_label = nil
         set_cwd(opts.cwd)
-        machine().dispatch(state, "start")
-        set_activity(nil)
-        state.turn_seq = 0
-        state.plan_block = nil
         state.session_id = nil
         state.session_title = nil
         state.agent_info = nil
         state.agent_capabilities = nil
         state.steering_supported = false
         clear_all_images()
-        state.config_options = {}
-        state.slash_items = {}
-        state.config_seq = 0
-        state.attachments = {}
-        state.pending_rows = {}
-        state.image_cards = {}
-        state.drawn_images = {}
-        state.regions = {}
-        state.stream = nil
-        state.separator = nil
-        state.inline_edit = nil
-        state.rewind_pending = nil
         state.conversation = type(opts.resume) == "table" and opts.resume.conversation or nil
         local thread = state.conversation
         state.archived = conversation.restore(thread and thread.segments)
-        state.blocks = thread and thread.activeSnapshot and conversation.restore { { snapshot = thread.activeSnapshot } }
-            or {}
-        state.cursors = {}
-        state.turn_prompt = nil
-        state.tools = {}
+        local snapshot = thread and thread.activeSnapshot
+        session_state.reset_transcript(state, snapshot and conversation.restore { { snapshot = snapshot } })
         state.prompt_queue = {}
-        state.steer_inflight = nil
-        state.undo_floor = 0
-        state.render_undo = {}
-        state.prompt_in_flight = false
         state.updated_at = os.time()
         state.started_at = os.time()
+        reset_editor()
+        machine().dispatch(state, "start")
+        set_activity(nil)
 
-        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
-            set_lines(state.buf, 0, -1, { "" })
-            state.composer_mark = nil
-            state.card_mark = nil
-            for _, ns in ipairs { NS_RULE, NS_INPUT, NS_REGION, NS_SEPARATOR } do
-                vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
-            end
-            mark_composer(state.buf, 0)
-            state.undo_floor = undo_sequence(state.buf)
-        end
         if opts.name and opts.show == false then ensure_buffer() end
         if opts.show ~= false then
             if show_buffer() then
@@ -4802,7 +4749,7 @@ local function new_session(on_wipe, on_sessions)
             thumbnail = true,
         })
         if vim.api.nvim_get_current_buf() == state.buf and draft_has_cursor(state.buf) then
-            state.reveal_attachments_win = vim.api.nvim_get_current_win()
+            ui.reveal_attachments_win = vim.api.nvim_get_current_win()
         end
         update_input_decorations()
         M.schedule_render()
@@ -5163,15 +5110,13 @@ local function new_session(on_wipe, on_sessions)
     local function adopt_session(source, conn, init, result, cmd, servers, thread)
         local source_id, close_source = state.session_id, supports_session_close()
         state.archived = state.archived or {}
-        for _, block in ipairs(state.blocks) do
+        for _, block in ipairs(state.transcript.blocks) do
             block.rewind_cursor = nil
             state.archived[#state.archived + 1] = block
         end
-        state.blocks, state.cursors, state.tools, state.children = {}, {}, {}, {}
-        state.plans, state.plan_block, state.session_messages = nil, nil, nil
-        state.async_tasks, state.compactions, state.background_tasks = {}, {}, {}
-        state.usage, state.prompt_suggestions, state.last_thought = nil, nil, nil
-        state.turn_seq, state.config_seq = 0, 0
+        session_state.reset_transcript(state)
+        -- The draft and its marks survive a switch. Rebuild the transcript rows.
+        reset_rows()
         elicitation().dismiss(state, "switch", { forget = true })
         state._question_manager = nil
         state.conversation, state.switching = thread, nil
@@ -5211,7 +5156,7 @@ local function new_session(on_wipe, on_sessions)
             if #state.prompt_queue > 0 or state.steer_inflight then return "wait for queued prompts to finish" end
             if state.inline_edit or state.rewind_pending then return "finish the current edit or rewind" end
             if elicitation().summary(state).pending > 0 then return "answer the pending question first" end
-            if next(state.background_tasks) then return "wait for background work to finish" end
+            if next(state.transcript.background_tasks) then return "wait for background work to finish" end
             if state.connection ~= source then return "source session changed" end
             for _, child_view in pairs(source.views) do
                 if child_view.state ~= state then
@@ -5373,7 +5318,7 @@ local function new_session(on_wipe, on_sessions)
     function M.history_entry()
         local thread = state.conversation
         if thread and state.session_id and state.conn == "ready" then
-            local ok, snapshot = pcall(conversation.archive, state.blocks, thread.activeSnapshot)
+            local ok, snapshot = pcall(conversation.archive, state.transcript.blocks, thread.activeSnapshot)
             if ok then
                 thread.activeSnapshot = snapshot
             else
@@ -5423,8 +5368,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.last_agent_text()
-        for i = #state.blocks, 1, -1 do
-            local block = state.blocks[i]
+        for i = #state.transcript.blocks, 1, -1 do
+            local block = state.transcript.blocks[i]
             if block.kind == "agent" and (block.text or "") ~= "" then return block.text end
         end
     end
@@ -5435,7 +5380,7 @@ local function new_session(on_wipe, on_sessions)
             if reply then return reply end
         end
         local parts = {}
-        for _, block in ipairs(all and conversation.blocks(state) or state.blocks) do
+        for _, block in ipairs(all and conversation.blocks(state) or state.transcript.blocks) do
             local notice = system_notification(block)
             if notice then
                 parts[#parts + 1] = notice
@@ -5468,7 +5413,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.agent_info()
-        local background = vim.tbl_count(state.background_tasks)
+        local background = vim.tbl_count(state.transcript.background_tasks)
         local working = state.switching ~= nil
             or state.activity ~= nil
             or state.prompt_in_flight
@@ -5605,23 +5550,23 @@ local function new_session(on_wipe, on_sessions)
             buffer_view().splice(shadow_lines(), first, last, lines)
         end
         local function reject_change(message)
-            if state.pending_reject then return end
+            if ui.pending_reject then return end
             local old_lines = {}
             for i, line in ipairs(shadow_lines()) do
                 old_lines[i] = line
             end
             local old_draft = state.draft_bounds and { state.draft_bounds[1], state.draft_bounds[2] } or nil
             local token = {}
-            local target_row = state.normal_cursor_row
+            local target_row = ui.normal_cursor_row
             local target_col = 0
             if vim.api.nvim_get_current_buf() == buf then target_col = vim.api.nvim_win_get_cursor(0)[2] end
-            state.pending_reject = token
+            ui.pending_reject = token
             vim.schedule(function()
-                if closed or state.pending_reject ~= token then return end
+                if closed or ui.pending_reject ~= token then return end
                 state.rendering = true
                 local ok = pcall(set_lines, buf, 0, -1, old_lines)
                 state.rendering = false
-                state.pending_reject = nil
+                ui.pending_reject = nil
                 if ok and vim.api.nvim_buf_is_valid(buf) then
                     if old_draft then
                         mark_composer(buf, old_draft[1])
@@ -5640,7 +5585,7 @@ local function new_session(on_wipe, on_sessions)
                         local row = math.max(1, math.min(count, target_row))
                         local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
                         vim.api.nvim_win_set_cursor(0, { row, math.min(target_col, #line) })
-                        state.normal_cursor_row = row
+                        ui.normal_cursor_row = row
                     end
                     sync_editability(buf)
                     vim.notify(message or "ACP: transcript rows are read-only", vim.log.levels.WARN)
@@ -5682,7 +5627,7 @@ local function new_session(on_wipe, on_sessions)
                 attachments = clone_attachments(target.attachments),
                 original = target.text or "",
                 changed = true,
-                undo_floor = state.last_undo_seq or math.max(0, undo_sequence(buf) - 1),
+                undo_floor = ui.last_undo_seq or math.max(0, undo_sequence(buf) - 1),
             }
             if range.kind == "queue" then
                 edit.queue_item = target
@@ -5690,9 +5635,9 @@ local function new_session(on_wipe, on_sessions)
                 edit.block = target
             end
             shift_draft_bounds(delta)
-            state.insert_queue = nil
+            ui.insert_queue = nil
             state.inline_edit = edit
-            state._winbar_dirty = true
+            ui.winbar_dirty = true
             machine().dispatch(state, "edit_start")
         end
         vim.api.nvim_create_autocmd("BufWriteCmd", {
@@ -5712,7 +5657,7 @@ local function new_session(on_wipe, on_sessions)
         -- Terminal placements belong to the screen, even when another split has focus.
         local function hide_images()
             reset_inline_images()
-            if state.preview and state.preview.img_id then close_preview() end
+            if ui.preview and ui.preview.img_id then close_preview() end
         end
         vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = hide_images })
         vim.api.nvim_create_autocmd("BufWinLeave", { group = group, buffer = buf, callback = hide_images })
@@ -5740,7 +5685,7 @@ local function new_session(on_wipe, on_sessions)
                 end
                 if has_inline_images() then reset_inline_images() end
                 if host_window() then
-                    state.fold_refresh_pending = true
+                    ui.fold_refresh_pending = true
                     M.schedule_render()
                     if has_inline_images() then schedule_inline_refresh() end
                 end
@@ -5758,14 +5703,10 @@ local function new_session(on_wipe, on_sessions)
             callback = function()
                 if not state.read_only or state.conn == "dead" then return cleanup_session() end
                 -- The parent owns the transcript. Only release the window's view.
-                close_preview()
                 clear_all_images()
-                state.buf, state.buf_ready, state.host_win = nil, nil, nil
-                state.composer_mark, state.card_mark, state.stream = nil, nil, nil
-                state.regions, state.render_undo = {}, {}
-                state.shadow_lines, state.draft_bounds, state.pending_reject = nil, nil, nil
-                state._fold_sig = nil
-                state.render_dirty = true
+                state.buf, ui.buf_ready, state.host_win = nil, nil, nil
+                reset_editor()
+                ui.render_dirty = true
                 vim.api.nvim_del_augroup_by_id(group)
             end,
         })
@@ -5773,29 +5714,29 @@ local function new_session(on_wipe, on_sessions)
             group = group,
             buffer = buf,
             callback = function()
-                if not state.inline_edit then state.insert_queue = queued_at_cursor() end
+                if not state.inline_edit then ui.insert_queue = queued_at_cursor() end
             end,
         })
         vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter", "WinEnter", "InsertLeave" }, {
             group = group,
             buffer = buf,
             callback = function(ev)
-                if ev.event == "InsertLeave" and state.insert_queue then
-                    state.insert_queue = nil
+                if ev.event == "InsertLeave" and ui.insert_queue then
+                    ui.insert_queue = nil
                     if not state.inline_edit then flush_prompts() end
                 end
                 sync_editability(buf)
                 sync_rule(buf)
                 sync_winbar(buf)
                 if ev.event == "BufWinEnter" then
-                    if state._fold_sig then state.fold_refresh_pending = true end
+                    if state._fold_sig then ui.fold_refresh_pending = true end
                     schedule_inline_refresh()
                     if vim.api.nvim_get_current_buf() == buf then
                         state.host_win = vim.api.nvim_get_current_win()
                         buffer_view().setup_window(state.host_win)
                     end
                 end
-                if state.render_dirty or state.fold_refresh_pending then M.schedule_render() end
+                if ui.render_dirty or ui.fold_refresh_pending then M.schedule_render() end
             end,
         })
         vim.api.nvim_create_autocmd("CursorMovedI", {
@@ -5822,9 +5763,9 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_buf_attach(buf, false, {
             on_lines = function(_, changed_buf, _, first, last, new_last)
                 if changed_buf ~= state.buf or state.rendering or (state.internal_write or 0) > 0 then return end
-                if state.pending_reject or state.undoing_draft then return end
+                if ui.pending_reject or ui.undoing_draft then return end
                 local edit = state.inline_edit
-                if state.undoing_inline then
+                if ui.undoing_inline then
                     if not edit or not edit.first then return end
                     local rs = edit.first
                     local count = edit.nlines or #edit.lines
@@ -5832,7 +5773,7 @@ local function new_session(on_wipe, on_sessions)
                     local delta = new_last - last
                     local inside = (first < re and last > rs) or (first == last and first >= rs and first <= re)
                     if inside then
-                        state.undo_inline_delta = (state.undo_inline_delta or 0) + delta
+                        ui.undo_inline_delta = (ui.undo_inline_delta or 0) + delta
                     elseif last <= rs then
                         edit.first = math.max(0, rs + delta)
                         if state.draft_bounds then
@@ -5845,7 +5786,7 @@ local function new_session(on_wipe, on_sessions)
                     return
                 end
                 if not edit then
-                    local row = state.normal_cursor_row
+                    local row = ui.normal_cursor_row
                     if not row and vim.api.nvim_get_current_buf() == buf then
                         row = vim.api.nvim_win_get_cursor(0)[1]
                     end
@@ -5886,7 +5827,7 @@ local function new_session(on_wipe, on_sessions)
                 local count = edit.nlines or #edit.lines
                 local re = rs + count
                 local delta = new_last - last
-                local row = state.normal_cursor_row
+                local row = ui.normal_cursor_row
                 if not row and vim.api.nvim_get_current_buf() == buf then
                     row = vim.api.nvim_win_get_cursor(0)[1]
                 end
@@ -5924,7 +5865,7 @@ local function new_session(on_wipe, on_sessions)
             group = group,
             buffer = buf,
             callback = function()
-                if state.pending_reject or state.undoing_inline then return end
+                if ui.pending_reject or ui.undoing_inline then return end
                 ensure_draft(buf)
                 local edit = state.inline_edit
                 if edit and edit.first and not state.rendering then
@@ -5954,8 +5895,8 @@ local function new_session(on_wipe, on_sessions)
                     if edit.range then regions.resize(state, edit.range, edit.first + edit.nlines) end
                 end
                 sync_rule(buf)
-                if state._winbar_dirty then
-                    state._winbar_dirty = nil
+                if ui.winbar_dirty then
+                    ui.winbar_dirty = nil
                     sync_winbar(buf)
                 end
                 sync_editability(buf)
@@ -5964,16 +5905,16 @@ local function new_session(on_wipe, on_sessions)
                     sync_image_rows(buf)
                     refresh_inline_images()
                 end
-                state.last_undo_seq = undo_sequence(buf)
+                ui.last_undo_seq = undo_sequence(buf)
             end,
         })
         vim.api.nvim_create_autocmd("CursorMoved", {
             group = group,
             buffer = buf,
             callback = function()
-                state.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
+                ui.normal_cursor_row = vim.api.nvim_win_get_cursor(0)[1]
                 sync_editability(buf)
-                local preview = state.preview
+                local preview = ui.preview
                 if preview then
                     local keep = false
                     if preview.win and vim.api.nvim_win_is_valid(preview.win) then
@@ -6011,7 +5952,7 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_create_autocmd("BufWipeout", {
             group = group,
             callback = function(ev)
-                if state.preview and ev.buf == state.preview.buf then close_preview() end
+                if ui.preview and ev.buf == ui.preview.buf then close_preview() end
             end,
         })
     end

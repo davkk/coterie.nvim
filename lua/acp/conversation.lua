@@ -45,9 +45,10 @@ function M.archive(blocks, replace)
     return vim.fs.basename(path)
 end
 
+---@param state Coterie.State
 function M.begin_segment(state, previous_harness, harness, cmd, session_id)
     local segments = vim.list_extend({}, state.conversation and state.conversation.segments or {})
-    local snapshot = M.archive(state.blocks)
+    local snapshot = M.archive(state.transcript.blocks)
     segments[#segments + 1] = {
         harness = previous_harness,
         sessionId = state.session_id,
@@ -93,9 +94,11 @@ function M.restore(segments)
     return blocks
 end
 
+---@param state Coterie.State
+---@return table[]
 function M.blocks(state)
-    if not state.archived or #state.archived == 0 then return state.blocks end
-    return vim.list_extend(vim.list_extend({}, state.archived), state.blocks)
+    if not state.archived or #state.archived == 0 then return state.transcript.blocks end
+    return vim.list_extend(vim.list_extend({}, state.archived), state.transcript.blocks)
 end
 
 return M
