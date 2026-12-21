@@ -75,17 +75,20 @@ function M.set_folds(buf, ranges, state)
     return last
 end
 
--- Neovim skips expression folds in Insert mode, even for edits above the draft.
--- Reassigning foldexpr invalidates the cache. Read it in the same Normal command
--- so Neovim rebuilds it immediately and preserves manually opened folds.
-local refresh_folds = vim.keycode "<Cmd>let &l:foldexpr = &l:foldexpr | call foldlevel(1)<CR>"
+-- Reassign foldexpr and read it in one Normal command to refresh each window's
+-- cache without resetting manually opened folds as zX would.
+local rebuild_folds = vim.keycode "<Cmd>let &l:foldexpr = &l:foldexpr | call foldlevel(1)<CR>"
 
-function M.refresh_insert_folds(buf, first, last_fold)
-    if not first or first >= last_fold or not api.nvim_get_mode().mode:match "^[iR]" then return end
+function M.refresh_folds(buf, first, last_fold, force)
+    -- New or resized windows can have stale folds even without a text change.
+    if not force then
+        if not first or first >= last_fold then return end
+        if not api.nvim_get_mode().mode:match "^[iR]" then return end
+    end
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
         api.nvim_win_call(win, function()
             local view = vim.fn.winsaveview()
-            vim.cmd("noautocmd normal! " .. refresh_folds)
+            vim.cmd("noautocmd normal! " .. rebuild_folds)
             vim.fn.winrestview(view)
         end)
     end
@@ -131,7 +134,7 @@ function M.resize(state, range, last)
     end
     if range.kind ~= "stream" and range.kind ~= "queue" then
         local last_fold = M.set_folds(state.buf, state.regions, state)
-        M.refresh_insert_folds(state.buf, range.first, last_fold)
+        M.refresh_folds(state.buf, range.first, last_fold)
     end
 end
 

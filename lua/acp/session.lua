@@ -3280,7 +3280,8 @@ local function new_session(on_wipe, on_sessions)
         local last_fold = regions.set_folds(buf, ranges, state)
         local start = draft_range(buf)
         local first_changed = patch_lines(buf, 0, start, lines, before_write)
-        regions.refresh_insert_folds(buf, first_changed, last_fold)
+        regions.refresh_folds(buf, first_changed, last_fold, state.fold_refresh_pending)
+        state.fold_refresh_pending = nil
         mark_composer(buf, #lines)
         regions.replace(state, ranges)
         for win, pos in pairs(cursors) do
@@ -5734,6 +5735,7 @@ local function new_session(on_wipe, on_sessions)
                 end
                 if has_inline_images() then reset_inline_images() end
                 if host_window() then
+                    state.fold_refresh_pending = true
                     M.schedule_render()
                     if has_inline_images() then schedule_inline_refresh() end
                 end
@@ -5781,13 +5783,14 @@ local function new_session(on_wipe, on_sessions)
                 sync_rule(buf)
                 sync_winbar(buf)
                 if ev.event == "BufWinEnter" then
+                    if state._fold_sig then state.fold_refresh_pending = true end
                     schedule_inline_refresh()
                     if vim.api.nvim_get_current_buf() == buf then
                         state.host_win = vim.api.nvim_get_current_win()
                         view().setup_window(state.host_win)
                     end
                 end
-                if state.render_dirty then M.schedule_render() end
+                if state.render_dirty or state.fold_refresh_pending then M.schedule_render() end
             end,
         })
         vim.api.nvim_create_autocmd("CursorMovedI", {
