@@ -2824,6 +2824,8 @@ local function new_session(on_wipe, on_sessions)
         state.verbosity = config.verbosity()
         state.show_diffs = config.show_edit_diffs()
         vim.b[buf].acp_session = true
+        vim.b[buf].matchparen_timeout = 1
+        vim.b[buf].matchparen_insert_timeout = 1
         vim.bo[buf].buftype = "acwrite"
         vim.bo[buf].bufhidden = state.read_only and "wipe" or "hide"
         if state.read_only then vim.bo[buf].buflisted = false end
