@@ -1,22 +1,8 @@
-# coterie.nvim
-
 Chat with a coding agent in a plain Neovim buffer.
 
-![coterie.nvim demo](assets/coterie-demo.gif)
+<video src="assets/coterie-demo.mp4" controls></video>
 
 ACP is a protocol that connects an editor to a coding agent. A harness is a program that runs an agent over ACP. Coterie runs the whole conversation inside Neovim. It adds no terminal pane and no separate chat window.
-
-## What makes Coterie different
-
-The conversation is ordinary text, and Neovim is the interface:
-
-- You read, search, select, and quote the transcript in the same way that you handle code. The draft sits in the same buffer as the replies.
-- You send a message, queue a follow-up, or interrupt the agent without a break in flow. You can also edit an earlier message. The conversation then continues from that point.
-- Agent questions appear in the transcript as text. You answer in place. No popup takes you out of the buffer.
-- The agent is interchangeable. You can change the agent or the model in the middle of a conversation; when you switch harnesses, the current agent writes a compaction-style Markdown handoff and the new harness receives it as context. A past session can reopen later under a different agent.
-- Other agents are buffers too. Each worker gets a place in the parent chat and a transcript that you open like a file. Agents can start workers and talk to each other inside Neovim, with no extra server in between.
-- Long work stays readable. Tool activity folds away until you need the detail. The buffer keeps the agent status in view, so you can tell at a glance whether the agent works, waits, or needs an answer.
-- A pasted screenshot becomes an attachment in the draft. The image joins the conversation in the same motion that pastes text.
 
 ## Setup
 
@@ -27,3 +13,15 @@ vim.g.coterie = {
     myagent = { "my-agent", "acp" },
 }
 ```
+
+## Features
+
+The conversation is ordinary text, and Neovim is the interface:
+
+- You read, search, select, and quote the transcript in the same way that you handle code. The draft sits in the same buffer as the replies.
+- You send a message, queue a follow-up, or interrupt the agent without a break in flow. You can also edit an earlier message. The conversation then continues from that point.
+- Agent questions appear in the transcript as text. You answer in place. No popup takes you out of the buffer.
+- The agent is interchangeable. You can change the agent or the model in the middle of a conversation; when you switch harnesses, the current agent writes a compaction-style Markdown handoff and the new harness receives it as context. A past session can reopen later under a different agent.
+- Other agents are buffers too. Each worker gets a place in the parent chat and a transcript that you open like a file. Agents can start workers and talk to each other inside Neovim, with no extra server in between.
+- Long work stays readable. Tool activity folds away until you need the detail. The buffer keeps the agent status in view, so you can tell at a glance whether the agent works, waits, or needs an answer.
+- A pasted screenshot becomes an attachment in the draft. The image joins the conversation in the same motion that pastes text.

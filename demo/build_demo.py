@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record and compose the coterie.nvim README demo GIF.
+"""Record and compose the coterie.nvim README demo MP4.
 
 The terminal part is recorded from a real Neovim TUI by VHS, driven by the
 deterministic ACP agent in demo/demo_acp_agent.py. The selected design is
@@ -19,7 +19,6 @@ tape and demo agent have not changed, and unchanged outputs return immediately.
 Pass --fresh to force a full re-record and re-encode.
 
 Outputs:
-    assets/coterie-demo.gif
     assets/coterie-demo.mp4
 """
 
@@ -830,29 +829,6 @@ def compose_final(
     )
 
 
-def make_gif(mp4: Path, gif: Path, fps: int = 12, colors: int = 112) -> None:
-    vf = (
-        f"fps={fps},scale=1024:640:flags=lanczos,split[s0][s1];"
-        f"[s0]palettegen=max_colors={colors}:stats_mode=diff:reserve_transparent=0[p];"
-        "[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle"
-    )
-    run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            str(mp4),
-            "-filter_complex",
-            vf,
-            "-loop",
-            "0",
-            str(gif),
-        ]
-    )
-
-
 def recording_fingerprint(tape_lines: list[str]) -> str:
     digest = hashlib.sha256()
     digest.update("\n".join(tape_lines).encode("utf-8"))
@@ -862,7 +838,7 @@ def recording_fingerprint(tape_lines: list[str]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build the coterie.nvim README demo GIF and MP4.")
+    parser = argparse.ArgumentParser(description="Build the coterie.nvim README demo MP4.")
     parser.add_argument(
         "--fresh",
         action="store_true",
@@ -883,7 +859,6 @@ def main() -> int:
     cache_path = WORK / "terminal.cache.json"
     fingerprint = recording_fingerprint(tape.lines)
     final_mp4 = ASSETS / "coterie-demo.mp4"
-    final_gif = ASSETS / "coterie-demo.gif"
 
     output_digest = hashlib.sha256(fingerprint.encode("utf-8"))
     output_digest.update((ROOT / "demo" / "build_demo.py").read_bytes())
@@ -891,7 +866,7 @@ def main() -> int:
         output_digest.update(png_font.read_bytes())
     outputs_fp = output_digest.hexdigest()
     outputs_cache = WORK / "outputs.cache.json"
-    if not args.fresh and final_mp4.exists() and final_gif.exists() and outputs_cache.exists():
+    if not args.fresh and final_mp4.exists() and outputs_cache.exists():
         try:
             if json.loads(outputs_cache.read_text(encoding="utf-8")).get("fingerprint") == outputs_fp:
                 print("Demo assets are up to date (pass --fresh to rebuild).")
@@ -1037,20 +1012,17 @@ def main() -> int:
     compose_final(intro_png, base_png, terminal, frame_png, duration, caption_defs, final_mp4)
     composed_at = time.time()
 
-    make_gif(final_mp4, final_gif)
     outputs_cache.write_text(json.dumps({"fingerprint": outputs_fp}), encoding="utf-8")
     finished_at = time.time()
 
     elapsed = finished_at - started
     print(f"Wrote {final_mp4.relative_to(ROOT)} ({final_mp4.stat().st_size / 1024 / 1024:.2f} MB)")
-    print(f"Wrote {final_gif.relative_to(ROOT)} ({final_gif.stat().st_size / 1024 / 1024:.2f} MB)")
     print(f"Final duration: {probe_duration(final_mp4):.2f}s")
     print(
         "Stage times: "
         f"record={recorded_at - started:.1f}s, "
         f"analyze+overlays={prepared_at - recorded_at:.1f}s, "
         f"compose={composed_at - prepared_at:.1f}s, "
-        f"gif={finished_at - composed_at:.1f}s, "
         f"total={elapsed:.1f}s"
     )
     return 0
