@@ -1,4 +1,5 @@
 local api = vim.api
+local config = require "acp.config"
 local regions = require "acp.regions"
 
 local M = {}
@@ -148,7 +149,8 @@ end
 
 function M.user_edit_supported(state, block)
     if state.read_only or state.switching or state.rewind_pending then return false end
-    if not state.session_id or not block.rewind_cursor then return false end
+    if not state.session_id then return false end
+    if not block.rewind_cursor and not config.harness_rewind(state.harness, state.cmd) then return false end
     local conn = state.connection
     return conn ~= nil and conn.job ~= nil
 end
