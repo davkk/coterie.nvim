@@ -51,8 +51,13 @@ function M.server_address()
 end
 
 ---@param session_token string
+---@return { NVIM: string?, COTERIE_SESSION_TOKEN: string, COTERIE_CLIENT: string? }
 function M.job_env(session_token)
-    return { NVIM = M.server_address(), COTERIE_SESSION_TOKEN = session_token }
+    return {
+        NVIM = M.server_address(),
+        COTERIE_SESSION_TOKEN = session_token,
+        COTERIE_CLIENT = vim.api.nvim_get_runtime_file("scripts/coterie.lua", false)[1],
+    }
 end
 
 ---@return Coterie.ToolResult

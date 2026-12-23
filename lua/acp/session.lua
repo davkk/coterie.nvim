@@ -4285,9 +4285,8 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "Manage named ACP sessions via Neovim RPC on $NVIM. See the nvim-agent skill if available.",
-            'Use nvim_exec_lua to call require("acp_rpc").call_tool(tool, args, token) with $COTERIE_SESSION_TOKEN.',
-            'While the result is pending, call require("acp_rpc").poll(result.id) over the same connection.',
+            "Manage named ACP sessions with Coterie tools. See the nvim-agent skill if available.",
+            'Run Lua with `nvim -l "$COTERIE_CLIENT"`, as an argument or on stdin. Tools are functions: list_agents().',
         }
         if state.name then
             parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "."
