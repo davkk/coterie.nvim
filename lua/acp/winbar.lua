@@ -36,13 +36,9 @@ local function ensure_hl()
     define("AcpWinbarQuestion", 0xc678dd)
 end
 
-local function esc(text)
-    return tostring(text):gsub("%%", "%%%%")
-end
+local function esc(text) return tostring(text):gsub("%%", "%%%%") end
 
-local function hl(name, text)
-    return "%#" .. name .. "#" .. esc(text)
-end
+local function hl(name, text) return "%#" .. name .. "#" .. esc(text) end
 
 local function compact_count(n)
     if n < 1000 then return ("%d"):format(math.floor(n)) end
@@ -81,9 +77,7 @@ function M.activity(info)
     return hl(group, "▪"), group
 end
 
-local function plain_width(s)
-    return vim.api.nvim_strwidth((s:gsub("%%#.-#", ""):gsub("%%%%", "%%")))
-end
+local function plain_width(s) return vim.api.nvim_strwidth((s:gsub("%%#.-#", ""):gsub("%%%%", "%%"))) end
 
 local SEP_W = 3 -- " · "
 
@@ -118,12 +112,8 @@ function M.render(info)
     local steer = tonumber(info.steer) or 0
     local queued = tonumber(info.queued) or 0
     local queue = math.max(0, queued - steer)
-    if steer > 0 then
-        badges[#badges + 1] = hl("AcpWinbarSteer", ("%d steer"):format(steer))
-    end
-    if queue > 0 then
-        badges[#badges + 1] = hl("AcpWinbarQueue", ("%d queue"):format(queue))
-    end
+    if steer > 0 then badges[#badges + 1] = hl("AcpWinbarSteer", ("%d steer"):format(steer)) end
+    if queue > 0 then badges[#badges + 1] = hl("AcpWinbarQueue", ("%d queue"):format(queue)) end
     if info.read_only then
         badges[#badges + 1] = hl("AcpWinbarEdit", "READ ONLY")
     elseif info.editing then
@@ -181,22 +171,12 @@ function M.render(info)
     chosen = chosen or attempts[#attempts]
 
     local config = {}
-    if chosen.harness and chosen.harness ~= "" then
-        config[#config + 1] = hl(activity_group, chosen.harness)
-    end
-    if chosen.model and chosen.model ~= "" then
-        config[#config + 1] = hl("AcpWinbarModel", chosen.model)
-    end
-    if chosen.effort and chosen.effort ~= "" then
-        config[#config + 1] = hl("AcpWinbarEffort", chosen.effort)
-    end
-    if chosen.context and chosen.context ~= "" then
-        config[#config + 1] = hl("AcpWinbarContext", chosen.context)
-    end
+    if chosen.harness and chosen.harness ~= "" then config[#config + 1] = hl(activity_group, chosen.harness) end
+    if chosen.model and chosen.model ~= "" then config[#config + 1] = hl("AcpWinbarModel", chosen.model) end
+    if chosen.effort and chosen.effort ~= "" then config[#config + 1] = hl("AcpWinbarEffort", chosen.effort) end
+    if chosen.context and chosen.context ~= "" then config[#config + 1] = hl("AcpWinbarContext", chosen.context) end
     local left = activity_str
-    if #config > 0 then
-        left = left .. " " .. table.concat(config, hl("AcpWinbarSep", " · "))
-    end
+    if #config > 0 then left = left .. " " .. table.concat(config, hl("AcpWinbarSep", " · ")) end
     local id = info.session_id
     if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then
         left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", id)

@@ -70,9 +70,7 @@ local function normalize(entry)
             cmd[#cmd + 1] = part
         end
     end
-    local function text(value)
-        return type(value) == "string" and value ~= "" and value or nil
-    end
+    local function text(value) return type(value) == "string" and value ~= "" and value or nil end
     return {
         id = text(entry.id),
         sessionId = id,
@@ -90,9 +88,7 @@ local function normalize(entry)
     }
 end
 
-local function key_of(entry)
-    return (entry.harness or "") .. "\0" .. entry.sessionId
-end
+local function key_of(entry) return (entry.harness or "") .. "\0" .. entry.sessionId end
 
 local function sort_entries(list)
     table.sort(list, function(a, b)
@@ -216,9 +212,7 @@ function M.record_many(entries)
 end
 
 ---@param entry Coterie.HistoryEntry
-function M.record(entry)
-    return M.record_many({ entry })
-end
+function M.record(entry) return M.record_many { entry } end
 
 function M.short_id(id)
     if type(id) == "string" and id ~= "" then return vim.fn.strcharpart(id, 0, 12) end
@@ -231,9 +225,7 @@ end
 function M.find(id, harness)
     if type(id) ~= "string" or id == "" then return nil end
     local entries = load()
-    if harness then
-        entries = vim.tbl_filter(function(entry) return entry.harness == harness end, entries)
-    end
+    if harness then entries = vim.tbl_filter(function(entry) return entry.harness == harness end, entries) end
     for _, entry in ipairs(entries) do
         if entry.sessionId == id then return entry end
     end

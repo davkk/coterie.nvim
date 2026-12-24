@@ -63,7 +63,7 @@ end
 function M.request(target, method, params, on_result)
     local conn = connection(target)
     if not conn then
-        if on_result then vim.schedule(function() on_result({ message = "No ACP connection" }) end) end
+        if on_result then vim.schedule(function() on_result { message = "No ACP connection" } end) end
         return nil
     end
     conn.next_id = conn.next_id + 1
@@ -74,7 +74,7 @@ function M.request(target, method, params, on_result)
         vim.schedule(function()
             if conn.pending[id] ~= on_result then return end
             conn.pending[id] = nil
-            on_result({ message = "Could not send " .. method .. " to the ACP agent" })
+            on_result { message = "Could not send " .. method .. " to the ACP agent" }
         end)
     end
     return id
@@ -82,16 +82,12 @@ end
 
 ---@param conn Coterie.Connection
 ---@param id integer
-function M.cancel_request(conn, id)
-    conn.pending[id] = nil
-end
+function M.cancel_request(conn, id) conn.pending[id] = nil end
 
 ---@param state Coterie.State
 ---@param method string
 ---@param params table
-function M.notify(state, method, params)
-    M.send_raw(state, { jsonrpc = "2.0", method = method, params = params })
-end
+function M.notify(state, method, params) M.send_raw(state, { jsonrpc = "2.0", method = method, params = params }) end
 
 ---@param on_line fun(line: string)
 ---@return fun(data: string[])

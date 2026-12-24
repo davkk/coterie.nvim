@@ -12,9 +12,7 @@ function M.supported(caps)
 end
 
 ---@param item Coterie.Prompt?
-function M.is_pending(item)
-    return type(item) == "table" and item.steer_state ~= nil
-end
+function M.is_pending(item) return type(item) == "table" and item.steer_state ~= nil end
 
 ---@param queue Coterie.Prompt[]
 ---@return integer
@@ -40,9 +38,7 @@ function M.prompt_content(items)
     for _, item in ipairs(items or {}) do
         local text = type(item) == "table" and item.text or item
         local attachments = type(item) == "table" and item.attachments or nil
-        if type(text) == "string" and text ~= "" then
-            table.insert(prompt, { type = "text", text = text })
-        end
+        if type(text) == "string" and text ~= "" then table.insert(prompt, { type = "text", text = text }) end
         for _, att in ipairs(attachments or {}) do
             table.insert(prompt, { type = "image", mimeType = att.mime, data = att.data })
         end

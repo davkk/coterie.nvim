@@ -389,9 +389,7 @@ end
 
 local function option_display(option)
     local text = tostring(option.label)
-    if option.description and option.description ~= "" then
-        text = text .. " · " .. one_line(option.description)
-    end
+    if option.description and option.description ~= "" then text = text .. " · " .. one_line(option.description) end
     return text
 end
 
@@ -452,9 +450,7 @@ function M.result_text(record, result)
             local value = result.content[field.key]
             local note = field.note and result.content[field.note.key]
             local lines = { "Question: " .. one_line(field.title) }
-            if value ~= nil and value ~= vim.NIL then
-                lines[#lines + 1] = "Answer: " .. value_text(field, value)
-            end
+            if value ~= nil and value ~= vim.NIL then lines[#lines + 1] = "Answer: " .. value_text(field, value) end
             if note then lines[#lines + 1] = "Note: " .. note end
             if #lines > 1 then parts[#parts + 1] = table.concat(lines, "\n") end
         end
@@ -657,11 +653,7 @@ end
 local function match_option(field, text)
     text = vim.trim(text)
     for _, option in ipairs(field.options or {}) do
-        if
-            text == option_display(option)
-            or text == tostring(option.label)
-            or text == option.value_text
-        then
+        if text == option_display(option) or text == tostring(option.label) or text == option.value_text then
             return option
         end
     end
@@ -679,12 +671,9 @@ local function read_block(field, block)
             sel.option_lines = sel.option_lines + 1
             local option = match_option(field, rest)
             if not option then
-                sel.errors[#sel.errors + 1] =
-                    choice_error(field, line.row, "unknown option '" .. vim.trim(rest) .. "'")
+                sel.errors[#sel.errors + 1] = choice_error(field, line.row, "unknown option '" .. vim.trim(rest) .. "'")
             elseif box:lower() == "x" then
-                if not vim.tbl_contains(sel.marked, option) then
-                    sel.marked[#sel.marked + 1] = option
-                end
+                if not vim.tbl_contains(sel.marked, option) then sel.marked[#sel.marked + 1] = option end
                 sel.marked_rows[#sel.marked_rows + 1] = line.row
             end
         end
@@ -704,9 +693,7 @@ local function read_block(field, block)
     return sel
 end
 
-local function add_assignment(assignments, key, value)
-    assignments[#assignments + 1] = { key = key, value = value }
-end
+local function add_assignment(assignments, key, value) assignments[#assignments + 1] = { key = key, value = value } end
 
 local function resolve_array(field, block, sel)
     local errors, assignments = {}, {}
@@ -737,27 +724,19 @@ end
 
 local function resolve_boolean(field, block, sel)
     if #sel.marked == 0 then
-        if field.required then
-            return {}, { choice_error(field, block.header_row, "select yes or no") }
-        end
+        if field.required then return {}, { choice_error(field, block.header_row, "select yes or no") } end
         return {}, {}
     end
-    if #sel.marked > 1 then
-        return {}, { choice_error(field, sel.marked_rows[2], "select only one option") }
-    end
+    if #sel.marked > 1 then return {}, { choice_error(field, sel.marked_rows[2], "select only one option") } end
     return { { key = field.key, value = sel.marked[1].value } }, {}
 end
 
 local function resolve_single_choice(field, block, sel)
     if #sel.marked == 0 then
-        if field.required then
-            return {}, { choice_error(field, block.header_row, "select one option") }
-        end
+        if field.required then return {}, { choice_error(field, block.header_row, "select one option") } end
         return {}, {}
     end
-    if #sel.marked > 1 then
-        return {}, { choice_error(field, sel.marked_rows[2], "select only one option") }
-    end
+    if #sel.marked > 1 then return {}, { choice_error(field, sel.marked_rows[2], "select only one option") } end
     local value, err = validate_string_value(field, tostring(sel.marked[1].value))
     if err then return {}, { choice_error(field, sel.marked_rows[1], err) } end
     return { { key = field.key, value = value } }, {}
@@ -770,13 +749,9 @@ local function resolve_choices(field, block, sel)
 end
 
 local function resolve_answer(field, block, sel)
-    if not sel.answer_row then
-        return {}, { choice_error(field, block.header_row, "missing Answer line") }
-    end
+    if not sel.answer_row then return {}, { choice_error(field, block.header_row, "missing Answer line") } end
     if sel.answer_text == "" then
-        if field.required then
-            return {}, { choice_error(field, sel.answer_row, "required answer is empty") }
-        end
+        if field.required then return {}, { choice_error(field, sel.answer_row, "required answer is empty") } end
         return {}, {}
     end
     local value, err = parse_field(field, sel.answer_text)

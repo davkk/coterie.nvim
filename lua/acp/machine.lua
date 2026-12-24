@@ -67,9 +67,7 @@ local TRANSITIONS = {
         state.subagent_state = nil
         state.subagent_stop_reason = nil
     end,
-    fail = function(state)
-        state.conn = "error"
-    end,
+    fail = function(state) state.conn = "error" end,
     exit = function(state)
         state.conn = "dead"
         state.turn = "idle"
@@ -96,16 +94,12 @@ local TRANSITIONS = {
         state.turn = "idle"
     end,
     configure_done = function(state)
-        if state.conn == "configuring" or state.conn == "ready" or state.conn == "loading" then
-            state.conn = "ready"
-        end
+        if state.conn == "configuring" or state.conn == "ready" or state.conn == "loading" then state.conn = "ready" end
     end,
     prompt_start = function(state)
         if state.turn == "idle" then state.turn = "running" end
     end,
-    prompt_done = function(state)
-        state.turn = "idle"
-    end,
+    prompt_done = function(state) state.turn = "idle" end,
     cancel_requested = function(state)
         if state.turn == "running" then state.turn = "cancelling" end
     end,
@@ -115,18 +109,10 @@ local TRANSITIONS = {
         state.editor = "composer"
     end,
     subagent = function() end,
-    edit_start = function(state)
-        state.editor = "inline_edit"
-    end,
-    edit_cancel = function(state)
-        state.editor = "composer"
-    end,
-    rewind_start = function(state)
-        state.editor = "rewinding"
-    end,
-    rewind_done = function(state)
-        state.editor = state.inline_edit and "inline_edit" or "composer"
-    end,
+    edit_start = function(state) state.editor = "inline_edit" end,
+    edit_cancel = function(state) state.editor = "composer" end,
+    rewind_start = function(state) state.editor = "rewinding" end,
+    rewind_done = function(state) state.editor = state.inline_edit and "inline_edit" or "composer" end,
 }
 
 ---@param state Coterie.State
@@ -140,18 +126,12 @@ function M.dispatch(state, event, _)
 end
 
 ---@param state Coterie.State
-function M.sync(state)
-    sync(state)
-end
+function M.sync(state) sync(state) end
 
 ---@param state Coterie.State
-function M.is_ready(state)
-    return state.conn == "ready"
-end
+function M.is_ready(state) return state.conn == "ready" end
 
 ---@param state Coterie.State
-function M.is_idle_turn(state)
-    return state.turn == "idle"
-end
+function M.is_idle_turn(state) return state.turn == "idle" end
 
 return M

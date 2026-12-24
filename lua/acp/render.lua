@@ -38,9 +38,7 @@ function M.message_preview(block, system_notification)
     local title, body = "System message", block.text or ""
     local fields = {}
     local function field(label, value)
-        if value and value ~= vim.NIL and value ~= "" then
-            fields[#fields + 1] = label .. ": " .. tostring(value)
-        end
+        if value and value ~= vim.NIL and value ~= "" then fields[#fields + 1] = label .. ": " .. tostring(value) end
     end
     if block.scope then field("Session", block.scope:gsub("^session:", "")) end
     if block.kind == "user" then
@@ -132,28 +130,32 @@ local function display_width(s, col)
     return strwidth(s)
 end
 
-local BACKSLASH = string.byte("\\")
-local BACKTICK = string.byte("`")
-local PIPE = string.byte("|")
-local COLON = string.byte(":")
-local OPEN_BRACKET = string.byte("[")
-local SLASH = string.byte("/")
-local ASTERISK = string.byte("*")
-local UNDERSCORE = string.byte("_")
-local TILDE = string.byte("~")
-local SPACE = string.byte(" ")
-local TAB = string.byte("\t")
-local CR = string.byte("\r")
+local BACKSLASH = string.byte "\\"
+local BACKTICK = string.byte "`"
+local PIPE = string.byte "|"
+local COLON = string.byte ":"
+local OPEN_BRACKET = string.byte "["
+local SLASH = string.byte "/"
+local ASTERISK = string.byte "*"
+local UNDERSCORE = string.byte "_"
+local TILDE = string.byte "~"
+local SPACE = string.byte " "
+local TAB = string.byte "\t"
+local CR = string.byte "\r"
 
 local function skip_code_span(s, start)
     local n = #s
     local p = start + 1
-    while p <= n and s:byte(p) == BACKTICK do p = p + 1 end
+    while p <= n and s:byte(p) == BACKTICK do
+        p = p + 1
+    end
     local run_len = p - start
     while p <= n do
         if s:byte(p) == BACKTICK then
             local q = p
-            while q <= n and s:byte(q) == BACKTICK do q = q + 1 end
+            while q <= n and s:byte(q) == BACKTICK do
+                q = q + 1
+            end
             if q - p == run_len then return q end
             p = q
         else
@@ -211,7 +213,9 @@ local function align_table(rows, limit, widths)
     local has_leading_pipe, has_trailing_pipe, columns = false, false, 0
     for _, row in ipairs(rows) do
         local width = display_width(row.indent)
-        if width < indent_width then indent, indent_width = row.indent, width end
+        if width < indent_width then
+            indent, indent_width = row.indent, width
+        end
         has_leading_pipe = has_leading_pipe or row.leading_pipe
         has_trailing_pipe = has_trailing_pipe or row.trailing_pipe
         columns = math.max(columns, #row.cells)
@@ -251,7 +255,11 @@ local function align_table(rows, limit, widths)
                     left = marker:byte(1) == COLON and math.floor(pad / 2) or pad
                     if left > 0 and cell:find("\t", 1, true) then
                         local size = vim.fn.strdisplaywidth(cell, start + left)
-                        if left + size <= width then pad = width - size else left = 0 end
+                        if left + size <= width then
+                            pad = width - size
+                        else
+                            left = 0
+                        end
                     end
                 end
                 out[i] = out[i] .. string.rep(" ", left) .. cell
@@ -445,7 +453,9 @@ local function format_markdown_table(rows, limit)
                 trailing_pipe = row.trailing_pipe,
                 cells = {},
             }
-            for col, cell in ipairs(cells) do part.cells[col] = cell[line] or "" end
+            for col, cell in ipairs(cells) do
+                part.cells[col] = cell[line] or ""
+            end
             wrapped[#wrapped + 1] = part
         end
     end
@@ -458,7 +468,9 @@ end
 ---@return string? rest
 local function fence_token(line)
     local indent, marker, rest = line:match "^(%s*)(```+)(.*)$"
-    if not marker then indent, marker, rest = line:match "^(%s*)(~~~+)(.*)$" end
+    if not marker then
+        indent, marker, rest = line:match "^(%s*)(~~~+)(.*)$"
+    end
     if not marker or #indent > 3 then return nil end
     if marker:sub(1, 1) == "`" and rest:find("`", 1, true) then return nil end
     return marker:sub(1, 1), #marker, rest
@@ -553,9 +565,7 @@ function M.render_lines(env)
     local short_session_id = env.short_session_id
     local system_notification = env.system_notification
     local parts = {}
-    local function is_indicator(part)
-        return part and part.message and part.message.kind == "indicator"
-    end
+    local function is_indicator(part) return part and part.message and part.message.kind == "indicator" end
     local function is_folded_key(key) return key == "compaction" or key == "handoff" end
 
     local function add_part(key, text, cards, gap)
@@ -621,8 +631,11 @@ function M.render_lines(env)
     end
     if env.verbosity ~= "high" then
         for _, block in ipairs(active_blocks) do
-            if block.kind == "tool" and not agents.linked_session(state, block)
-                and (summary_only or not (block.subagent or is_skill_tool(block))) then
+            if
+                block.kind == "tool"
+                and not agents.linked_session(state, block)
+                and (summary_only or not (block.subagent or is_skill_tool(block)))
+            then
                 tool_run[#tool_run + 1] = block
                 if tool_diff(block) then flush_tool_run() end
             else
@@ -694,9 +707,7 @@ function M.render_lines(env)
             flush_cards()
             prev_tool = false
         elseif block.kind == "plan" then
-            if block.text ~= "" then
-                add_part(block, M.agent_text(block, width))
-            end
+            if block.text ~= "" then add_part(block, M.agent_text(block, width)) end
             prev_tool = false
         elseif block.kind == "indicator" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
@@ -754,9 +765,7 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "session_message" then
             local text = session_message_header(state, block)
-            if block.text and block.text ~= "" then
-                text = text .. "\n\n" .. M.agent_text(block, width)
-            end
+            if block.text and block.text ~= "" then text = text .. "\n\n" .. M.agent_text(block, width) end
             local previous = parts[#parts] and parts[#parts].message
             local adjacent = previous and previous.kind == "session_message" and (previous.text or "") == ""
             add_message(block, text, not adjacent)
@@ -858,9 +867,7 @@ function M.render_lines(env)
         }
     end
     local tail_part = parts[#parts]
-    if tail_part and tail_part.message and tail_part.message.kind == "indicator" then
-        tail_part.gap = false
-    end
+    if tail_part and tail_part.message and tail_part.message.kind == "indicator" then tail_part.gap = false end
     return parts, pending_lines, pending_entries, queue_parts
 end
 

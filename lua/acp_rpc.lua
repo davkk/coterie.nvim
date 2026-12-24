@@ -66,9 +66,7 @@ local function normalize_result(result, err)
         local message = type(err) == "table" and (err.message or vim.inspect(err)) or tostring(err)
         return { isError = true, text = tostring(message) }
     end
-    if type(result) == "table" then
-        return { isError = result.isError == true, text = tostring(result.text or "") }
-    end
+    if type(result) == "table" then return { isError = result.isError == true, text = tostring(result.text or "") } end
     return { isError = false, text = tostring(result or "") }
 end
 
@@ -100,9 +98,7 @@ function M.call_tool(tool, args, session_token)
         schedule_cleanup()
     end
     local ctx = type(session_token) == "string" and session_token ~= "" and { session_token = session_token } or nil
-    local called, response, is_pending = pcall(acp.agent_tool, tool, args, ctx, function(resp)
-        finish(resp, nil)
-    end)
+    local called, response, is_pending = pcall(acp.agent_tool, tool, args, ctx, function(resp) finish(resp, nil) end)
     if not called then
         finish(nil, response)
     elseif not is_pending then

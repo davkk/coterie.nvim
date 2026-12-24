@@ -35,9 +35,7 @@ local HARNESS_STRINGS = {
     "kilo",
 }
 
-local function shell_quote(value)
-    return "'" .. value:gsub("'", "'\\''") .. "'"
-end
+local function shell_quote(value) return "'" .. value:gsub("'", "'\\''") .. "'" end
 
 local function run(command)
     local ok, _, code = os.execute(command)
@@ -71,23 +69,17 @@ local function read_lines(path)
     return lines
 end
 
-local function escape_pattern(value)
-    return (value:gsub("([^%w])", "%%%1"))
-end
+local function escape_pattern(value) return (value:gsub("([^%w])", "%%%1")) end
 
 local function check_harness_names(path, lines, report)
     for line_number, line in ipairs(lines) do
         local lower = line:lower()
         for _, name in ipairs(HARNESS_WORDS) do
-            if lower:find(name, 1, true) then
-                report(path, line_number, ("harness name %q"):format(name))
-            end
+            if lower:find(name, 1, true) then report(path, line_number, ("harness name %q"):format(name)) end
         end
         for _, name in ipairs(HARNESS_STRINGS) do
             local pattern = "[\"']" .. escape_pattern(name) .. "[\"']"
-            if lower:find(pattern) then
-                report(path, line_number, ("harness name %q"):format(name))
-            end
+            if lower:find(pattern) then report(path, line_number, ("harness name %q"):format(name)) end
         end
     end
 end
@@ -149,6 +141,4 @@ for _, violation in ipairs(violations) do
     io.stderr:write(("%s:%d: %s\n"):format(violation.path, violation.line, violation.message))
 end
 
-if not luacheck_ok or #violations > 0 then
-    os.exit(1)
-end
+if not luacheck_ok or #violations > 0 then os.exit(1) end

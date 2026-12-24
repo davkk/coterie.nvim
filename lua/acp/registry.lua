@@ -155,9 +155,7 @@ local function session_info(session)
     return info
 end
 
-local function session_address(info)
-    return info and (info.name or info.token or info.session_id) or nil
-end
+local function session_address(info) return info and (info.name or info.token or info.session_id) or nil end
 
 local function remember_harness_options(controller, harness)
     if type(harness) ~= "string" or harness == "" then return end
@@ -177,10 +175,7 @@ local function session_by_address(address)
     end
     for _, session in ipairs(sessions) do
         local info = session_info(session)
-        if
-            info
-            and (info.name == address or info.session_id == address or info.token == address)
-        then
+        if info and (info.name == address or info.session_id == address or info.token == address) then
             return session, info
         end
     end
@@ -496,9 +491,7 @@ local function status_line(info)
         ),
     }
     if info.session_id then parts[#parts + 1] = "session=" .. tostring(info.session_id) end
-    if info.model_label or info.model then
-        parts[#parts + 1] = "model=" .. tostring(info.model_label or info.model)
-    end
+    if info.model_label or info.model then parts[#parts + 1] = "model=" .. tostring(info.model_label or info.model) end
     if info.effort_label or info.effort then
         parts[#parts + 1] = "effort=" .. tostring(info.effort_label or info.effort)
     end
@@ -568,9 +561,7 @@ local function wait_until(predicate, timeout, callback)
         cleanup()
         local called, err = pcall(callback, ok)
         if not called then
-            vim.schedule(function()
-                vim.notify("ACP waiter error: " .. tostring(err), vim.log.levels.ERROR)
-            end)
+            vim.schedule(function() vim.notify("ACP waiter error: " .. tostring(err), vim.log.levels.ERROR) end)
         end
     end
 
@@ -598,12 +589,8 @@ local function wait_until(predicate, timeout, callback)
 end
 
 local function wait_result(respond, timeout, predicate, on_done)
-    if not respond then
-        return tool_result("RPC transport requires an async response callback.", true)
-    end
-    wait_until(predicate, timeout, function(ok)
-        respond(on_done(ok))
-    end)
+    if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+    wait_until(predicate, timeout, function(ok) respond(on_done(ok)) end)
     return nil, true
 end
 
@@ -666,9 +653,7 @@ function M.agent_tool(name, args, ctx, respond)
         for _, harness in ipairs(configured_harnesses()) do
             for _, session in ipairs(sessions) do
                 local info = session_info(session)
-                if info and info.harness == harness.name then
-                    remember_harness_options(session, harness.name)
-                end
+                if info and info.harness == harness.name then remember_harness_options(session, harness.name) end
             end
             local installed = vim.fn.executable(harness.cmd[1]) == 1
             local choices = harness_options_cache[harness.name]
@@ -692,9 +677,10 @@ function M.agent_tool(name, args, ctx, respond)
         if type(args.model) ~= "string" or not args.model:match "%S" then
             return tool_result("model must be a non-empty string.", true)
         end
-        controller.request_model(args.model, function(message, is_error)
-            respond(tool_result(tostring(args.name) .. ": " .. message, is_error))
-        end)
+        controller.request_model(
+            args.model,
+            function(message, is_error) respond(tool_result(tostring(args.name) .. ": " .. message, is_error)) end
+        )
         return nil, true
     elseif name == "send_agent" or name == "ask_agent" then
         local controller, target_info = session_by_address(args.name)
@@ -704,9 +690,7 @@ function M.agent_tool(name, args, ctx, respond)
         end
         local message = agent_message_text(caller_info, target_info, args.message)
         local item = controller.submit_message(message, nil, { steer = true })
-        if not item then
-            return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true)
-        end
+        if not item then return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true) end
         if name == "send_agent" then
             if item.steer_state then
                 return tool_result("Steering the active turn for " .. tostring(args.name) .. ".", false)
@@ -723,9 +707,7 @@ function M.agent_tool(name, args, ctx, respond)
         if type(names) == "table" and #names > 0 then
             for _, wname in ipairs(names) do
                 local controller, info = session_by_address(wname)
-                if not controller then
-                    return tool_result("No running agent named " .. tostring(wname) .. ".", true)
-                end
+                if not controller then return tool_result("No running agent named " .. tostring(wname) .. ".", true) end
                 if controller == caller_session then
                     return tool_result("Cannot wait on the calling session itself.", true)
                 end
@@ -777,9 +759,7 @@ function M.agent_tool(name, args, ctx, respond)
                 local info = session_info(target.controller)
                 if info then lines[#lines + 1] = "- " .. target.name .. ": " .. status_line(info) end
             end
-            if not ok then
-                return tool_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true)
-            end
+            if not ok then return tool_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true) end
             return tool_result(table.concat(lines, "\n"), false)
         end
         local result, pending = wait_result(respond, timeout, settled, on_done)
@@ -1095,8 +1075,12 @@ function M.shutdown_agents()
                 active[#active + 1] = session
             end
         end
-        for _, session in ipairs(sessions) do add(session) end
-        for session in pairs(tracked_sessions) do add(session) end
+        for _, session in ipairs(sessions) do
+            add(session)
+        end
+        for session in pairs(tracked_sessions) do
+            add(session)
+        end
         local entries = {}
         for _, session in ipairs(active) do
             if type(session.history_entry) == "function" then
@@ -1154,9 +1138,7 @@ function M.shutdown_agents()
         end
     end)
     shutting_down = false
-    if not ok then
-        vim.notify("ACP: could not shut down agents: " .. tostring(err), vim.log.levels.WARN)
-    end
+    if not ok then vim.notify("ACP: could not shut down agents: " .. tostring(err), vim.log.levels.WARN) end
 end
 
 function M.restore_buffer(buf, entry)

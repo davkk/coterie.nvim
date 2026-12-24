@@ -2,14 +2,14 @@ local history = require "acp.history"
 local uv = vim.uv or vim.loop
 local M = {}
 
-local function directory()
-    return history.path() .. ".d"
-end
+local function directory() return history.path() .. ".d" end
 
 local function snapshot_attachment(att)
     return {
-        mime = att.mime, data = att.data or vim.base64.encode(att.raw),
-        bytes = att.bytes, thumbnail = att.thumbnail,
+        mime = att.mime,
+        data = att.data or vim.base64.encode(att.raw),
+        bytes = att.bytes,
+        thumbnail = att.thumbnail,
     }
 end
 
@@ -32,7 +32,7 @@ local function snapshot_blocks(blocks)
 end
 
 local function snapshot_path(name)
-    assert(type(name) == "string" and name:match("^segment%-%w+$"), "invalid ACP transcript snapshot")
+    assert(type(name) == "string" and name:match "^segment%-%w+$", "invalid ACP transcript snapshot")
     return vim.fs.joinpath(directory(), name)
 end
 
@@ -69,16 +69,18 @@ function M.begin_segment(state, previous_harness, harness, cmd, session_id, pend
     }
     if saved then return thread end
     uv.fs_unlink(snapshot_path(snapshot))
-    error("could not update session history")
+    error "could not update session history"
 end
 
 local function read(name)
     local file = assert(io.open(snapshot_path(name), "rb"))
-    local data = file:read("*a")
+    local data = file:read "*a"
     file:close()
     local blocks = vim.mpack.decode(data)
     assert(type(blocks) == "table" and vim.islist(blocks), "invalid ACP transcript")
-    for _, block in ipairs(blocks) do assert(type(block) == "table" and block.kind, "invalid transcript block") end
+    for _, block in ipairs(blocks) do
+        assert(type(block) == "table" and block.kind, "invalid transcript block")
+    end
     return blocks
 end
 

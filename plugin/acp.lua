@@ -184,9 +184,7 @@ local function run(args)
         acp.set_reasoning(rest ~= "" and rest or nil)
     elseif sub == "verbosity" then
         local level = acp.set_verbosity(rest ~= "" and rest:lower() or nil)
-        if not level then
-            return vim.notify("ACP: usage: :Acp verbosity low|medium|high", vim.log.levels.WARN)
-        end
+        if not level then return vim.notify("ACP: usage: :Acp verbosity low|medium|high", vim.log.levels.WARN) end
         vim.notify("ACP: tool verbosity " .. level, vim.log.levels.INFO)
     elseif sub == "diff" or sub == "diffs" then
         local requested = rest:lower()
@@ -262,8 +260,6 @@ vim.api.nvim_create_autocmd("SessionLoadPost", {
     callback = function()
         if vim.v.startreason ~= "restart" then return end
         local ok, restore = pcall(require, "acp.restore")
-        if ok then
-            vim.schedule(function() pcall(restore.restore) end)
-        end
+        if ok then vim.schedule(function() pcall(restore.restore) end) end
     end,
 })

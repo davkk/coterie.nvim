@@ -113,8 +113,12 @@ end
 local function configured_reader()
     local raw = vim.g.clipboard
     if type(raw) == "string" then
-        if raw == "wl-copy" then return function() return read_wl("wl-paste", false) end end
-        if raw == "xclip" then return function() return read_xclip("xclip", "clipboard") end end
+        if raw == "wl-copy" then
+            return function() return read_wl("wl-paste", false) end
+        end
+        if raw == "xclip" then
+            return function() return read_xclip("xclip", "clipboard") end
+        end
         return nil
     end
     if type(raw) ~= "table" or type(raw.paste) ~= "table" then return nil end

@@ -46,9 +46,7 @@ local function save_setting(key, value)
         vim.fn.mkdir(vim.fs.dirname(path), "p", 448)
         require("acp.history").write_file(path .. ".tmp-XXXXXX", vim.json.encode(saved), path)
     end)
-    if not ok then
-        vim.notify("ACP: could not save " .. key .. ": " .. tostring(err), vim.log.levels.WARN)
-    end
+    if not ok then vim.notify("ACP: could not save " .. key .. ": " .. tostring(err), vim.log.levels.WARN) end
     return value
 end
 
@@ -64,9 +62,7 @@ function M.set_verbosity(value)
     return save_setting("verbosity", value)
 end
 
-function M.show_edit_diffs()
-    return settings.show_diffs == true
-end
+function M.show_edit_diffs() return settings.show_diffs == true end
 
 ---@param value? boolean Toggle when omitted.
 ---@return boolean

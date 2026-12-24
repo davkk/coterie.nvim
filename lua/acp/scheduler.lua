@@ -16,9 +16,7 @@ local function tick()
     if fn then
         local ok, err = pcall(fn)
         if not ok then
-            vim.schedule(function()
-                vim.notify("ACP render error: " .. tostring(err), vim.log.levels.ERROR)
-            end)
+            vim.schedule(function() vim.notify("ACP render error: " .. tostring(err), vim.log.levels.ERROR) end)
         end
     end
     if #order > 0 then M.arm() end

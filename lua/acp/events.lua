@@ -22,9 +22,7 @@ function M.emit(event, payload)
     for _, fn in ipairs(snapshot) do
         local ok, err = pcall(fn, payload)
         if not ok then
-            vim.schedule(function()
-                vim.notify("ACP event handler error: " .. tostring(err), vim.log.levels.ERROR)
-            end)
+            vim.schedule(function() vim.notify("ACP event handler error: " .. tostring(err), vim.log.levels.ERROR) end)
         end
     end
 end

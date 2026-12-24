@@ -3,9 +3,7 @@ local M = {}
 
 local function directory() return history.path() .. ".handoffs" end
 
-function M.path(token, seq)
-    return vim.fs.joinpath(directory(), ("%s-%02d.md"):format(token or "session", seq or 1))
-end
+function M.path(token, seq) return vim.fs.joinpath(directory(), ("%s-%02d.md"):format(token or "session", seq or 1)) end
 
 function M.prompt()
     return table.concat({

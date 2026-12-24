@@ -29,7 +29,9 @@ function M.split_target(caller)
             count = count + 1
             if count >= MAX_WINDOWS then return end
             local x = api.nvim_win_get_position(win)[2]
-            if x > col then right, col = win, x end
+            if x > col then
+                right, col = win, x
+            end
         end
     end
     return right or view.fallback_main_window()
@@ -80,9 +82,7 @@ function M.linked_session(state, block)
         if not id and type(block.rawOutput) == "table" then
             local metadata = type(block.rawOutput.metadata) == "table" and block.rawOutput.metadata or {}
             local child_id = metadata.sessionID or metadata.sessionId or metadata.session_id
-            if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
-                id = child_id
-            end
+            if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then id = child_id end
         end
     end
     local peer = state.connection.views[id]
@@ -99,7 +99,9 @@ function M.group_children(state, blocks)
             id = block.session_id
         elseif block.kind == "session_message" then
             local peer, side = M.linked_session(state, block)
-            if peer then id, direction = peer.session_id, side end
+            if peer then
+                id, direction = peer.session_id, side
+            end
         end
         local child = state.children[id]
         if not child then
@@ -121,7 +123,7 @@ function M.group_children(state, blocks)
                 rows[id] = row
                 result[#result + 1] = row
             end
-            if direction and block.text and block.text:find("%S") then
+            if direction and block.text and block.text:find "%S" then
                 row.messages[#row.messages + 1] = { direction = direction, text = block.text }
                 if direction == "to" then row.task = block.text end
                 if direction == "from" then row.reply = block.text end
@@ -147,7 +149,7 @@ local function entries(sessions, include_idle)
             local name = M.display_name(info.name or info.title or info.harness or "agent")
             local address = tostring(info.buf or info.token)
             local word = not info.read_only and not info.failed and info.name or nil
-            if not word or word:find("%s") or word:match("^%d+$") then word = address end
+            if not word or word:find "%s" or word:match "^%d+$" then word = address end
             out[#out + 1] = {
                 session = session,
                 info = info,
@@ -193,7 +195,7 @@ function M.switch(sessions, name)
     local target, workers = nil, {}
     for _, item in ipairs(entries(sessions)) do
         local info = item.info
-        if item.address == name or (not name:match("^%d+$") and not info.read_only and info.name == name) then
+        if item.address == name or (not name:match "^%d+$" and not info.read_only and info.name == name) then
             target = item
         end
         if info.buf and (info.name or info.parent_address or info.read_only) then workers[info.buf] = true end
@@ -218,7 +220,9 @@ function M.switch(sessions, name)
                 worker = win
                 break
             end
-            if x > col then worker, col = win, x end
+            if x > col then
+                worker, col = win, x
+            end
         end
     end
     if worker then

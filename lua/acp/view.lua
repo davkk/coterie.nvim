@@ -83,12 +83,20 @@ function M.splice(shadow, first, last, lines)
     if first > last then first = last end
     local delta = #lines - (last - first)
     if delta > 0 then
-        for i = count, last + 1, -1 do shadow[i + delta] = shadow[i] end
+        for i = count, last + 1, -1 do
+            shadow[i + delta] = shadow[i]
+        end
     elseif delta < 0 then
-        for i = last + 1, count do shadow[i + delta] = shadow[i] end
-        for i = count + delta + 1, count do shadow[i] = nil end
+        for i = last + 1, count do
+            shadow[i + delta] = shadow[i]
+        end
+        for i = count + delta + 1, count do
+            shadow[i] = nil
+        end
     end
-    for i, line in ipairs(lines) do shadow[first + i] = line end
+    for i, line in ipairs(lines) do
+        shadow[first + i] = line
+    end
     if #shadow == 0 then shadow[1] = "" end
 end
 

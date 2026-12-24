@@ -386,7 +386,11 @@ local function new_session(on_wipe, on_sessions)
                             { "sips", "-c", tostring(th), tostring(tw), tmp_out },
                             { text = false },
                             vim.schedule_wrap(function(res2)
-                                if res2 and res2.code == 0 then read_out() else finish(nil) end
+                                if res2 and res2.code == 0 then
+                                    read_out()
+                                else
+                                    finish(nil)
+                                end
                             end)
                         )
                         if not ok2 then finish(nil) end
@@ -399,7 +403,11 @@ local function new_session(on_wipe, on_sessions)
                     { "sips", "-c", tostring(crop_h), tostring(crop_w), tmp_in, "--out", tmp_out },
                     { text = false },
                     vim.schedule_wrap(function(res)
-                        if res and res.code == 0 then read_out() else finish(nil) end
+                        if res and res.code == 0 then
+                            read_out()
+                        else
+                            finish(nil)
+                        end
                     end)
                 )
                 if not ok then finish(nil) end
@@ -492,23 +500,15 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function card_row_under_cursor(rows, base)
-        return buffer_view().card_row_under_cursor(rows, base)
-    end
+    local function card_row_under_cursor(rows, base) return buffer_view().card_row_under_cursor(rows, base) end
 
-    local function mark_composer(buf, row)
-        return buffer_view().mark_composer(state, NS_REGION, buf, row)
-    end
+    local function mark_composer(buf, row) return buffer_view().mark_composer(state, NS_REGION, buf, row) end
 
     local function draft_range(buf) return buffer_view().draft_range(state, NS_REGION, buf) end
 
-    local function set_lines(buf, first, last, lines)
-        return buffer_view().set_lines(state, buf, first, last, lines)
-    end
+    local function set_lines(buf, first, last, lines) return buffer_view().set_lines(state, buf, first, last, lines) end
 
-    local function draft_has_cursor(buf)
-        return buffer_view().draft_has_cursor(state, NS_REGION, buf)
-    end
+    local function draft_has_cursor(buf) return buffer_view().draft_has_cursor(state, NS_REGION, buf) end
 
     local function slash_start(buf)
         if not draft_has_cursor(buf) then return -3 end
@@ -541,17 +541,11 @@ local function new_session(on_wipe, on_sessions)
 
     local function in_inline_edit(buf) return buffer_view().in_inline_edit(state, buf) end
 
-    local function sync_editability(buf)
-        return buffer_view().sync_editability(state, NS_REGION, buf)
-    end
+    local function sync_editability(buf) return buffer_view().sync_editability(state, NS_REGION, buf) end
 
-    local function ensure_draft(buf)
-        return buffer_view().ensure_draft(state, NS_REGION, buf)
-    end
+    local function ensure_draft(buf) return buffer_view().ensure_draft(state, NS_REGION, buf) end
 
-    local function pending_card_under_cursor()
-        return buffer_view().pending_card_under_cursor(state, NS_REGION)
-    end
+    local function pending_card_under_cursor() return buffer_view().pending_card_under_cursor(state, NS_REGION) end
 
     local function remove_attachment(att)
         if state.rewind_pending then return false end
@@ -567,9 +561,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function transport_job() return transport().job(state) end
 
-    local function request(method, params, on_result)
-        return transport().request(state, method, params, on_result)
-    end
+    local function request(method, params, on_result) return transport().request(state, method, params, on_result) end
 
     local function notify(method, params) return transport().notify(state, method, params) end
 
@@ -676,7 +668,8 @@ local function new_session(on_wipe, on_sessions)
         if #choices == 0 then return nil end
         local lower = query:lower()
         for _, item in ipairs(choices) do
-            if tostring(item.value) == query
+            if
+                tostring(item.value) == query
                 or (item.name ~= nil and tostring(item.name) == query)
                 or tostring(item.value):lower() == lower
                 or (item.name ~= nil and tostring(item.name):lower() == lower)
@@ -937,9 +930,7 @@ local function new_session(on_wipe, on_sessions)
             local effort_changed = state.turn_effort_value ~= nil
                 and cfg.effort_value ~= nil
                 and state.turn_effort_value ~= cfg.effort_value
-            if model_changed or effort_changed then
-                add_switch_separator(format_config_label(cfg))
-            end
+            if model_changed or effort_changed then add_switch_separator(format_config_label(cfg)) end
         end
         state.turn_model_value = cfg.model_value
         state.turn_effort_value = cfg.effort_value
@@ -1276,7 +1267,7 @@ local function new_session(on_wipe, on_sessions)
         if vim.api.nvim_strwidth(text) <= max_cols then return text end
         if max_cols <= 3 then return max_cols >= 3 and "..." or "" end
         local budget = max_cols - 3
-        if not text:find("[%z\1-\31\127-\255]") then return text:sub(1, budget) .. "..." end
+        if not text:find "[%z\1-\31\127-\255]" then return text:sub(1, budget) .. "..." end
         local out, width = {}, 0
         for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
             local cw = vim.api.nvim_strwidth(ch)
@@ -1387,9 +1378,7 @@ local function new_session(on_wipe, on_sessions)
     local function preview_at_cursor()
         local row = vim.api.nvim_win_get_cursor(0)[1]
         local range = regions.at(state, row)
-        if range and (range.kind == "tool" or range.kind == "message") then
-            return range.target
-        end
+        if range and (range.kind == "tool" or range.kind == "message") then return range.target end
     end
 
     maybe_track_background = function(block)
@@ -1490,9 +1479,7 @@ local function new_session(on_wipe, on_sessions)
                 block.status = update.status == vim.NIL and "in_progress" or tostring(update.status)
             end
             if update.summary ~= nil then block.summary = message_text(update.summary) end
-            if update.error ~= nil then
-                block.error = update.error ~= vim.NIL and tostring(update.error) or nil
-            end
+            if update.error ~= nil then block.error = update.error ~= vim.NIL and tostring(update.error) or nil end
         end
         state.updated_at = os.time()
         M.schedule_render()
@@ -1517,9 +1504,13 @@ local function new_session(on_wipe, on_sessions)
             state.transcript.async_tasks[key] = task
         end
         if type(update.name) == "string" and update.name ~= "" then task.name = update.name end
-        if type(update.description) == "string" and update.description ~= "" then task.description = update.description end
+        if type(update.description) == "string" and update.description ~= "" then
+            task.description = update.description
+        end
         if type(update.summary) == "string" and update.summary ~= "" then task.summary = update.summary end
-        if type(update.toolCallId) == "string" and update.toolCallId ~= "" then task.tool_call_id = update.toolCallId end
+        if type(update.toolCallId) == "string" and update.toolCallId ~= "" then
+            task.tool_call_id = update.toolCallId
+        end
         local kind = update.sessionUpdate
         if kind == "async_task_state_update" and type(update.state) == "string" and update.state ~= "" then
             task.state = update.state
@@ -1527,7 +1518,8 @@ local function new_session(on_wipe, on_sessions)
         local terminal = TERMINAL_TASK_STATES[tostring(task.state):lower()] == true
         local running = not terminal or nil
         if state.transcript.background_tasks[task] ~= running then state.transcript.background_tasks[task] = running end
-        local tool_key = task.tool_call_id and (scope and (scope .. ":" .. task.tool_call_id) or task.tool_call_id) or nil
+        local tool_key = task.tool_call_id and (scope and (scope .. ":" .. task.tool_call_id) or task.tool_call_id)
+            or nil
         local tool = tool_key and state.transcript.tools[tool_key] or nil
         if tool then
             if terminal then
@@ -1579,9 +1571,7 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function is_child_session_update(update)
-        return child_session_meta(update) ~= nil
-    end
+    local function is_child_session_update(update) return child_session_meta(update) ~= nil end
 
     local function ensure_child_session(child_id, info, add_block)
         if type(child_id) ~= "string" or child_id == "" or child_id == state.session_id then return end
@@ -1602,9 +1592,7 @@ local function new_session(on_wipe, on_sessions)
         child = require("acp.registry").create_child_session(M, ctx, info)
         if not child then return end
         state.children[child_id] = child
-        if add_block then
-            table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id })
-        end
+        if add_block then table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id }) end
         state.updated_at = os.time()
         return child, true
     end
@@ -1867,9 +1855,7 @@ local function new_session(on_wipe, on_sessions)
                     state.transcript.session_messages[message_id] = block
                     table.insert(state.transcript.blocks, block)
                 end
-                if update.senderSessionId ~= nil then
-                    block.sender = normalize_message_id(update.senderSessionId)
-                end
+                if update.senderSessionId ~= nil then block.sender = normalize_message_id(update.senderSessionId) end
                 if update.recipientSessionId ~= nil then
                     block.recipient = normalize_message_id(update.recipientSessionId)
                 end
@@ -2116,9 +2102,7 @@ local function new_session(on_wipe, on_sessions)
             or method_l:find("confirm", 1, true) ~= nil
             or (permission_params.toolCall ~= nil and permission_options ~= nil)
         if is_permission_request then
-            if type(permission_params.toolCall) == "table" then
-                apply_tool(permission_params.toolCall)
-            end
+            if type(permission_params.toolCall) == "table" then apply_tool(permission_params.toolCall) end
             local choice = choose_permission_option(permission_options)
             if msg.method == "session/request_permission" then
                 local outcome = choice ~= nil and { outcome = "selected", optionId = choice }
@@ -2183,9 +2167,9 @@ local function new_session(on_wipe, on_sessions)
                 local function route()
                     if state.connection ~= conn then return end
                     local view = conn
-                        and conn.views
-                        and type(params.sessionId) == "string"
-                        and conn.views[params.sessionId]
+                            and conn.views
+                            and type(params.sessionId) == "string"
+                            and conn.views[params.sessionId]
                         or nil
                     if not view and params.sessionId == nil and params.requestId ~= nil then
                         local record = conn
@@ -2274,7 +2258,9 @@ local function new_session(on_wipe, on_sessions)
 
     update_input_decorations = function()
         local buf = state.buf
-        if closed or not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return end
+        if closed or not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
+            return
+        end
         vim.api.nvim_buf_clear_namespace(buf, NS_INPUT, 0, -1)
         local start, finish = draft_range(buf)
         if start >= finish then return end
@@ -2361,9 +2347,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function queued_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "queue") end
 
-    local function question_at_cursor()
-        return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "question")
-    end
+    local function question_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "question") end
 
     local function queue_index(item)
         for i, queued in ipairs(state.prompt_queue) do
@@ -2529,9 +2513,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         edit.nlines = new_nlines
-        if edit.first then
-            edit.lines = vim.api.nvim_buf_get_lines(buf, edit.first, edit.first + new_nlines, false)
-        end
+        if edit.first then edit.lines = vim.api.nvim_buf_get_lines(buf, edit.first, edit.first + new_nlines, false) end
         if edit_restored(edit) then return cancel_inline_edit() end
         state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
         M.render()
@@ -2726,7 +2708,9 @@ local function new_session(on_wipe, on_sessions)
         local row = vim.api.nvim_win_get_cursor(0)[1]
         local count = #state.regions
         local first, last = 1, count
-        if direction < 0 then first, last = count, 1 end
+        if direction < 0 then
+            first, last = count, 1
+        end
         for i = first, last, direction do
             local region = state.regions[i]
             if region.kind == "user" then
@@ -2826,9 +2810,7 @@ local function new_session(on_wipe, on_sessions)
         if state.read_only or (state.depth or 0) > 0 then return nil end
         if not state.session_id then return nil end
         local buf = state.buf
-        local buf_name = type(buf) == "number"
-                and vim.api.nvim_buf_is_valid(buf)
-                and vim.api.nvim_buf_get_name(buf)
+        local buf_name = type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf)
             or nil
         if buf_name == "" then buf_name = nil end
         return {
@@ -2856,9 +2838,7 @@ local function new_session(on_wipe, on_sessions)
 
     ensure_buffer = function()
         if closed then return state.buf end
-        if state.buf and vim.api.nvim_buf_is_valid(state.buf) and ui.buf_ready == state.buf then
-            return state.buf
-        end
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) and ui.buf_ready == state.buf then return state.buf end
         local buf = state.buf
         if not buf or not vim.api.nvim_buf_is_valid(buf) then
             buf = vim.api.nvim_create_buf(not state.read_only, true)
@@ -2967,7 +2947,11 @@ local function new_session(on_wipe, on_sessions)
                     return key
                 end
                 return M.paste_image() and "" or key
-            end, vim.tbl_extend("force", opts, { expr = true, desc = "acp: attach clipboard image or paste" }))
+            end, vim.tbl_extend(
+                "force",
+                opts,
+                { expr = true, desc = "acp: attach clipboard image or paste" }
+            ))
         end
         vim.keymap.set(
             "n",
@@ -3104,7 +3088,9 @@ local function new_session(on_wipe, on_sessions)
         local wins = vim.fn.win_findbuf(buf)
         if wins[1] then
             state.host_win = wins[1]
-            for _, win in ipairs(wins) do buffer_view().setup_window(win) end
+            for _, win in ipairs(wins) do
+                buffer_view().setup_window(win)
+            end
             return wins[1]
         end
         if #vim.api.nvim_list_uis() == 0 then return nil end
@@ -3126,9 +3112,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function has_inline_images()
-        return #(state.pending_rows or {}) > 0
-            or #(ui.image_cards or {}) > 0
-            or next(ui.drawn_images or {}) ~= nil
+        return #(state.pending_rows or {}) > 0 or #(ui.image_cards or {}) > 0 or next(ui.drawn_images or {}) ~= nil
     end
 
     refresh_inline_images = function()
@@ -3363,9 +3347,7 @@ local function new_session(on_wipe, on_sessions)
         local row = ui.separator and ui.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
         local text
-        if ui.activity_timer and not state.loading then
-            text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1]
-        end
+        if ui.activity_timer and not state.loading then text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1] end
         if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
                 virt_text = { { text, "AcpHint" } },
@@ -3446,12 +3428,16 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         local tail_indicator = tail and tail.message and tail.message.kind == "indicator"
-        for _, part in ipairs(parts) do append(part) end
+        for _, part in ipairs(parts) do
+            append(part)
+        end
         if #lines > 0 and not tail_indicator then
             lines[#lines + 1] = ""
             ui.separator = add("separator", nil, #lines - 1)
         end
-        for _, part in ipairs(queue_parts or {}) do append(part) end
+        for _, part in ipairs(queue_parts or {}) do
+            append(part)
+        end
         local cursors = {}
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             local cur = vim.api.nvim_win_get_cursor(win)
@@ -3534,7 +3520,10 @@ local function new_session(on_wipe, on_sessions)
         ensure_draft(buf)
         local stream = ui.stream
         local edit = state.inline_edit
-        local streaming = stream and stream.target == segment and not ui.render_dirty and start < finish
+        local streaming = stream
+            and stream.target == segment
+            and not ui.render_dirty
+            and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
         if streaming then
             ---@cast stream -nil
@@ -3596,7 +3585,11 @@ local function new_session(on_wipe, on_sessions)
                 focus_prompt(false)
             end
         end
-        if completion and vim.api.nvim_get_current_win() == completion_win and vim.api.nvim_get_current_buf() == buf then
+        if
+            completion
+            and vim.api.nvim_get_current_win() == completion_win
+            and vim.api.nvim_get_current_buf() == buf
+        then
             local cur = vim.api.nvim_win_get_cursor(completion_win)
             local view = vim.fn.winsaveview()
             local pos = vim.fn.screenpos(completion_win, cur[1], cur[2] + 1)
@@ -3638,7 +3631,8 @@ local function new_session(on_wipe, on_sessions)
         if ui.stream and ui.stream.target ~= segment then ui.stream = nil end
         if closed or ui.render_pending then return end
         local buf = state.buf
-        if (state.read_only and not buf)
+        if
+            (state.read_only and not buf)
             or (buf and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) == 0)
         then
             ui.render_dirty = true
@@ -3699,9 +3693,7 @@ local function new_session(on_wipe, on_sessions)
             state.session_title = scalar_text(update.title)
             if state.read_only then state.name = state.session_title end
         end
-        if update.description ~= nil then
-            state.subagent_description = scalar_text(update.description)
-        end
+        if update.description ~= nil then state.subagent_description = scalar_text(update.description) end
         if update.capabilities ~= nil then
             state.subagent_capabilities = update.capabilities == vim.NIL and nil or update.capabilities
         end
@@ -3766,9 +3758,7 @@ local function new_session(on_wipe, on_sessions)
             local info = { sessionId = child_id, title = title }
             if snapshot then info.state = snapshot end
             local child, created = ensure_child_session(child_id, info, false)
-            if child and not created then
-                child.apply_subagent_update({ title = title, state = snapshot })
-            end
+            if child and not created then child.apply_subagent_update { title = title, state = snapshot } end
         elseif params.type == "update" then
             local update = type(params.update) == "table" and params.update or nil
             if not update then return end
@@ -3780,13 +3770,11 @@ local function new_session(on_wipe, on_sessions)
                     state = { state = "running" },
                 }, false)
             elseif title then
-                child.apply_subagent_update({ title = title })
+                child.apply_subagent_update { title = title }
             end
             if child then
                 local view = state.connection and state.connection.views and state.connection.views[child_id]
-                if view and view.handle_update then
-                    view.handle_update({ sessionId = child_id, update = update })
-                end
+                if view and view.handle_update then view.handle_update { sessionId = child_id, update = update } end
             end
         else
             return
@@ -4288,14 +4276,14 @@ local function new_session(on_wipe, on_sessions)
             "Manage named ACP sessions with Coterie tools. See the nvim-agent skill if available.",
             'Run Lua with `nvim -l "$COTERIE_CLIENT"`, as an argument or on stdin. Tools are functions: list_agents().',
         }
-        if state.name then
-            parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "."
-        end
+        if state.name then parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "." end
         if state.parent_address then
-            parts[#parts + 1] = "Your caller address is " .. tostring(state.parent_address)
+            parts[#parts + 1] = "Your caller address is "
+                .. tostring(state.parent_address)
                 .. ". Use send_agent to reply."
         end
-        parts[#parts + 1] = 'For send_agent or ask_agent, pass { name = "<agent name or session ID>", message = "<text>" }.'
+        parts[#parts + 1] =
+            'For send_agent or ask_agent, pass { name = "<agent name or session ID>", message = "<text>" }.'
         return {
             mode = "append",
             content = { { type = "text", text = table.concat(parts, " ") } },
@@ -4366,9 +4354,7 @@ local function new_session(on_wipe, on_sessions)
         next_step()
     end
 
-    local function rewind_hook()
-        return config.harness_rewind(state.harness, state.cmd)
-    end
+    local function rewind_hook() return config.harness_rewind(state.harness, state.cmd) end
 
     local function can_rewind(target)
         if state.switching then
@@ -4477,7 +4463,9 @@ local function new_session(on_wipe, on_sessions)
             if err then vim.notify("ACP: " .. err, vim.log.levels.WARN) end
         end
         local function apply_result()
-            if not rewind.truncate(state.transcript, target) then return finish "history changed. Reload the session" end
+            if not rewind.truncate(state.transcript, target) then
+                return finish "history changed. Reload the session"
+            end
             local tail = last_block()
             if tail and tail.harness_switch then
                 table.remove(state.transcript.blocks)
@@ -4498,7 +4486,9 @@ local function new_session(on_wipe, on_sessions)
         timer = vim.defer_fn(function() finish "rewind timed out" end, 90000)
         if cursor_id then
             request("session/rewind", { sessionId = state.session_id, cursorId = cursor_id }, function(err, result)
-                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
+                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
+                    return
+                end
                 if err then return finish(type(err) == "table" and err.message or json_text(err)) end
                 if not result then return finish "rewind failed" end
                 if token.rewound_to and token.rewound_to ~= cursor_id then
@@ -4508,7 +4498,9 @@ local function new_session(on_wipe, on_sessions)
             end)
         elseif hook then
             local function on_done(err)
-                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then return end
+                if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
+                    return
+                end
                 if err and err ~= "" then return finish(tostring(err)) end
                 apply_result()
             end
@@ -4534,7 +4526,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.is_empty()
-        return not state.conversation and #state.transcript.blocks == 0
+        return not state.conversation
+            and #state.transcript.blocks == 0
             and not state.handoff
             and not state.prompt_in_flight
             and #state.prompt_queue == 0
@@ -4561,9 +4554,7 @@ local function new_session(on_wipe, on_sessions)
             local raw = type(result) == "table" and type(result.sessions) == "table" and result.sessions or {}
             local items = {}
             for _, item in ipairs(raw) do
-                if type(item) == "table" and type(item.sessionId) == "string" then
-                    items[#items + 1] = item
-                end
+                if type(item) == "table" and type(item.sessionId) == "string" then items[#items + 1] = item end
             end
             local entries = {}
             for _, item in ipairs(items) do
@@ -4701,7 +4692,9 @@ local function new_session(on_wipe, on_sessions)
 
         local connection = state.connection
         local function send_attach(attempt)
-            if not connection or state.connection ~= connection or not connection.job or state.session_id ~= id then return end
+            if not connection or state.connection ~= connection or not connection.job or state.session_id ~= id then
+                return
+            end
             request(method, {
                 sessionId = id,
                 cwd = state.cwd,
@@ -4837,9 +4830,13 @@ local function new_session(on_wipe, on_sessions)
 
     local function create_remote_session(conn, caps, servers, callback)
         transport().request(conn, "session/new", {
-            cwd = state.cwd, mcpServers = servers or {}, systemPrompt = session_system_prompt(caps),
+            cwd = state.cwd,
+            mcpServers = servers or {},
+            systemPrompt = session_system_prompt(caps),
         }, function(err, result)
-            if not err and (type(result) ~= "table" or type(result.sessionId) ~= "string" or result.sessionId == "") then
+            if
+                not err and (type(result) ~= "table" or type(result.sessionId) ~= "string" or result.sessionId == "")
+            then
                 err = "agent returned no session ID"
             end
             callback(err, result)
@@ -4925,7 +4922,11 @@ local function new_session(on_wipe, on_sessions)
         state.mcp_servers = opts.mcp_servers or {}
         local function fail(msg)
             machine().dispatch(state, "fail")
-            if opts.on_error then opts.on_error(msg) else add_system(msg) end
+            if opts.on_error then
+                opts.on_error(msg)
+            else
+                add_system(msg)
+            end
         end
         local connection = launch_connection(cmd, opts.harness, false, fail, function(conn, result)
             state.agent_info = result and result.agentInfo or nil
@@ -5139,7 +5140,7 @@ local function new_session(on_wipe, on_sessions)
         if type(value) == "boolean" then params.type = "boolean" end
         local request_id = request("session/set_config_option", params, function(err, result)
             if transport_job() ~= job or state.session_id ~= session_id then
-                if on_result then on_result("The ACP session changed before responding.") end
+                if on_result then on_result "The ACP session changed before responding." end
                 return
             end
             if err then
@@ -5173,9 +5174,12 @@ local function new_session(on_wipe, on_sessions)
             vim.notify("ACP: agent does not advertise a model option", vim.log.levels.WARN)
             return false
         end
-        return select_config_option(opt, model, "model", function(message)
-            vim.api.nvim_echo({ { "ACP: " .. message } }, true, { err = true })
-        end)
+        return select_config_option(
+            opt,
+            model,
+            "model",
+            function(message) vim.api.nvim_echo({ { "ACP: " .. message } }, true, { err = true }) end
+        )
     end
 
     function M.request_model(model, reply)
@@ -5206,8 +5210,13 @@ local function new_session(on_wipe, on_sessions)
                     if updated.currentValue == choice.value then
                         return finish("Harness reports model " .. tostring(choice.value) .. " configured.", false)
                     end
-                    return finish(accepted .. "It reports model " .. tostring(updated.currentValue)
-                        .. " still configured. The change may be deferred.", false)
+                    return finish(
+                        accepted
+                            .. "It reports model "
+                            .. tostring(updated.currentValue)
+                            .. " still configured. The change may be deferred.",
+                        false
+                    )
                 end
             end
             finish(accepted .. "The requested model is unconfirmed and the change may be deferred.", false)
@@ -5272,7 +5281,10 @@ local function new_session(on_wipe, on_sessions)
         end
         local has_images = attachments and #attachments > 0
         if has_images and not supports_images() then
-            vim.notify("ACP: this harness does not accept images. Remove the attachment before sending.", vim.log.levels.WARN)
+            vim.notify(
+                "ACP: this harness does not accept images. Remove the attachment before sending.",
+                vim.log.levels.WARN
+            )
             return nil
         end
         if state.conversation and (state.status == "dead" or state.status == "error") then
@@ -5285,7 +5297,10 @@ local function new_session(on_wipe, on_sessions)
         ---@type Coterie.Prompt
         local item = { text = text, attachments = attachments }
         -- Only agent RPC opts into steering. Never bypass a queued draft.
-        local steer = opts and opts.steer and state.turn == "running" and state.steering_supported
+        local steer = opts
+            and opts.steer
+            and state.turn == "running"
+            and state.steering_supported
             and (#state.prompt_queue == 0 or steering.is_pending(state.prompt_queue[#state.prompt_queue]))
         if steer then item.steer_state = "pending" end
         table.insert(state.prompt_queue, item)
@@ -5394,7 +5409,7 @@ local function new_session(on_wipe, on_sessions)
             return false
         end
         local source = state.connection
-        if not source then return warn("switch from an active root session") end
+        if not source then return warn "switch from an active root session" end
         local function blocked()
             if closed or state.read_only or not state.session_id then return "switch from an active root session" end
             if state.status ~= "ready" or state.prompt_in_flight then return "wait for the current turn to finish" end
@@ -5414,8 +5429,8 @@ local function new_session(on_wipe, on_sessions)
         end
         local reason = blocked()
         if reason then return warn(reason) end
-        if state.switching then return warn("a harness switch is already in progress") end
-        if state.handoff then return warn("wait for the handoff to finish") end
+        if state.switching then return warn "a harness switch is already in progress" end
+        if state.handoff then return warn "wait for the handoff to finish" end
         if state.harness == name then return true end
         local cmd = harness_command(name)
         if not cmd then return warn("unknown harness: " .. tostring(name)) end
@@ -5462,7 +5477,9 @@ local function new_session(on_wipe, on_sessions)
                     if not saved then return fail("could not save the harness switch: " .. tostring(thread)) end
                     set_activity(nil)
                     adopt_session(source, conn, init, result, cmd, servers, thread)
-                    for _, msg in ipairs(conn.startup_messages) do handle_message(conn, msg) end
+                    for _, msg in ipairs(conn.startup_messages) do
+                        handle_message(conn, msg)
+                    end
                     conn.startup_messages = nil
                     record_history()
                     state._on_change()
@@ -5571,19 +5588,10 @@ local function new_session(on_wipe, on_sessions)
     local function begin_release_agent()
         local conn = state.connection
         local is_child = state.read_only or (conn and conn.owner_state ~= state)
-        if
-            is_child
-            or not state.session_id
-            or not transport_job()
-            or not supports_session_close()
-        then
-            return nil
-        end
+        if is_child or not state.session_id or not transport_job() or not supports_session_close() then return nil end
         local id = state.session_id
         local settled = false
-        request("session/close", { sessionId = id }, function()
-            settled = true
-        end)
+        request("session/close", { sessionId = id }, function() settled = true end)
         return function() return settled end
     end
 
@@ -5675,9 +5683,7 @@ local function new_session(on_wipe, on_sessions)
             for _, win in ipairs(wins) do
                 if vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
             end
-            if vim.api.nvim_buf_is_valid(buf) then
-                pcall(vim.api.nvim_buf_delete, buf, { force = true })
-            end
+            if vim.api.nvim_buf_is_valid(buf) then pcall(vim.api.nvim_buf_delete, buf, { force = true }) end
         end
         cleanup_session()
     end
@@ -5785,9 +5791,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.last_reply() return M.transcript_text(false) end
 
-    function M.config_choices()
-        return config_choices()
-    end
+    function M.config_choices() return config_choices() end
 
     function M.agent_info()
         local background = vim.tbl_count(state.transcript.background_tasks)
@@ -5893,13 +5897,13 @@ local function new_session(on_wipe, on_sessions)
 
     function M.reply(first, last)
         local buf = state.buf
-        if not buf or closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then return end
+        if not buf or closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then
+            return
+        end
         if state.inline_edit then
             return vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
         end
-        if last > draft_range(buf) then
-            return vim.notify("ACP: select text above the draft", vim.log.levels.WARN)
-        end
+        if last > draft_range(buf) then return vim.notify("ACP: select text above the draft", vim.log.levels.WARN) end
         local from, to = vim.fn.getpos "'<", vim.fn.getpos "'>"
         local lines
         if from[2] == first and to[2] == last then
@@ -5908,7 +5912,9 @@ local function new_session(on_wipe, on_sessions)
             lines = vim.api.nvim_buf_get_lines(buf, first - 1, last, true)
         end
         if not table.concat(lines):match "%S" then return end
-        for i, line in ipairs(lines) do lines[i] = line == "" and ">" or "> " .. line end
+        for i, line in ipairs(lines) do
+            lines[i] = line == "" and ">" or "> " .. line
+        end
         vim.list_extend(lines, { "", "" })
 
         focus_prompt(false)
@@ -5922,9 +5928,7 @@ local function new_session(on_wipe, on_sessions)
     setup_buffer_events = function(buf)
         local group = vim.api.nvim_create_augroup("acp_session_" .. buf, { clear = true })
         local function shadow_lines()
-            if not state.shadow_lines then
-                state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-            end
+            if not state.shadow_lines then state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false) end
             return state.shadow_lines
         end
         local function update_shadow(first, last, new_last)
@@ -5990,14 +5994,10 @@ local function new_session(on_wipe, on_sessions)
         local function target_for_row(row)
             if not row or state.rewind_pending then return end
             local ds, df = old_draft_bounds()
-            if row > ds and row <= df and not state.read_only then
-                return { kind = "draft", first = ds, last = df }
-            end
+            if row > ds and row <= df and not state.read_only then return { kind = "draft", first = ds, last = df } end
             return buffer_view().editable_region(state, row)
         end
-        local function change_within(range, first, last)
-            return range and first >= range.first and last <= range.last
-        end
+        local function change_within(range, first, last) return range and first >= range.first and last <= range.last end
         local function start_lazy_edit(range, delta)
             local target = range.target
             local count = range.last - range.first + delta
@@ -6210,9 +6210,7 @@ local function new_session(on_wipe, on_sessions)
                 local re = rs + count
                 local delta = new_last - last
                 local row = ui.normal_cursor_row
-                if not row and vim.api.nvim_get_current_buf() == buf then
-                    row = vim.api.nvim_win_get_cursor(0)[1]
-                end
+                if not row and vim.api.nvim_get_current_buf() == buf then row = vim.api.nvim_win_get_cursor(0)[1] end
                 local ds, df = old_draft_bounds()
                 local in_draft, in_inline
                 if row and row > ds and row <= df then
@@ -6259,15 +6257,11 @@ local function new_session(on_wipe, on_sessions)
                         if not ok then return end
                         edit.nlines = 1
                         edit.lines = { "" }
-                        if state.draft_bounds and edit.first <= state.draft_bounds[1] then
-                            shift_draft_bounds(1)
-                        end
+                        if state.draft_bounds and edit.first <= state.draft_bounds[1] then shift_draft_bounds(1) end
                         if vim.api.nvim_get_current_buf() == buf then
                             local row = edit.first + 1
                             local cur = vim.api.nvim_win_get_cursor(0)
-                            if cur[1] < row or cur[1] > row then
-                                vim.api.nvim_win_set_cursor(0, { row, 0 })
-                            end
+                            if cur[1] < row or cur[1] > row then vim.api.nvim_win_set_cursor(0, { row, 0 }) end
                         end
                     else
                         local first, last = inline_range()
@@ -6380,6 +6374,5 @@ local function new_session(on_wipe, on_sessions)
 
     return M
 end
-
 
 return { new_session = new_session }

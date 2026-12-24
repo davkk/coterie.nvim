@@ -7,18 +7,19 @@ vim.opt.runtimepath:prepend(root)
 
 vim.opt.termguicolors = true
 vim.opt.background = "dark"
-vim.cmd.colorscheme("default")
+vim.cmd.colorscheme "default"
 
 vim.opt.laststatus = 3
 vim.opt.fillchars = "eob: "
 vim.opt.showcmd = false
-vim.opt.shortmess:append("I")
+vim.opt.shortmess:append "I"
 vim.opt.scrolloff = 3
 
 vim.api.nvim_set_hl(0, "DemoStatusAccent", { fg = "#7cc4ff", bg = "#111c2e", bold = true })
 vim.api.nvim_set_hl(0, "DemoStatus", { fg = "#e0e2ea", bg = "#111c2e" })
 vim.api.nvim_set_hl(0, "DemoStatusDim", { fg = "#8f9fb8", bg = "#111c2e" })
-vim.opt.statusline = "%#DemoStatusAccent#  coterie.nvim %#DemoStatusDim#│%#DemoStatus# %f %=%#DemoStatusDim# %{&filetype}  %l:%c  "
+vim.opt.statusline =
+    "%#DemoStatusAccent#  coterie.nvim %#DemoStatusDim#│%#DemoStatus# %f %=%#DemoStatusDim# %{&filetype}  %l:%c  "
 
 local agent = root .. "/demo/demo_acp_agent.py"
 vim.g.coterie = {
