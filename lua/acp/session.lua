@@ -192,9 +192,7 @@ local function clear_pending_images(list)
     end
 end
 
----@param on_wipe fun(session: Coterie.Session)
----@param on_sessions? fun(entries: Coterie.HistoryEntry[])
----@return Coterie.Session
+---@param timer? uv.uv_timer_t
 local function stop_handoff_timer(timer)
     if timer and not timer:is_closing() then
         timer:stop()
@@ -202,6 +200,9 @@ local function stop_handoff_timer(timer)
     end
 end
 
+---@param on_wipe fun(session: Coterie.Session)
+---@param on_sessions? fun(entries: Coterie.HistoryEntry[])
+---@return Coterie.Session
 local function new_session(on_wipe, on_sessions)
     ---@class Coterie.Session
     local M = {}
@@ -2612,15 +2613,15 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if edit_restored(edit, text) then return cancel_inline_edit() end
         local attachments = edit.attachments
-        if edit.queue_item then
+        local item = edit.queue_item
+        if item then
             if not text:match "%S" and #(attachments or {}) == 0 then
-                local item = edit.queue_item
                 local index = queue_index(item)
                 if index then table.remove(state.prompt_queue, index) end
                 clear_pending_images(item.attachments)
             else
-                edit.queue_item.text = text
-                edit.queue_item.attachments = attachments
+                item.text = text
+                item.attachments = attachments
             end
             state.inline_edit = nil
             machine().dispatch(state, "edit_cancel")
@@ -4246,7 +4247,7 @@ local function new_session(on_wipe, on_sessions)
             if tail and tail.kind == "agent" then tail.closed = true end
             set_activity(nil)
             if err then
-                if pending_handoff and state.conversation == thread and not thread.pendingHandoff then
+                if thread and pending_handoff and state.conversation == thread and not thread.pendingHandoff then
                     thread.pendingHandoff = pending_handoff
                 end
                 add_system("prompt error: " .. json_text(err))
@@ -5617,8 +5618,8 @@ local function new_session(on_wipe, on_sessions)
     ---@param opts? Coterie.StopOptions
     function M.stop(opts)
         opts = type(opts) == "table" and opts or {}
-        if state.handoff then
-            local h = state.handoff
+        local h = state.handoff
+        if h then
             state.handoff = nil
             stop_handoff_timer(h.timer)
             h.timer = nil
