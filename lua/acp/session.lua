@@ -2924,7 +2924,7 @@ local function new_session(on_wipe, on_sessions)
                 return
             end
             if state.inline_edit then
-                vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
+                vim.notify("ACP: finish the current edit first (C-c or :Coterie cancel-edit)", vim.log.levels.WARN)
                 return
             end
             if in_draft() then
@@ -4875,7 +4875,7 @@ local function new_session(on_wipe, on_sessions)
         if type(cmd) == "string" then cmd = vim.fn.split(cmd) end
         if type(cmd) ~= "table" or #cmd == 0 then
             machine().dispatch(state, "fail")
-            local msg = "no ACP harness selected; use :Acp"
+            local msg = "no ACP harness selected; use :Coterie"
             if opts.on_error then
                 opts.on_error(msg)
             else
@@ -5106,7 +5106,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local item = match_option_choice(choices, value)
         if item then return M.set_config_option(id, item.value) end
-        local message = "unknown " .. label .. ": " .. tostring(value) .. " (use :Acp " .. label .. " to pick)"
+        local message = "unknown " .. label .. ": " .. tostring(value) .. " (use :Coterie " .. label .. " to pick)"
         if on_unknown then
             on_unknown(message)
         else
@@ -5918,7 +5918,7 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         if state.inline_edit then
-            return vim.notify("ACP: finish the current edit first (C-c or :Acp cancel-edit)", vim.log.levels.WARN)
+            return vim.notify("ACP: finish the current edit first (C-c or :Coterie cancel-edit)", vim.log.levels.WARN)
         end
         if last > draft_range(buf) then return vim.notify("ACP: select text above the draft", vim.log.levels.WARN) end
         local from, to = vim.fn.getpos "'<", vim.fn.getpos "'>"

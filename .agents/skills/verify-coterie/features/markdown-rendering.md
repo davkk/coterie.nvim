@@ -4,20 +4,20 @@
 
 - Render agent markdown text (headings, emphasis, fenced code blocks) in the transcript with markdown syntax highlighting.
 - Convert markdown tables into box-drawn aligned tables that fit the window width, without truncating cell content unnecessarily.
-- Show inline edit diffs when `:Acp diffs on` is active, as fenced `diff` blocks under edit tool calls.
+- Show inline edit diffs when `:Coterie diffs on` is active, as fenced `diff` blocks under edit tool calls.
 
 ## How to get to it (user POV)
 
-1. Start `:Acp mock` in a Neovim TUI.
+1. Start `:Coterie mock` in a Neovim TUI.
 2. Send a prompt; the agent's reply contains markdown (headings, bold, fenced code, tables). The transcript shows the rendered text in place.
-3. Run `:Acp diffs on` or `:Acp diffs off` to toggle inline diffs for tool calls in the current transcript.
+3. Run `:Coterie diffs on` or `:Coterie diffs off` to toggle inline diffs for tool calls in the current transcript.
 
 ## Driving it with coterie-verify
 
 ```bash
 V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch md1
-$V send md1 ':Acp mock' Enter
+$V send md1 ':Coterie mock' Enter
 $V wait md1 'require("acp").info().status == "ready"' 10
 $V send md1 'i'
 $V type md1 '[[mock:markdown]] heading and code'
@@ -53,4 +53,4 @@ and compare marks on transcript markdown lines before/after tool call bursts.
 
 - Table width depends on the tmux window width (140 columns in the harness). Resize with `$V send md1 C-w` is not needed; relaunch or `tmux -L coterie-verify resize-window -t md1 -x <cols>` to test truncation.
 - The harness runs `nvim --clean`, so only Neovim's bundled parsers are installed; markdown highlighting comes from the plugin's own regex/highlighter and bundled treesitter, not a user config.
-- `:Acp diffs on` only adds diff blocks for tool calls whose content includes a diff (`type = "diff"`); use a custom scenario with a `tool_call`/`tool_call_update` containing `{"type":"diff","path":"...","oldText":"...","newText":"..."}` to drive it.
+- `:Coterie diffs on` only adds diff blocks for tool calls whose content includes a diff (`type = "diff"`); use a custom scenario with a `tool_call`/`tool_call_update` containing `{"type":"diff","path":"...","oldText":"...","newText":"..."}` to drive it.

@@ -6,7 +6,7 @@ ACP is a protocol that connects an editor to a coding agent. A harness is a prog
 
 ## Setup
 
-Name your agents in `vim.g.coterie`. Each entry names a harness and gives the command that starts it. Open a chat with `:Acp` and pick an agent.
+Name your agents in `vim.g.coterie`. Each entry names a harness and gives the command that starts it. Open a chat with `:Coterie` and pick an agent.
 
 ```lua
 vim.g.coterie = {

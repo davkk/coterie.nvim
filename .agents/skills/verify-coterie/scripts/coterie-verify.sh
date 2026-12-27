@@ -36,7 +36,7 @@ nvim --clean --listen '$run/nvim.sock' \
     for _ in $(seq 1 100); do
         if [ -S "$run/nvim.sock" ]; then
             local ready=""
-            ready="$(cmd_rpc "$name" 'return vim.v.vim_did_enter == 1 and vim.fn.exists(":Acp") == 2' 2>/dev/null || true)"
+            ready="$(cmd_rpc "$name" 'return vim.v.vim_did_enter == 1 and vim.fn.exists(":Coterie") == 2' 2>/dev/null || true)"
             if [ "$ready" = true ]; then
                 echo "$run"
                 return 0
@@ -63,10 +63,10 @@ cmd_doctor() {
     check "nvim socket answers" test -S "$run/nvim.sock"
     check "nvim rpc works" nvim --server "$run/nvim.sock" --remote-expr 1
     local exists="" loaded="" err=""
-    exists="$(cmd_rpc "$name" 'vim.fn.exists(":Acp")' || true)"
+    exists="$(cmd_rpc "$name" 'vim.fn.exists(":Coterie")' || true)"
     loaded="$(cmd_rpc "$name" 'pcall(require, "acp") and "yes" or "no"' || true)"
     err="$(cmd_rpc "$name" 'vim.v.errmsg' || true)"
-    check "plugin/acp.lua sourced and :Acp exists (got '$exists')" test "$exists" = 2
+    check "plugin/acp.lua sourced and :Coterie exists (got '$exists')" test "$exists" = 2
     check "acp module loads (got '$loaded')" test "$loaded" = yes
     check "mock agent script executable" test -x "$MOCK"
     check "no vim errors (got '$err')" test -z "$err"

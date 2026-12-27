@@ -256,7 +256,7 @@ function M.show_session_id()
     if type(id) ~= "string" or id == "" then
         return vim.notify("ACP: no session ID for this buffer", vim.log.levels.WARN)
     end
-    local prefix = info.read_only and "Read-only subagent: " or ":Acp resume "
+    local prefix = info.read_only and "Read-only subagent: " or ":Coterie resume "
     vim.api.nvim_echo({ { prefix .. id } }, true, {})
 end
 

@@ -169,7 +169,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     # The recording clock starts here.
     tape.t = 0.0
     tape.sleep(0.8)
-    tape.cmd(":Acp agent-a", 100)
+    tape.cmd(":Coterie agent-a", 100)
     tape.sleep(1.8)
     tape.sleep(0.7)
     tape.mark("open_done", times)
@@ -201,11 +201,11 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.sleep(1.0)
     tape.mark("hover_closed", times)
 
-    tape.cmd(":Acp diffs on", 100)
+    tape.cmd(":Coterie diffs on", 100)
     tape.sleep(1.4)
     tape.mark("diff_on", times)
     tape.sleep(4.5)
-    tape.cmd(":Acp diffs off", 100)
+    tape.cmd(":Coterie diffs off", 100)
     tape.sleep(1.5)
     tape.mark("diff_off", times)
 
@@ -271,13 +271,13 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.mark("rewind_done", times)
 
     # Scene 4: model, effort, then a different harness with a handoff.
-    tape.cmd(":Acp model pro", 100)
+    tape.cmd(":Coterie model pro", 100)
     tape.sleep(2.4)
-    tape.cmd(":Acp effort high", 100)
+    tape.cmd(":Coterie effort high", 100)
     tape.sleep(2.4)
     tape.sleep(1.5)
     tape.mark("model_done", times)
-    tape.cmd(":Acp harness agent-b", 100)
+    tape.cmd(":Coterie harness agent-b", 100)
     tape.sleep(5.2)
     tape.mark("harness_done", times)
     # Open the folded handoff document, hold it, close it again.
@@ -669,13 +669,13 @@ def analyze_terminal(path: Path) -> tuple[float, dict[str, float]]:
         open_i = first(lambda f: f["act"] == "idle", first(lambda f: f["act"] == "busy"))
     send_1_i = first(lambda f: f["act"] == "busy", open_i)
     reply_1_i = first(lambda f: f["act"] == "idle", send_1_i)
-    # `:Acp diffs on` and `:Acp diffs off` are the first two command-line bursts
+    # `:Coterie diffs on` and `:Coterie diffs off` are the first two command-line bursts
     # after the first reply; timing them there avoids depending on theme colors.
     reply_bursts = cmd_bursts(reply_1_i)
     if not reply_bursts:
         raise RuntimeError("could not locate the diff command after the first reply")
     diff_on_cmd_start_i = reply_bursts[0][0]
-    # Tape: close K preview, wait 1.0s, then type :Acp diffs on. Preview was open
+    # Tape: close K preview, wait 1.0s, then type :Coterie diffs on. Preview was open
     # for a 4.2s hold plus K,K close; shift back from the command typing start.
     hover_close_i = diff_on_cmd_start_i - int(1.0 * fps)
     hover_open_i = hover_close_i - int(4.43 * fps)
@@ -696,7 +696,7 @@ def analyze_terminal(path: Path) -> tuple[float, dict[str, float]]:
     rewind_sent_i = first(lambda f: f["act"] == "busy", edit_i)
     rewind_done_i = first(lambda f: f["act"] == "idle", rewind_sent_i)
 
-    # After the rewind: `:Acp model`, `:Acp effort`, `:Acp harness`, the
+    # After the rewind: `:Coterie model`, `:Coterie effort`, `:Coterie harness`, the
     # `/Handoff` search, then the final `:w`. The first three bursts are the
     # model, effort, and harness commands.
     bursts = cmd_bursts(rewind_done_i + int(0.5 * fps))
@@ -919,7 +919,7 @@ def main() -> int:
             "name": "open",
             "start": 0.0,
             "end": events["open_done"] + 1.0,
-            "text": "`:Acp agent-a` opens a chat in a plain buffer.",
+            "text": "`:Coterie agent-a` opens a chat in a plain buffer.",
         },
         {
             "name": "send",
@@ -949,7 +949,7 @@ def main() -> int:
             "name": "diffs",
             "start": events["hover_close"],
             "end": caption_2_start,
-            "text": "Show edits inline with `:Acp diffs on`.",
+            "text": "Show edits inline with `:Coterie diffs on`.",
         },
         {
             "name": "question",

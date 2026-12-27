@@ -1,6 +1,7 @@
 local SUBCOMMANDS = {
     "new",
     "resume",
+    "inbox",
     "id",
     "agent",
     "agents",
@@ -105,27 +106,28 @@ end
 local function show_help()
     vim.notify(
         table.concat({
-            "ACP commands:",
-            ":Acp                     start a session (harness picker)",
-            ":Acp <harness>           start a named harness",
-            ":Acp <harness> <session> resume a session with that harness",
-            ":Acp new [harness|cmd]   new thread in the current window",
-            ":Acp resume [session]    resume a session",
-            ":Acp id                  show the current session ID and resume command",
-            ":Acp agent <name|bufnr>  switch to an agent",
-            ":Acp agents              list agent buffers and their status",
-            ":Acp harness [name]      switch harness in this conversation",
-            ":Acp model [model]       pick or set model",
-            ":Acp effort [level]      pick or set effort",
-            ":Acp verbosity [level]   show or set tool verbosity (low, medium, high)",
-            ":Acp diff [on|off]       toggle or set inline edit diffs",
-            "                         both settings affect the current and new ACP buffers",
-            ":Acp cancel-edit         cancel inline edit or clear draft",
-            ":'<,'>Acp reply         quote selected text in the draft",
-            ":Acp rewind              rewind to the user message under cursor",
-            ":Acp question cancel     cancel the active agent question",
-            ":Acp question decline    decline the active agent question",
-            ":Acp reload              reload ACP view/machine modules",
+            "Coterie commands:",
+            ":Coterie                     start a session (harness picker)",
+            ":Coterie <harness>           start a named harness",
+            ":Coterie <harness> <session> resume a session with that harness",
+            ":Coterie new [harness|cmd]   new thread in the current window",
+            ":Coterie resume [session]    resume a session",
+            ":Coterie inbox               open the inbox",
+            ":Coterie id                  show the current session ID and resume command",
+            ":Coterie agent <name|bufnr>  switch to an agent",
+            ":Coterie agents              list agent buffers and their status",
+            ":Coterie harness [name]      switch harness in this conversation",
+            ":Coterie model [model]       pick or set model",
+            ":Coterie effort [level]      pick or set effort",
+            ":Coterie verbosity [level]   show or set tool verbosity (low, medium, high)",
+            ":Coterie diff [on|off]       toggle or set inline edit diffs",
+            "                             both settings affect the current and new ACP buffers",
+            ":Coterie cancel-edit         cancel inline edit or clear draft",
+            ":'<,'>Coterie reply          quote selected text in the draft",
+            ":Coterie rewind              rewind to the user message under cursor",
+            ":Coterie question cancel     cancel the active agent question",
+            ":Coterie question decline    decline the active agent question",
+            ":Coterie reload              reload ACP view/machine modules",
         }, "\n"),
         vim.log.levels.INFO
     )
@@ -136,11 +138,11 @@ local function run(args)
     local trimmed = vim.trim(args.args)
     if trimmed == "reply" then
         if args.range == 0 or not vim.b.acp_session then
-            return vim.notify("ACP: select transcript text and run :Acp reply", vim.log.levels.WARN)
+            return vim.notify("ACP: select transcript text and run :Coterie reply", vim.log.levels.WARN)
         end
         return acp.reply(args.line1, args.line2)
     end
-    if args.range > 0 then return vim.notify("ACP: only :Acp reply accepts a range", vim.log.levels.WARN) end
+    if args.range > 0 then return vim.notify("ACP: only :Coterie reply accepts a range", vim.log.levels.WARN) end
     if trimmed == "" then
         acp.open { focus = true }
         return
@@ -170,6 +172,8 @@ local function run(args)
         acp.new_thread(opts)
     elseif sub == "resume" then
         acp.resume(rest ~= "" and rest or nil)
+    elseif sub == "inbox" then
+        require("acp.inbox").open()
     elseif sub == "id" then
         acp.show_session_id()
     elseif sub == "agents" or (sub == "agent" and rest == "") then
@@ -184,12 +188,12 @@ local function run(args)
         acp.set_reasoning(rest ~= "" and rest or nil)
     elseif sub == "verbosity" then
         local level = acp.set_verbosity(rest ~= "" and rest:lower() or nil)
-        if not level then return vim.notify("ACP: usage: :Acp verbosity low|medium|high", vim.log.levels.WARN) end
+        if not level then return vim.notify("ACP: usage: :Coterie verbosity low|medium|high", vim.log.levels.WARN) end
         vim.notify("ACP: tool verbosity " .. level, vim.log.levels.INFO)
     elseif sub == "diff" or sub == "diffs" then
         local requested = rest:lower()
         if requested ~= "" and requested ~= "on" and requested ~= "off" then
-            return vim.notify("ACP: usage: :Acp diff [on|off]", vim.log.levels.WARN)
+            return vim.notify("ACP: usage: :Coterie diff [on|off]", vim.log.levels.WARN)
         end
         local force
         if requested ~= "" then force = requested == "on" end
@@ -206,7 +210,7 @@ local function run(args)
         elseif action == "decline" then
             acp.decline_question()
         else
-            vim.notify("ACP: usage: :Acp question cancel|decline", vim.log.levels.WARN)
+            vim.notify("ACP: usage: :Coterie question cancel|decline", vim.log.levels.WARN)
         end
     elseif sub == "reload" then
         acp.reload()
@@ -217,7 +221,7 @@ local function run(args)
     end
 end
 
-vim.api.nvim_create_user_command("Acp", run, { nargs = "*", range = true, complete = complete })
+vim.api.nvim_create_user_command("Coterie", run, { nargs = "*", range = true, complete = complete })
 
 local function configure_treesitter_context()
     local ok, tsc = pcall(require, "treesitter-context")
@@ -262,15 +266,6 @@ vim.api.nvim_create_autocmd("SessionLoadPost", {
         local ok, restore = pcall(require, "acp.restore")
         if ok then vim.schedule(function() pcall(restore.restore) end) end
     end,
-})
-
-vim.api.nvim_create_user_command("Coterie", function(args)
-    if args.args == "inbox" then return require("acp.inbox").open() end
-    vim.notify("usage: :Coterie inbox", vim.log.levels.WARN)
-end, {
-    nargs = "?",
-    desc = "Coterie: open the inbox",
-    complete = function(lead) return vim.startswith("inbox", lead) and { "inbox" } or {} end,
 })
 
 vim.api.nvim_create_autocmd("BufReadCmd", {

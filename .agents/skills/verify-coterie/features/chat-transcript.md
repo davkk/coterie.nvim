@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Start a chat buffer with a configured ACP harness (`:Acp mock`).
+- Start a chat buffer with a configured ACP harness (`:Coterie mock`).
 - Type a draft in the bottom composer and submit it (buffer `:w` / `BufWriteCmd`); the user row becomes read-only transcript.
 - Stream agent text chunks into the transcript and finish the turn on `stopReason`.
 - Render tool calls as folded `<!-- [label] detail [status] -->` rows, expanding/collapsing and showing status changes.
@@ -11,7 +11,7 @@
 
 ## How to get to it (user POV)
 
-1. Open Neovim in the repo with a configured harness; run `:Acp mock`.
+1. Open Neovim in the repo with a configured harness; run `:Coterie mock`.
 2. Press `i` on the draft, type the message, press `<Esc>`, then `:w` (or `:wq`/write command) to send. The cursor stays in a fresh draft below the transcript.
 3. While the agent works, type another message and `:w`. With steering advertised it shows as `N steer` and is injected into the running turn; with the default mock (no steering capability) it shows as `N queue` and is sent after the current turn ends.
 4. Tool rows appear as folded comment lines; use native fold keys (`za`, `zo`, `zc`, `zR`, `zM`) to open/close them. Normal-mode `<CR>` keeps native cursor movement and does not toggle folds (see keymaps feature).
@@ -22,7 +22,7 @@
 V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch chat1
 $V doctor chat1
-$V send chat1 ':Acp mock' Enter
+$V send chat1 ':Coterie mock' Enter
 $V wait chat1 'require("acp").info().status == "ready"' 10
 $V send chat1 'i'
 $V type chat1 'hello from user'
@@ -46,7 +46,7 @@ $V buf chat1 /tmp/coterie-verify/chat1/evidence/tool-buf.json
 
 System notification round trip: send a prompt containing `[[mock:notification]]`, then confirm the buffer contains `<!-- System notification · System notification · kind: shell · status: success · title: Test task -->` (or the exact rendered line from `$V buf`). Queued prompt: create `/tmp/coterie-verify/chat1/scenarios/slow.json` with a `sleep_ms: 1500` then an `agent_message_chunk`, send `[[mock:slow]] first`, immediately send `second`, capture the buffer showing the queued row, then wait for both replies.
 
-Steering prompt: create `/tmp/coterie-verify/<name>/scenarios/steering.supported` before `:Acp mock`, optionally write `steering.delay_ms` (for example `1500`) to hold the pending state, and use a slow scenario so the first turn stays active. Send the first prompt, wait for `info().busy`, send `second`, capture `vim.wo.winbar` showing `1 steer` and the buffer pending row, then wait for `info().queue == 0` and capture the steered user row in the transcript. `agent.log` must contain one `_session/steering` for `second`, no second `session/prompt` for it, and one injected result. Fallback: add `steering.force_prompt_required` or `steering.force_error` instead, capture `1 queue`, and confirm the fallback text is later sent in a `session/prompt`. The default mock (no `steering.supported` marker) covers unsupported-capability queue fallback with `1 queue`.
+Steering prompt: create `/tmp/coterie-verify/<name>/scenarios/steering.supported` before `:Coterie mock`, optionally write `steering.delay_ms` (for example `1500`) to hold the pending state, and use a slow scenario so the first turn stays active. Send the first prompt, wait for `info().busy`, send `second`, capture `vim.wo.winbar` showing `1 steer` and the buffer pending row, then wait for `info().queue == 0` and capture the steered user row in the transcript. `agent.log` must contain one `_session/steering` for `second`, no second `session/prompt` for it, and one injected result. Fallback: add `steering.force_prompt_required` or `steering.force_error` instead, capture `1 queue`, and confirm the fallback text is later sent in a `session/prompt`. The default mock (no `steering.supported` marker) covers unsupported-capability queue fallback with `1 queue`.
 
 ## Gotchas
 

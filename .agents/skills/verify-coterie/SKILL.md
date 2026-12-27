@@ -5,7 +5,7 @@ description: Launch and drive coterie.nvim (a Neovim ACP chat client) in a real 
 
 # Verify coterie.nvim
 
-coterie.nvim is a Neovim plugin (Lua), not a standalone binary. The user surface is a Neovim TUI session: an ACP chat buffer (`acp://...`) with a transcript, a draft composer at the bottom, buffer-local keymaps, a winbar, and `:Acp` commands. Drive it through a PTY (tmux) so rendering, winbar, folds, extmarks, and keymaps behave like the user's editor. A headless `nvim -l` run cannot prove TUI behavior.
+coterie.nvim is a Neovim plugin (Lua), not a standalone binary. The user surface is a Neovim TUI session: an ACP chat buffer (`acp://...`) with a transcript, a draft composer at the bottom, buffer-local keymaps, a winbar, and `:Coterie` commands. Drive it through a PTY (tmux) so rendering, winbar, folds, extmarks, and keymaps behave like the user's editor. A headless `nvim -l` run cannot prove TUI behavior.
 
 The harness ships a deterministic mock ACP agent so verification needs no network or LLM. It speaks ACP JSON-RPC over stdio and replays scripted `session/update` sequences.
 
@@ -18,7 +18,7 @@ V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch t1
 ```
 
-Launch opens a tmux session `t1` (tmux server socket `coterie-verify`) running `nvim --clean` with this repo prepended to `runtimepath`, `vim.g.coterie.mock` set to the bundled `scripts/mock_acp_agent.py`, and isolated `XDG_STATE_HOME`/`XDG_DATA_HOME`/`XDG_CACHE_HOME` under `/tmp/coterie-verify/t1/`. It returns when Neovim is up and `:Acp` exists. The mock harness is selectable as `mock`.
+Launch opens a tmux session `t1` (tmux server socket `coterie-verify`) running `nvim --clean` with this repo prepended to `runtimepath`, `vim.g.coterie.mock` set to the bundled `scripts/mock_acp_agent.py`, and isolated `XDG_STATE_HOME`/`XDG_DATA_HOME`/`XDG_CACHE_HOME` under `/tmp/coterie-verify/t1/`. It returns when Neovim is up and `:Coterie` exists. The mock harness is selectable as `mock`.
 
 Isolation: every instance name gets its own tmux session, socket (`/tmp/coterie-verify/<name>/nvim.sock`), XDG dirs, agent log (`/tmp/coterie-verify/<name>/agent.log`), scenario dir (`/tmp/coterie-verify/<name>/scenarios/`), and evidence dir (`/tmp/coterie-verify/<name>/evidence/`). Two instances never share state. Override the root with `COTERIE_VERIFY_ROOT`.
 
@@ -30,7 +30,7 @@ Run the doctor before driving and after any failure:
 $V doctor t1
 ```
 
-It checks the tmux session, the Neovim RPC socket, that `plugin/acp.lua` loaded (`:Acp` exists), that `require("acp")` works, that the mock agent is executable, and that `v:errmsg` is empty. If a check fails, run `$V cleanup t1` and relaunch. Do not drive a sick instance.
+It checks the tmux session, the Neovim RPC socket, that `plugin/acp.lua` loaded (`:Coterie` exists), that `require("acp")` works, that the mock agent is executable, and that `v:errmsg` is empty. If a check fails, run `$V cleanup t1` and relaunch. Do not drive a sick instance.
 
 ## Drive
 
@@ -39,7 +39,7 @@ All drives use the same helper (run from the repo root, `$V` as above).
 1. Open the chat buffer with the mock harness and wait until the session is ready:
 
    ```bash
-   $V send t1 ':Acp mock' Enter
+   $V send t1 ':Coterie mock' Enter
    $V wait t1 'require("acp").info().status == "ready"' 10
    ```
 
@@ -84,7 +84,7 @@ For anything else write a scenario JSON file into the instance's `scenarios/` di
 
 Elicitation steps: `{"elicitation": {"message": "...", "requestedSchema": {...}}}` sends `elicitation/create` and waits for the client reply (stored in `ctx.last_response`; optional `timeout`, `key`, `cancel_after_ms`, `omit_mode`, `omit_requested_schema`, `omit_session_id`). `elicitation_send` / `elicitation_wait` send and wait separately so multiple requests can be queued. `cancel_request` sends `$/cancel_request` for a stored request key. `echo_response` emits the last response as agent text (string prefix or `{prefix, template, path, field}`). `branch` runs nested steps using `{path, equals, then, else}` or `{path, cases, default}`. Client responses are logged in `agent.log` as both `dir: in` and `dir: elicitation_response`.
 
-The mock advertises a model option (`mock-small`, `mock-large`) and an effort option (`low`, `medium`, `high`) so `:Acp model`, `:Acp effort`, and winbar config fields work. The agent log at `/tmp/coterie-verify/<name>/agent.log` records every JSON-RPC message in both directions (`dir: in` from Neovim, `dir: out` from the mock).
+The mock advertises a model option (`mock-small`, `mock-large`) and an effort option (`low`, `medium`, `high`) so `:Coterie model`, `:Coterie effort`, and winbar config fields work. The agent log at `/tmp/coterie-verify/<name>/agent.log` records every JSON-RPC message in both directions (`dir: in` from Neovim, `dir: out` from the mock).
 
 Steering behavior is controlled by marker files in the instance's `scenarios/` directory:
 
@@ -97,11 +97,11 @@ The mock handles `_session/steering` with `{outcome = "injected"}` when that ses
 Useful direct-drive commands:
 
 ```bash
-$V send t1 ':Acp diffs on' Enter      # toggle inline edit diffs (and render existing tool diffs)
-$V send t1 ':Acp model mock-large' Enter
-$V send t1 ':Acp new' Enter           # opens another thread in the current window
-$V send t1 ':Acp resume' Enter
-$V send t1 ':Acp reload' Enter
+$V send t1 ':Coterie diffs on' Enter      # toggle inline edit diffs (and render existing tool diffs)
+$V send t1 ':Coterie model mock-large' Enter
+$V send t1 ':Coterie new' Enter           # opens another thread in the current window
+$V send t1 ':Coterie resume' Enter
+$V send t1 ':Coterie reload' Enter
 $V rpc  t1 'vim.inspect(vim.api.nvim_buf_get_keymap(0, "n"))'   # inspect buffer-local keymaps
 $V rpc  t1 'vim.wo.winbar'                                      # inspect rendered winbar string
 ```
@@ -115,7 +115,7 @@ Write proofs to `/tmp/coterie-verify/<name>/evidence/`. A proof for a change inc
 - the resulting `buf` JSON or RPC output (exact lines, extmarks, highlights, `acp.info()` fields, keymaps);
 - relevant `agent.log` lines when the proof is about protocol messages (prompts sent, config changes, cancel).
 
-Proof standards: drive the real user path (open `:Acp mock`, type in the buffer, press the real keys, run the real command). Do not call internal setters to make a feature appear if the user would type keys. Capture both the action and the end state. For behavior that is time-sensitive (thinking indicator, streaming, queued prompts, folds), capture intermediate state with `sleep` plus a second capture, or use a custom scenario with `sleep_ms`.
+Proof standards: drive the real user path (open `:Coterie mock`, type in the buffer, press the real keys, run the real command). Do not call internal setters to make a feature appear if the user would type keys. Capture both the action and the end state. For behavior that is time-sensitive (thinking indicator, streaming, queued prompts, folds), capture intermediate state with `sleep` plus a second capture, or use a custom scenario with `sleep_ms`.
 
 ## Cleanup
 
@@ -144,7 +144,7 @@ All helpers live in `.agents/skills/verify-coterie/scripts/` and are executable:
 ## Gotchas
 
 - The repo has no scripted test suite right now (the old Lua tests under `tests/` were removed; new ones will be written later). Use this live harness as the verification gate.
-- `:Acp` does not map a send key by default. Sending is the buffer's `:w` (BufWriteCmd); in tests or scripts you can also feed `<Plug>(acp-send)`.
+- `:Coterie` does not map a send key by default. Sending is the buffer's `:w` (BufWriteCmd); in tests or scripts you can also feed `<Plug>(acp-send)`.
 - The ACP buffer opens in normal mode in the draft area. Press `i` before typing text; after `Escape`, run `:w` to submit.
 - Tool-call rows render as folded `<!-- [tool] ... [status] -->` comments; use the buffer JSON to see folded content and `$V send <name> 'za'`/cursor hover to expand.
 - `:restart` persistence writes `acp-restore.json` under the instance's `XDG_STATE_HOME/nvim/`; tests of restore need a real `:restart` and then re-connecting via `--server` (the socket path stays the same).

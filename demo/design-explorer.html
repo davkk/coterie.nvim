@@ -1255,7 +1255,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wr
           <button type="button" class="pace-btn" data-ms="130"><b>130 ms</b><span>deliberate: 1.7 s</span></button>
         </div>
         <ul>
-          <li><strong>Commands:</strong> 90–110 ms per character for <code>:Acp ...</code>. <code>:</code> and the command name should be readable as they land.</li>
+          <li><strong>Commands:</strong> 90–110 ms per character for <code>:Coterie ...</code>. <code>:</code> and the command name should be readable as they land.</li>
           <li><strong>Key presses:</strong> type <code>:w</code> at 90–120 ms per character, then pause about 250 ms before Enter.</li>
           <li><strong>Prompts:</strong> 36–42 ms per character is already deliberate. Keep it below command speed.</li>
           <li><strong>After every action:</strong> hold the result for 2–4 seconds before the next move.</li>
@@ -1519,7 +1519,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wr
     I2: {
       name: "Prompt left + command",
       short: "3–4 seconds",
-      desc: "Left-aligned prompt wordmark with a second line showing the first real command, :Acp agent-a.",
+      desc: "Left-aligned prompt wordmark with a second line showing the first real command, :Coterie agent-a.",
       best: "Feels like opening a terminal; hints at the first action without explaining it.",
       trade: "Slightly more text than I1, but it is product UI rather than a slogan."
     },
@@ -1550,7 +1550,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wr
   }
 
   function captionText(kind) {
-    if (kind === "open") return keycap(":Acp agent-a") + " opens a chat in a plain buffer.";
+    if (kind === "open") return keycap(":Coterie agent-a") + " opens a chat in a plain buffer.";
     if (kind === "send") return "Type a prompt, then press " + keycap(":w", "key-w") + " to send.";
     return "Keep working while it runs. " + keycap(":w", "key-w") + " queues a follow-up; it sends itself.";
   }
@@ -1596,7 +1596,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wr
       return (
         '<div class="intro-screen">' +
           introLineHTML(true) +
-          '<div class="intro-cmd">:Acp agent-a<span class="mini-cursor"></span></div>' +
+          '<div class="intro-cmd">:Coterie agent-a<span class="mini-cursor"></span></div>' +
         "</div>"
       );
     }
@@ -1856,7 +1856,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 20px; flex-wr
 
   // ---------- Typing lab ----------
 
-  const TYPE_TEXT = ":Acp diffs on";
+  const TYPE_TEXT = ":Coterie diffs on";
   let typingGeneration = 0;
   let typingTimers = [];
 
