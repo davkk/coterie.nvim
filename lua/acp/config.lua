@@ -12,12 +12,13 @@ local M = {}
 ---@alias Coterie.HarnessConfig
 --- | string
 --- | string[]
---- | { cmd: string|string[], client_meta?: table, rewind?: Coterie.RewindHook }
+--- | { cmd: string|string[], client_meta?: table, subagent_tool_id_path?: string[], rewind?: Coterie.RewindHook }
 
 ---@class Coterie.Harness
 ---@field name string
 ---@field cmd string[]
 ---@field client_meta? table
+---@field subagent_tool_id_path? string[]
 ---@field rewind? Coterie.RewindHook
 
 ---@type Coterie.Verbosity[]
@@ -96,10 +97,12 @@ function M.configured_harnesses()
             local spec = type(entry) == "table" and entry.cmd ~= nil and entry or { cmd = entry }
             local cmd = normalize_harness_cmd(spec.cmd)
             if cmd then
+                local tool_id_path = spec.subagent_tool_id_path
                 list[#list + 1] = {
                     name = name,
                     cmd = cmd,
                     client_meta = type(spec.client_meta) == "table" and spec.client_meta or nil,
+                    subagent_tool_id_path = type(tool_id_path) == "table" and tool_id_path or nil,
                     rewind = type(spec.rewind) == "function" and spec.rewind or nil,
                 }
             end
@@ -120,7 +123,7 @@ end
 ---@param name string?
 ---@param cmd string[]
 ---@return Coterie.Harness?
-local function find_harness(name, cmd)
+function M.find_harness(name, cmd)
     local match
     for _, harness in ipairs(M.configured_harnesses()) do
         if harness.name == name then return harness end
@@ -134,17 +137,9 @@ end
 
 ---@param name string?
 ---@param cmd string[]
----@return table?
-function M.harness_client_meta(name, cmd)
-    local harness = find_harness(name, cmd)
-    return harness and harness.client_meta
-end
-
----@param name string?
----@param cmd string[]
 ---@return Coterie.RewindHook?
 function M.harness_rewind(name, cmd)
-    local harness = find_harness(name, cmd)
+    local harness = M.find_harness(name, cmd)
     return harness and harness.rewind
 end
 

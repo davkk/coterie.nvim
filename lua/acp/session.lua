@@ -855,6 +855,8 @@ local function new_session(on_wipe, on_sessions)
             block = { kind = "tool", id = id, scope = scope }
             state.transcript.tools[tool_key] = block
             table.insert(state.transcript.blocks, block)
+        elseif block.kind == "subagent" then
+            block.kind, block.id = "tool", id
         end
         for _, key in ipairs { "title", "name", "status", "rawInput", "rawOutput", "content", "locations", "_meta" } do
             local value = update[key]
@@ -1579,7 +1581,8 @@ local function new_session(on_wipe, on_sessions)
 
     local function is_child_session_update(update) return child_session_meta(update) ~= nil end
 
-    local function ensure_child_session(child_id, info, add_block)
+    local function ensure_child_session(info)
+        local child_id = info.sessionId
         if type(child_id) ~= "string" or child_id == "" or child_id == state.session_id then return end
         local child = state.children[child_id]
         if child then return child, false end
@@ -1598,7 +1601,6 @@ local function new_session(on_wipe, on_sessions)
         child = require("acp.registry").create_child_session(M, ctx, info)
         if not child then return end
         state.children[child_id] = child
-        if add_block then table.insert(state.transcript.blocks, { kind = "subagent", session_id = child_id }) end
         state.updated_at = os.time()
         return child, true
     end
@@ -1838,14 +1840,17 @@ local function new_session(on_wipe, on_sessions)
             M.schedule_render()
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
             apply_compaction(update)
-        elseif kind == "subagent_update" then
-            local child_id = update.sessionId
-            if type(child_id) == "string" and child_id ~= "" and child_id ~= state.session_id then
-                local child, created = ensure_child_session(child_id, update, true)
-                if child and not created then child.apply_subagent_update(update) end
-                state.updated_at = os.time()
-                M.schedule_render()
+        elseif kind == "subagent_update" or kind == "subagent_spawned" or kind == "subagent_state_update" then
+            local info = agents.subagent_info(update)
+            local child, created = ensure_child_session(info)
+            if not child then return end
+            if created then
+                agents.add_child_block(state, info.sessionId, update)
+            else
+                child.apply_subagent_update(info)
             end
+            state.updated_at = os.time()
+            M.schedule_render()
         elseif kind == "session_message" or kind == "session_message_chunk" then
             local message_id = normalize_message_id(update.messageId)
             if message_id ~= nil then
@@ -3763,18 +3768,18 @@ local function new_session(on_wipe, on_sessions)
             local snapshot = child_status_snapshot(params)
             local info = { sessionId = child_id, title = title }
             if snapshot then info.state = snapshot end
-            local child, created = ensure_child_session(child_id, info, false)
+            local child, created = ensure_child_session(info)
             if child and not created then child.apply_subagent_update { title = title, state = snapshot } end
         elseif params.type == "update" then
             local update = type(params.update) == "table" and params.update or nil
             if not update then return end
             local child = state.children[child_id]
             if not child then
-                child = ensure_child_session(child_id, {
+                child = ensure_child_session {
                     sessionId = child_id,
                     title = title,
                     state = { state = "running" },
-                }, false)
+                }
             elseif title then
                 child.apply_subagent_update { title = title }
             end
@@ -4818,10 +4823,12 @@ local function new_session(on_wipe, on_sessions)
         else
             state.connection = conn
         end
+        local spec = config.find_harness(harness, cmd)
+        conn.subagent_tool_id_path = spec and spec.subagent_tool_id_path
         transport().request(conn, "initialize", {
             protocolVersion = 1,
             clientCapabilities = {
-                _meta = config.harness_client_meta(harness, cmd),
+                _meta = spec and spec.client_meta,
                 elicitation = { form = vim.empty_dict() },
                 session = {
                     compaction = vim.empty_dict(),

@@ -55,6 +55,36 @@ function M.buffer_name(state)
     if state.buf and api.nvim_buf_is_valid(state.buf) then return api.nvim_buf_get_name(state.buf) end
 end
 
+function M.subagent_info(update)
+    if update.sessionUpdate == "subagent_update" then return update end
+    local snapshot = update.state
+    if update.sessionUpdate == "subagent_spawned" then snapshot = "running" end
+    if type(snapshot) == "string" then snapshot = { state = snapshot } end
+    return {
+        sessionId = update.subagentSessionId,
+        title = update.name,
+        description = update.task,
+        capabilities = update.capabilities,
+        state = snapshot,
+    }
+end
+
+function M.add_child_block(state, child_id, update)
+    local transcript = state.transcript
+    local path = state.connection and state.connection.subagent_tool_id_path
+    local id = update.toolCallId or (path and vim.tbl_get(update, unpack(path)))
+    local block = { kind = "subagent", session_id = child_id }
+    if type(id) == "string" and id ~= "" then
+        local tool = transcript.tools[id]
+        if tool and not tool.session_id then
+            tool.session_id = child_id
+            return
+        end
+        if not tool then transcript.tools[id] = block end
+    end
+    table.insert(transcript.blocks, block)
+end
+
 function M.linked_session(state, block)
     if not block or not state.connection then return end
     local id, direction
@@ -67,6 +97,7 @@ function M.linked_session(state, block)
             id, direction = block.recipient, "to"
         end
     elseif block.kind == "tool" then
+        id = block.session_id
         if type(block.content) == "table" then
             for _, item in ipairs(block.content) do
                 if type(item) == "table" and item.type == "session" and item.sessionId ~= state.session_id then

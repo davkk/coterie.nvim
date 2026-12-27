@@ -612,6 +612,11 @@ function M.render_lines(env)
         return text
     end
     local active_blocks = agents.group_children(state, require("acp.conversation").blocks(state))
+    if state.read_only and state.replayed and #active_blocks == 0 then
+        add_part("system", "<!-- No messages were replayed for this subagent. -->")
+        local task = state.subagent_description
+        if task and task:find "%S" then add_part("assignment", balance_markdown_fences(task)) end
+    end
     local tool_count_at = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"

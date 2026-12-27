@@ -14,6 +14,7 @@ function M.new_connection(state, controller)
     ---@field stderr string[]
     ---@field questions? table<string, table>
     ---@field harness? string
+    ---@field subagent_tool_id_path? string[]
     local conn = {
         owner_state = state,
         root_controller = controller,
