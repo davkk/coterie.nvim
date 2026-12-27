@@ -574,9 +574,7 @@ function M.render_lines(env)
             key = key,
             text = text,
             cards = cards,
-            gap = is_folded_key(key)
-                or (previous and is_folded_key(previous.key))
-                or (gap ~= false and not is_indicator(previous)),
+            gap = is_folded_key(key) or (gap ~= false and not is_indicator(previous)),
         }
     end
     local function add_message(block, text, gap)
@@ -866,8 +864,6 @@ function M.render_lines(env)
             card = false,
         }
     end
-    local tail_part = parts[#parts]
-    if tail_part and tail_part.message and tail_part.message.kind == "indicator" then tail_part.gap = false end
     return parts, pending_lines, pending_entries, queue_parts
 end
 
