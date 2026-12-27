@@ -263,3 +263,18 @@ vim.api.nvim_create_autocmd("SessionLoadPost", {
         if ok then vim.schedule(function() pcall(restore.restore) end) end
     end,
 })
+
+vim.api.nvim_create_user_command("Coterie", function(args)
+    if args.args == "inbox" then return require("acp.inbox").open() end
+    vim.notify("usage: :Coterie inbox", vim.log.levels.WARN)
+end, {
+    nargs = "?",
+    desc = "Coterie: open the inbox",
+    complete = function(lead) return vim.startswith("inbox", lead) and { "inbox" } or {} end,
+})
+
+vim.api.nvim_create_autocmd("BufReadCmd", {
+    group = vim.api.nvim_create_augroup("acp_inbox", { clear = true }),
+    pattern = "coterie://inbox",
+    callback = function(ev) require("acp.inbox").read(ev.buf) end,
+})

@@ -5294,6 +5294,7 @@ local function new_session(on_wipe, on_sessions)
         end
         if (not text or text == "") and not has_images then return nil end
         text = text or ""
+        pcall(require("acp.inbox").wake, state.session_id)
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
         ---@type Coterie.Prompt
         local item = { text = text, attachments = attachments }
