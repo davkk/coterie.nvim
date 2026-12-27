@@ -669,8 +669,6 @@ def analyze_terminal(path: Path) -> tuple[float, dict[str, float]]:
         open_i = first(lambda f: f["act"] == "idle", first(lambda f: f["act"] == "busy"))
     send_1_i = first(lambda f: f["act"] == "busy", open_i)
     reply_1_i = first(lambda f: f["act"] == "idle", send_1_i)
-    # `:Coterie diffs on` and `:Coterie diffs off` are the first two command-line bursts
-    # after the first reply; timing them there avoids depending on theme colors.
     reply_bursts = cmd_bursts(reply_1_i)
     if not reply_bursts:
         raise RuntimeError("could not locate the diff command after the first reply")
@@ -696,9 +694,6 @@ def analyze_terminal(path: Path) -> tuple[float, dict[str, float]]:
     rewind_sent_i = first(lambda f: f["act"] == "busy", edit_i)
     rewind_done_i = first(lambda f: f["act"] == "idle", rewind_sent_i)
 
-    # After the rewind: `:Coterie model`, `:Coterie effort`, `:Coterie harness`, the
-    # `/Handoff` search, then the final `:w`. The first three bursts are the
-    # model, effort, and harness commands.
     bursts = cmd_bursts(rewind_done_i + int(0.5 * fps))
     if len(bursts) < 3:
         raise RuntimeError(f"expected 3 command bursts after rewind, found {len(bursts)}")
