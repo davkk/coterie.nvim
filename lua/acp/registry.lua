@@ -1039,6 +1039,44 @@ vim.api.nvim_create_autocmd("BufEnter", {
     callback = function(ev) last = session_at(ev.buf) or last end,
 })
 
+function M.history_uri(entry)
+    if type(entry) ~= "table" then return nil end
+    if type(entry.buffer) == "string" and entry.buffer:match "^acp://%S+$" then return entry.buffer end
+    local raw = (type(entry.id) == "string" and entry.id ~= "" and entry.id)
+        or (type(entry.sessionId) == "string" and entry.sessionId ~= "" and entry.sessionId)
+        or nil
+    if not raw then return nil end
+    return "acp://" .. raw:gsub("%s+", "-")
+end
+
+local function find_history_for_uri(uri)
+    local fallback
+    for _, entry in ipairs(history.list()) do
+        if entry.buffer == uri then return entry end
+        if not fallback and M.history_uri(entry) == uri then fallback = entry end
+    end
+    return fallback
+end
+
+local function live_session_for(uri, entry)
+    for _, session in ipairs(sessions) do
+        local info = session_info(session)
+        if info then
+            if agents.buffer_name(info) == uri then return session, info end
+            if entry then
+                if entry.id and info.token == entry.id then return session, info end
+                if
+                    entry.sessionId
+                    and info.session_id == entry.sessionId
+                    and (not entry.harness or info.harness == entry.harness)
+                then
+                    return session, info
+                end
+            end
+        end
+    end
+end
+
 vim.api.nvim_create_autocmd("BufReadCmd", {
     group = "acp_sessions",
     pattern = "acp://agent/*",
@@ -1050,6 +1088,47 @@ vim.api.nvim_create_autocmd("BufReadCmd", {
         vim.bo[ev.buf].bufhidden = "wipe"
         vim.bo[ev.buf].buflisted = false
         vim.notify("ACP: this subagent transcript is no longer available", vim.log.levels.WARN)
+    end,
+})
+
+vim.api.nvim_create_autocmd("BufReadCmd", {
+    group = "acp_sessions",
+    pattern = "acp://*",
+    callback = function(ev)
+        if vim.g.SessionLoad then return end
+        local uri = vim.api.nvim_buf_get_name(ev.buf)
+        if vim.startswith(uri, "acp://agent/") then return end
+        if session_at(ev.buf) or vim.b[ev.buf].acp_session then return end
+
+        local entry = find_history_for_uri(uri)
+        local existing, existing_info = live_session_for(uri, entry)
+        if existing and existing_info and existing_info.buf and vim.api.nvim_buf_is_valid(existing_info.buf) then
+            local target = existing_info.buf
+            if target ~= ev.buf then
+                vim.bo[ev.buf].bufhidden = "wipe"
+                vim.bo[ev.buf].buflisted = false
+                vim.schedule(function()
+                    if not vim.api.nvim_buf_is_valid(target) then return end
+                    for _, win in ipairs(vim.fn.win_findbuf(ev.buf)) do
+                        if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_set_buf(win, target) end
+                    end
+                    if vim.api.nvim_buf_is_valid(ev.buf) then pcall(vim.api.nvim_buf_delete, ev.buf, { force = true }) end
+                end)
+            end
+            return
+        end
+
+        if entry then
+            if M.restore_buffer(ev.buf, entry) then return end
+            vim.bo[ev.buf].bufhidden = "wipe"
+            vim.bo[ev.buf].buflisted = false
+            vim.notify("ACP: could not restore session " .. uri, vim.log.levels.WARN)
+            return
+        end
+
+        vim.bo[ev.buf].bufhidden = "wipe"
+        vim.bo[ev.buf].buflisted = false
+        vim.notify("ACP: no recorded session for " .. uri, vim.log.levels.WARN)
     end,
 })
 

@@ -4264,6 +4264,17 @@ local function new_session(on_wipe, on_sessions)
                 add_indicator(label)
             end
             record_history()
+            local stop_reason = type(result) == "table"
+                and type(result.stopReason) == "string"
+                and result.stopReason:lower()
+                or nil
+            if err or (stop_reason ~= "cancelled" and stop_reason ~= "canceled") then
+                pcall(require("acp.inbox").wake, {
+                    id = state.token,
+                    session_id = state.session_id,
+                    harness = state.harness,
+                })
+            end
             M.schedule_render()
             flush_prompts()
         end)
@@ -5294,7 +5305,11 @@ local function new_session(on_wipe, on_sessions)
         end
         if (not text or text == "") and not has_images then return nil end
         text = text or ""
-        pcall(require("acp.inbox").wake, state.session_id)
+        pcall(require("acp.inbox").wake, {
+            id = state.token,
+            session_id = state.session_id,
+            harness = state.harness,
+        })
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
         ---@type Coterie.Prompt
         local item = { text = text, attachments = attachments }
