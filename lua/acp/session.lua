@@ -839,6 +839,11 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    function M.add_worker_link(uri)
+        close_tail_agent()
+        add_system(uri)
+    end
+
     local function apply_tool(update, scope)
         local id = update.toolCallId
         if not id then return end

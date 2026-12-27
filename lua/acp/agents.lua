@@ -17,12 +17,8 @@ local function visible_window(buf)
     return other
 end
 
--- Count windows, including the main conversation and any manual splits.
--- A hidden caller has no layout to extend.
-function M.split_target(caller)
-    local anchor = caller and visible_window(caller.buf)
-    if caller and not anchor then return end
-    local tab = anchor and api.nvim_win_get_tabpage(anchor) or api.nvim_get_current_tabpage()
+local function split_target()
+    local tab = api.nvim_get_current_tabpage()
     local count, right, col = 0, nil, -1
     for _, win in ipairs(api.nvim_tabpage_list_wins(tab)) do
         if view.normal_window(win) and vim.b[api.nvim_win_get_buf(win)].acp_session then
@@ -233,7 +229,7 @@ function M.switch(sessions, name)
             vim.cmd.edit(target.info.child_uri)
         end
     else
-        local anchor = M.split_target()
+        local anchor = split_target()
         if not anchor or not target.session.open_split { win = anchor, focus = true } then
             local command = buf and (":buffer " .. buf) or (":edit " .. target.info.child_uri)
             vim.notify("ACP: no free agent window. Use " .. command, vim.log.levels.WARN)

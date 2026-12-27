@@ -228,8 +228,6 @@ local function spawn_worker(name, harness, opts)
         controller.close()
         return nil, "Could not start the ACP worker."
     end
-    local anchor = agents.split_target(opts.caller)
-    if anchor then controller.open_split { win = anchor, focus = false } end
     local prompt = opts.prompt
     if type(prompt) == "string" and prompt ~= "" then
         if type(opts.caller_address) == "string" and opts.caller_address ~= "" then
@@ -636,18 +634,10 @@ function M.agent_tool(name, args, ctx, respond)
             caller_address = session_address(caller_info),
         })
         if not controller then return tool_result(err or "Could not launch agent.", true) end
-        local info = session_info(controller) or {}
-        local visible = info.buf and #vim.fn.win_findbuf(info.buf) > 0
-        local location = visible and "a Neovim split" or "a hidden Neovim buffer"
-        local text = ("Started %s (%s) in %s."):format(wname, harness, location)
-        if type(args.model) == "string" and args.model ~= "" then
-            text = text .. " Model requested: " .. args.model .. "."
-        end
-        if type(args.effort) == "string" and args.effort ~= "" then
-            text = text .. " Effort requested: " .. args.effort .. "."
-        end
-        if info.session_id then text = text .. " Session " .. tostring(info.session_id) .. "." end
-        return tool_result(text, false)
+        local uri = agents.buffer_name(controller.agent_info())
+        if not uri then return tool_result("Worker started without a buffer.", true) end
+        if caller_session then caller_session.add_worker_link(uri) end
+        return tool_result(uri, false)
     elseif name == "list_harnesses" then
         local lines = {}
         for _, harness in ipairs(configured_harnesses()) do
