@@ -55,6 +55,60 @@ function M.buffer_name(state)
     if state.buf and api.nvim_buf_is_valid(state.buf) then return api.nvim_buf_get_name(state.buf) end
 end
 
+---@class Coterie.WorkerLink
+---@field uri string
+---@field toolCallId? string
+---@field prompt? integer
+
+---@return Coterie.WorkerLink[]
+function M.worker_links(blocks, system_notification, new_uri)
+    local links, prompt_count, last_tool_id = {}, 0, nil
+    for _, block in ipairs(blocks) do
+        if block.kind == "user" and not system_notification(block) then
+            prompt_count, last_tool_id = prompt_count + 1, nil
+        elseif block.kind == "tool" and not block.scope then
+            last_tool_id = block.id
+        elseif block.worker_link then
+            links[#links + 1] = block.worker_link
+        end
+    end
+    if new_uri then links[#links + 1] = { uri = new_uri, toolCallId = last_tool_id, prompt = prompt_count } end
+    return links
+end
+
+---@param links Coterie.WorkerLink[]
+function M.restore_worker_links(blocks, links, system_notification)
+    if #links == 0 then return blocks end
+    local tools, prompts, system_by_text = {}, {}, {}
+    for i, block in ipairs(blocks) do
+        if block.kind == "tool" and block.id and not block.scope then
+            tools[block.id] = i
+        elseif block.kind == "user" and not system_notification(block) then
+            prompts[#prompts + 1] = i
+        elseif block.kind == "system" and block.text then
+            system_by_text[block.text] = block
+        end
+    end
+    local after = {}
+    for _, link in ipairs(links) do
+        local uri = type(link) == "table" and link.uri
+        if system_by_text[uri] then
+            system_by_text[uri].worker_link = link
+        elseif type(uri) == "string" and uri:match "^acp://%S+$" then
+            local index = tools[link.toolCallId] or prompts[link.prompt] or #blocks
+            after[index] = after[index] or {}
+            system_by_text[uri] = { kind = "system", text = uri, worker_link = link }
+            table.insert(after[index], system_by_text[uri])
+        end
+    end
+    local result = after[0] or {}
+    for i, block in ipairs(blocks) do
+        result[#result + 1] = block
+        if after[i] then vim.list_extend(result, after[i]) end
+    end
+    return result
+end
+
 function M.subagent_info(update)
     if update.sessionUpdate == "subagent_update" then return update end
     local snapshot = update.state

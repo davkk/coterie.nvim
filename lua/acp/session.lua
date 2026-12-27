@@ -839,11 +839,6 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    function M.add_worker_link(uri)
-        close_tail_agent()
-        add_system(uri)
-    end
-
     local function apply_tool(update, scope)
         local id = update.toolCallId
         if not id then return end
@@ -2841,10 +2836,20 @@ local function new_session(on_wipe, on_sessions)
         }
     end
 
-    record_history = function()
+    record_history = function(worker_links)
         local entry = history_entry()
         if not entry then return end
+        entry.workerLinks = worker_links
         return history.record(entry)
+    end
+
+    function M.add_worker_link(uri)
+        close_tail_agent()
+        local blocks = state.transcript.blocks
+        local links = agents.worker_links(blocks, system_notification, uri)
+        table.insert(blocks, { kind = "system", text = uri, worker_link = links[#links] })
+        record_history(links)
+        M.schedule_render()
     end
 
     ensure_buffer = function()
@@ -4493,8 +4498,8 @@ local function new_session(on_wipe, on_sessions)
                 table.remove(state.transcript.blocks)
                 state.conversation.label = nil
                 state.turn_seq = 0
-                record_history()
             end
+            record_history(agents.worker_links(state.transcript.blocks, system_notification))
             state.inline_edit = nil
             finish()
             local undolevels = vim.bo[state.buf].undolevels
@@ -4633,6 +4638,8 @@ local function new_session(on_wipe, on_sessions)
         elicitation().dismiss(state, "attach", { action = "decline" })
         clear_all_images()
         local thread = type(target) == "table" and target.conversation or nil
+        local worker_links
+        if type(target) == "table" then worker_links = target.workerLinks or history.legacy_worker_links(target) end
         local saved_blocks
         if thread ~= state.conversation then
             state.conversation = thread
@@ -4680,6 +4687,10 @@ local function new_session(on_wipe, on_sessions)
             elseif method == "session/resume" and #state.transcript.blocks == 0 then
                 add_system "resumed session (agent does not replay history)"
             end
+            if worker_links then
+                state.transcript.blocks =
+                    agents.restore_worker_links(state.transcript.blocks, worker_links, system_notification)
+            end
         end
 
         local function on_attach_ok(result)
@@ -4694,7 +4705,7 @@ local function new_session(on_wipe, on_sessions)
                 if thread and thread.label then state.turn_seq = 1 end
                 set_activity(nil)
                 machine().dispatch(state, "attach_ok")
-                record_history()
+                record_history(worker_links)
                 local buf = ensure_buffer()
                 local undolevels = vim.bo[buf].undolevels
                 vim.bo[buf].undolevels = -1

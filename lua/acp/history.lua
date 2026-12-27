@@ -20,6 +20,7 @@ local uv = vim.uv or vim.loop
 ---@field model? string
 ---@field effort? string
 ---@field parentAddress? string
+---@field workerLinks? Coterie.WorkerLink[]
 ---@field conversation? table
 ---@field updatedAt? number|string Epoch seconds or an ISO timestamp from the harness.
 
@@ -83,6 +84,7 @@ local function normalize(entry)
         model = text(entry.model),
         effort = text(entry.effort),
         parentAddress = text(entry.parentAddress),
+        workerLinks = type(entry.workerLinks) == "table" and entry.workerLinks or nil,
         conversation = type(entry.conversation) == "table" and entry.conversation or nil,
         updatedAt = parse_time(entry.updatedAt),
     }
@@ -152,6 +154,7 @@ local function merge_into(list, entry)
                 model = entry.model or existing.model,
                 effort = entry.effort or existing.effort,
                 parentAddress = entry.parentAddress or existing.parentAddress,
+                workerLinks = entry.workerLinks or existing.workerLinks,
                 conversation = entry.conversation or existing.conversation,
                 updatedAt = math.max(entry.updatedAt or 0, existing.updatedAt or 0),
             }
@@ -167,6 +170,19 @@ end
 function M.list()
     local entries = load()
     return entries
+end
+
+---@param entry Coterie.HistoryEntry
+function M.legacy_worker_links(entry)
+    if not entry.id or entry.name or entry.conversation then return {} end
+    local links = {}
+    for _, other in ipairs(M.list()) do
+        if other.id == entry.id and key_of(other) ~= key_of(entry) then return {} end
+        if other.parentAddress == entry.id and other.buffer then
+            table.insert(links, 1, { uri = other.buffer })
+        end
+    end
+    return links
 end
 
 --- Merge entries into the store and persist. Returns true on success;
