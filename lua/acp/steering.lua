@@ -25,9 +25,18 @@ function M.count(queue)
 end
 
 ---@param queue Coterie.Prompt[]
-function M.demote(queue)
+---@param outcome? "sent"|"queued"
+function M.demote(queue, outcome)
     for _, item in ipairs(queue or {}) do
-        if type(item) == "table" then item.steer_state = nil end
+        if type(item) == "table" then
+            local was_pending = item.steer_state ~= nil
+            item.steer_state = nil
+            if was_pending and type(item.on_steer_settled) == "function" then
+                local cb = item.on_steer_settled
+                item.on_steer_settled = nil
+                vim.schedule(function() pcall(cb, outcome or "queued") end)
+            end
+        end
     end
 end
 

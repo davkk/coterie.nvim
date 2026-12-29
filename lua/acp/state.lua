@@ -14,6 +14,8 @@ local M = {}
 ---@field attachments? Coterie.Attachment[]
 ---@field steer_state? "pending" | "inflight"
 ---@field delivered? boolean
+---@field from_agent? string
+---@field on_steer_settled? fun(outcome: "steered"|"sent"|"queued")
 
 ---@class Coterie.InlineEdit
 ---@field block? table

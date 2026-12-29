@@ -4294,19 +4294,33 @@ local function new_session(on_wipe, on_sessions)
         return open_image_preview(att)
     end
 
+    local function settle_steer_callback(item, outcome)
+        if type(item) ~= "table" or type(item.on_steer_settled) ~= "function" then return end
+        local cb = item.on_steer_settled
+        item.on_steer_settled = nil
+        vim.schedule(function() pcall(cb, outcome) end)
+    end
+
+    local function demote_steering()
+        for _, qitem in ipairs(state.prompt_queue or {}) do
+            if steering.is_pending(qitem) then settle_steer_callback(qitem, "queued") end
+        end
+        steering.demote(state.prompt_queue)
+    end
+
     M._pump_steering = function()
         if state.steer_inflight or state.rewind_pending then return end
         local front = state.prompt_queue[1]
         if not front or not steering.is_pending(front) then
-            steering.demote(state.prompt_queue)
+            demote_steering()
             return
         end
         if state.turn ~= "running" or not state.steering_supported then
-            steering.demote(state.prompt_queue)
+            demote_steering()
             return
         end
         if not transport_job() or not state.session_id then
-            steering.demote(state.prompt_queue)
+            demote_steering()
             return
         end
         if front.steer_state ~= "pending" then return end
@@ -4319,7 +4333,10 @@ local function new_session(on_wipe, on_sessions)
             -- Keep ownership of the fallback prompt if the turn ends during delivery.
             _meta = { steering = { idleBehavior = "promptRequired" } },
         }, function(err, result)
-            if state.session_id ~= session_id or state.steer_inflight ~= front then return end
+            if state.session_id ~= session_id or state.steer_inflight ~= front then
+                settle_steer_callback(front, "queued")
+                return
+            end
             state.steer_inflight = nil
             local outcome = type(result) == "table" and result.outcome or nil
             if not err and (outcome == "injected" or outcome == "startedNewTurn") then
@@ -4336,16 +4353,18 @@ local function new_session(on_wipe, on_sessions)
                 })
                 state.updated_at = os.time()
                 record_history()
+                settle_steer_callback(front, "steered")
                 -- The prompt may have finished before the steering acknowledgement.
                 state._on_change()
             else
-                steering.demote(state.prompt_queue)
+                demote_steering()
+                state._on_change()
             end
             M.schedule_render()
             if state.prompt_in_flight then
                 M._pump_steering()
             else
-                steering.demote(state.prompt_queue)
+                demote_steering()
                 flush_prompts()
             end
         end)
@@ -4364,7 +4383,6 @@ local function new_session(on_wipe, on_sessions)
         if state.status ~= "ready" or state.prompt_in_flight or state.steer_inflight then return end
         if execute_queued_rewind() then return end
         if #state.prompt_queue == 0 then return end
-        steering.demote(state.prompt_queue)
         local take = #state.prompt_queue
         -- Don't send a queued prompt between entering Insert mode and the first change.
         local editing_queue = state.inline_edit and state.inline_edit.queue_item or ui.insert_queue
@@ -4376,11 +4394,16 @@ local function new_session(on_wipe, on_sessions)
                 end
             end
         end
-        if take == 0 then return end
+        if take == 0 then
+            steering.demote(state.prompt_queue, "queued")
+            return
+        end
         local items = {}
         for _ = 1, take do
             items[#items + 1] = table.remove(state.prompt_queue, 1)
         end
+        steering.demote(items, "sent")
+        steering.demote(state.prompt_queue, "queued")
         machine().dispatch(state, "prompt_start")
         state.turn_seq = state.turn_seq + 1
         state.transcript.tools = {}
@@ -5445,7 +5468,7 @@ local function new_session(on_wipe, on_sessions)
 
     ---@param text string?
     ---@param attachments? Coterie.Attachment[]
-    ---@param opts? { steer?: boolean }
+    ---@param opts? { steer?: boolean, from_agent?: string, on_steer_settled?: fun(outcome: "steered"|"sent"|"queued") }
     ---@return Coterie.Prompt? item Nil when the session cannot accept the message.
     function M.submit_message(text, attachments, opts)
         if state.switching then
@@ -5482,7 +5505,12 @@ local function new_session(on_wipe, on_sessions)
         })
         if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
         ---@type Coterie.Prompt
-        local item = { text = text, attachments = attachments }
+        local item = {
+            text = text,
+            attachments = attachments,
+            from_agent = opts and opts.from_agent or nil,
+            on_steer_settled = opts and opts.on_steer_settled or nil,
+        }
         -- Only agent RPC opts into steering. Never bypass a queued draft.
         local steer = opts
             and opts.steer
@@ -5494,10 +5522,58 @@ local function new_session(on_wipe, on_sessions)
         if steer then
             M._pump_steering()
         else
+            item.on_steer_settled = nil
             flush_prompts()
         end
-        if #state.prompt_queue > 0 then M.schedule_render() end
+        if #state.prompt_queue > 0 then
+            M.schedule_render()
+            if item.from_agent then state._on_change() end
+        end
         return item
+    end
+
+    local function drainable_peer_item(item)
+        if type(item) ~= "table" or not item.from_agent or item.steer_state == "inflight" then return false end
+        local editing_queue = (state.inline_edit and state.inline_edit.queue_item) or ui.insert_queue
+        if editing_queue and editing_queue == item then return false end
+        return true
+    end
+
+    function M.has_peer_messages()
+        for _, item in ipairs(state.prompt_queue or {}) do
+            if drainable_peer_item(item) then return true end
+        end
+        return false
+    end
+
+    function M.drain_peer_messages()
+        local drained = {}
+        local kept = {}
+        for _, item in ipairs(state.prompt_queue or {}) do
+            if drainable_peer_item(item) then
+                settle_steer_callback(item, "steered")
+                item.steer_state = nil
+                item.delivered = true
+                drained[#drained + 1] = { from = item.from_agent, text = item.text or "" }
+                close_tail_agent()
+                table.insert(state.transcript.blocks, {
+                    kind = "user",
+                    text = item.text or "",
+                    attachments = item.attachments,
+                    local_prompt = true,
+                })
+            else
+                kept[#kept + 1] = item
+            end
+        end
+        if #drained > 0 then
+            state.prompt_queue = kept
+            state.updated_at = os.time()
+            record_history()
+            M.schedule_render()
+            state._on_change()
+        end
+        return drained
     end
 
     function M.ask(text, attachments) return M.submit_message(text, attachments) ~= nil end
