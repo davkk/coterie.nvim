@@ -173,13 +173,27 @@ function M.list()
 end
 
 ---@param entry Coterie.HistoryEntry
-function M.legacy_worker_links(entry)
+---@return Coterie.WorkerLink[]
+function M.worker_links(entry)
+    if entry.workerLinks then
+        local missing = {}
+        for _, link in ipairs(entry.workerLinks) do
+            if type(link) == "table" and link.uri and not link.name then missing[link.uri] = link end
+        end
+        if next(missing) then
+            for _, other in ipairs(M.list()) do
+                local link = missing[other.buffer]
+                if link and other.name then link.name = other.name end
+            end
+        end
+        return entry.workerLinks
+    end
     if not entry.id or entry.name or entry.conversation then return {} end
     local links = {}
     for _, other in ipairs(M.list()) do
         if other.id == entry.id and key_of(other) ~= key_of(entry) then return {} end
         if other.parentAddress == entry.id and other.buffer then
-            table.insert(links, 1, { uri = other.buffer })
+            table.insert(links, 1, { uri = other.buffer, name = other.name })
         end
     end
     return links

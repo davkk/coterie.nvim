@@ -64,63 +64,107 @@ end
 ---@field toolCallId? string
 ---@field prompt? integer
 
----@param new_link? string|Coterie.WorkerLink
----@return Coterie.WorkerLink[]
-function M.worker_links(blocks, system_notification, new_link)
-    local links, prompt_count, last_tool_id = {}, 0, nil
-    for _, block in ipairs(blocks) do
-        if block.kind == "user" and not system_notification(block) then
-            prompt_count, last_tool_id = prompt_count + 1, nil
-        elseif block.kind == "tool" and not block.scope then
-            last_tool_id = block.id
-        elseif block.worker_link then
-            links[#links + 1] = block.worker_link
+local function launch_command(block)
+    local raw = block.rawInput
+    local command = type(raw) == "table" and (raw.command or raw.cmd) or raw
+    if type(command) == "table" and vim.islist(command) then
+        command = table.concat(vim.tbl_map(tostring, command), " ")
+    end
+    if type(command) ~= "string" then command = block.title end
+    if type(command) ~= "string" or not command:find("launch_agent_ui", 1, true) then return end
+    command = command:gsub("\\(['\"])", "%1")
+    if
+        command == "launch_agent_ui"
+        or command:find("%f[%w_]launch_agent_ui%s*[({]")
+        or command:find("['\"]launch_agent_ui['\"]%s*,")
+    then
+        return command
+    end
+end
+
+local function contains_uri(value, pattern)
+    if type(value) == "string" then return value:find(pattern) ~= nil end
+    if type(value) == "table" then
+        for _, part in pairs(value) do
+            if contains_uri(part, pattern) then return true end
         end
     end
-    if type(new_link) == "string" and new_link ~= "" then
-        links[#links + 1] = { uri = new_link, toolCallId = last_tool_id, prompt = prompt_count }
-    elseif type(new_link) == "table" and type(new_link.uri) == "string" and new_link.uri ~= "" then
-        links[#links + 1] = {
-            uri = new_link.uri,
-            name = new_link.name,
-            harness = new_link.harness,
-            model = new_link.model,
-            effort = new_link.effort,
-            toolCallId = last_tool_id,
-            prompt = prompt_count,
-        }
+    return false
+end
+
+local function worker_tool(launches, link)
+    local returned, named
+    local uri = vim.pesc(link.uri) .. "%f[^%w_.%-]"
+    local name = type(link.name) == "string" and "%f[%w_]name%s*=%s*['\"]" .. vim.pesc(link.name) .. "['\"]"
+    for _, launch in ipairs(launches) do
+        local block = launch.block
+        if contains_uri(block.rawOutput, uri) or contains_uri(block.content, uri) then
+            if returned then return end
+            returned = launch
+        end
+        if name and (not link.prompt or link.prompt == launch.prompt) and launch.command:find(name) then
+            if named == nil then
+                named = launch
+            else
+                named = false
+            end
+        end
+    end
+    return returned or named
+end
+
+---@return Coterie.WorkerLink[]
+function M.worker_links(blocks)
+    local links = {}
+    for _, block in ipairs(blocks) do
+        if block.worker_link then links[#links + 1] = block.worker_link end
     end
     return links
 end
 
 ---@param links Coterie.WorkerLink[]
-function M.restore_worker_links(blocks, links, system_notification)
+---@param live? boolean
+function M.restore_worker_links(blocks, links, system_notification, live)
     if #links == 0 then return blocks end
-    local tools, prompts, system_by_text = {}, {}, {}
+    local tools, prompts, system_by_text, launches = {}, {}, {}, {}
     for i, block in ipairs(blocks) do
         if block.kind == "tool" and block.id and not block.scope then
             tools[block.id] = i
+            local command = launch_command(block)
+            if command then
+                launches[#launches + 1] = { block = block, index = i, prompt = #prompts, command = command }
+            end
         elseif block.kind == "user" and not system_notification(block) then
             prompts[#prompts + 1] = i
         elseif block.kind == "system" and block.text then
             system_by_text[block.text] = block
         end
     end
-    local after = {}
+    local after, moved = {}, {}
     for _, link in ipairs(links) do
         local uri = type(link) == "table" and link.uri
-        if system_by_text[uri] then
-            system_by_text[uri].worker_link = link
-        elseif type(uri) == "string" and uri:match "^acp://%S+$" then
-            local index = tools[link.toolCallId] or prompts[link.prompt] or #blocks
-            after[index] = after[index] or {}
-            system_by_text[uri] = { kind = "system", text = uri, worker_link = link }
-            table.insert(after[index], system_by_text[uri])
+        if type(uri) == "string" and uri:match "^acp://%S+$" then
+            local existing = system_by_text[uri]
+            if live and not existing then link.prompt = #prompts end
+            local launch = worker_tool(launches, link)
+            if launch then link.toolCallId, link.prompt = launch.block.id, launch.prompt end
+            local block = existing or { kind = "system", text = uri }
+            block.worker_link = link
+            system_by_text[uri] = block
+            if not moved[block] and (launch or not existing) then
+                local index = launch and launch.index
+                    or tools[link.toolCallId]
+                    or (not live and prompts[link.prompt])
+                    or #blocks
+                after[index] = after[index] or {}
+                table.insert(after[index], block)
+                moved[block] = true
+            end
         end
     end
     local result = after[0] or {}
     for i, block in ipairs(blocks) do
-        result[#result + 1] = block
+        if not moved[block] then result[#result + 1] = block end
         if after[i] then vim.list_extend(result, after[i]) end
     end
     return result

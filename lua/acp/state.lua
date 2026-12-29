@@ -59,6 +59,7 @@ end
 ---@field background_tasks table<table, boolean>
 ---@field async_tasks table<string, table>
 ---@field turn_prompt? table
+---@field pending_worker_links? Coterie.WorkerLink[]
 
 -- Indexes and cursors reference live blocks. Replace them together, leaving
 -- archived segments, the draft and the session identity alone.

@@ -2943,13 +2943,13 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.add_worker_link(link_or_uri)
-        close_tail_agent()
-        local blocks = state.transcript.blocks
-        local links = agents.worker_links(blocks, H.system_notification, link_or_uri)
-        local link = links[#links]
-        if not link then return end
-        table.insert(blocks, { kind = "system", text = link.uri, worker_link = link })
-        record_history(links)
+        local link = type(link_or_uri) == "string" and { uri = link_or_uri } or link_or_uri
+        local transcript = state.transcript
+        local links = transcript.pending_worker_links or {}
+        links[#links + 1] = link
+        if state.prompt_in_flight then transcript.pending_worker_links = links end
+        transcript.blocks = agents.restore_worker_links(transcript.blocks, links, H.system_notification, true)
+        record_history(agents.worker_links(transcript.blocks))
         M.schedule_render()
     end
 
@@ -2968,7 +2968,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if changed then
-            record_history(agents.worker_links(state.transcript.blocks, H.system_notification))
+            record_history(agents.worker_links(state.transcript.blocks))
             M.schedule_render()
         end
     end
@@ -4451,7 +4451,14 @@ local function new_session(on_wipe, on_sessions)
                 end
                 add_indicator(label)
             end
-            record_history()
+            -- The RPC can arrive before ACP reports the launch command or its output.
+            local transcript = state.transcript
+            local links = transcript.pending_worker_links
+            if links then
+                transcript.pending_worker_links = nil
+                transcript.blocks = agents.restore_worker_links(transcript.blocks, links, H.system_notification, true)
+            end
+            record_history(links and agents.worker_links(transcript.blocks))
             local stop_reason = type(result) == "table"
                 and type(result.stopReason) == "string"
                 and result.stopReason:lower()
@@ -4672,7 +4679,7 @@ local function new_session(on_wipe, on_sessions)
                 state.conversation.label = nil
                 state.turn_seq = 0
             end
-            record_history(agents.worker_links(state.transcript.blocks, H.system_notification))
+            record_history(agents.worker_links(state.transcript.blocks))
             state.inline_edit = nil
             finish()
             local undolevels = vim.bo[state.buf].undolevels
@@ -4812,7 +4819,7 @@ local function new_session(on_wipe, on_sessions)
         clear_all_images()
         local thread = type(target) == "table" and target.conversation or nil
         local worker_links
-        if type(target) == "table" then worker_links = target.workerLinks or history.legacy_worker_links(target) end
+        if type(target) == "table" then worker_links = history.worker_links(target) end
         local saved_blocks
         if thread ~= state.conversation then
             state.conversation = thread
