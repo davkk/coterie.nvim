@@ -2,7 +2,7 @@ local agents = require "acp.agents"
 local config = require "acp.config"
 local events = require "acp.events"
 local history = require "acp.history"
-local registry = require "acp.registry"
+local function registry() return require "acp.registry" end
 
 local api = vim.api
 local uv = vim.uv or vim.loop
@@ -230,7 +230,7 @@ local function collect_threads(root)
         if item.session_id then by_sid[(item.harness or "") .. "\0" .. item.session_id] = item end
     end
 
-    for _, session in ipairs(registry.all_sessions()) do
+    for _, session in ipairs(registry().all_sessions()) do
         local info = session.info()
         local status = agents.status(info)
         local open = info.status ~= "dead" or info.exit_failed
@@ -264,7 +264,7 @@ local function collect_threads(root)
             local rec_root = project_root(record.cwd)
             local sid_key = (record.harness or "") .. "\0" .. record.sessionId
             local key = canonical_key(record.id, record.harness, record.sessionId)
-            local uri = registry.history_uri(record)
+            local uri = registry().history_uri(record)
             local live = (key and by_key[key]) or by_sid[sid_key] or (uri and by_uri[uri])
             if live then
                 live.record = live.record or record
@@ -634,6 +634,7 @@ function M.read(buf)
     vim.bo[buf].buftype = "acwrite"
     vim.bo[buf].bufhidden = "hide"
     vim.bo[buf].swapfile = false
+    vim.bo[buf].undofile = false
     vim.bo[buf].filetype = "coterie-inbox"
     vim.bo[buf].syntax = "coterie-inbox"
 
@@ -676,7 +677,12 @@ end
 
 function M.open()
     local ok, err = pcall(vim.cmd.edit, M.name)
-    if not ok then vim.notify("Coterie: " .. tostring(err), vim.log.levels.ERROR) end
+    if not ok then
+        vim.notify("Coterie: " .. tostring(err), vim.log.levels.ERROR)
+        return
+    end
+    local buf = api.nvim_get_current_buf()
+    if api.nvim_buf_get_name(buf) == M.name and not snapshots[buf] then M.read(buf) end
 end
 
 return M

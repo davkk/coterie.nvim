@@ -37,20 +37,58 @@ local function empty_placeholder(buf, name)
         or (vim.api.nvim_buf_line_count(buf) == 1 and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "")
 end
 
+function M.prepare_session_write()
+    local cleared = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if
+            vim.api.nvim_buf_is_valid(buf)
+            and vim.api.nvim_buf_get_name(buf) == "coterie://inbox"
+            and vim.bo[buf].buftype == "acwrite"
+            and not vim.bo[buf].modified
+        then
+            vim.bo[buf].buftype = ""
+            cleared[#cleared + 1] = buf
+        end
+    end
+    if #cleared > 0 then
+        vim.schedule(function()
+            for _, buf in ipairs(cleared) do
+                if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == "" then
+                    vim.bo[buf].buftype = "acwrite"
+                end
+            end
+        end)
+    end
+end
+
+function M.restore_inbox()
+    local inbox
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if
+            vim.api.nvim_buf_is_valid(buf)
+            and vim.api.nvim_buf_get_name(buf) == "coterie://inbox"
+            and (vim.api.nvim_buf_is_loaded(buf) or #vim.fn.win_findbuf(buf) > 0)
+        then
+            inbox = inbox or require "acp.inbox"
+            inbox.read(buf)
+        end
+    end
+end
+
 function M.restore()
     if restoring then return false end
     restoring = true
     local ok, err = pcall(function()
         local entries = entries_by_buffer()
-        if next(entries) == nil then return end
-        local registry = require "acp.registry"
         local current_buf = vim.api.nvim_get_current_buf()
         local focused_session
+        local registry
         for _, buf in ipairs(vim.api.nvim_list_bufs()) do
             if vim.api.nvim_buf_is_valid(buf) then
                 local name = vim.api.nvim_buf_get_name(buf)
                 local entry = vim.startswith(name, "acp://") and entries[name] or nil
                 if entry then
+                    registry = registry or require "acp.registry"
                     local session = registry.restore_buffer(buf, entry)
                     if session and buf == current_buf then focused_session = session end
                 elseif empty_placeholder(buf, name) then
@@ -58,6 +96,7 @@ function M.restore()
                 end
             end
         end
+        M.restore_inbox()
         if focused_session then pcall(focused_session.focus, true) end
     end)
     restoring = false

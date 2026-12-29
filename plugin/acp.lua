@@ -245,7 +245,10 @@ vim.api.nvim_create_autocmd("SessionWritePre", {
     group = restore_group,
     callback = function()
         local ok, restore = pcall(require, "acp.restore")
-        if ok then pcall(restore.refresh_history) end
+        if ok then
+            pcall(restore.refresh_history)
+            pcall(restore.prepare_session_write)
+        end
         local qok, elic = pcall(require, "acp.elicitation")
         if qok then pcall(elic.dismiss_all, "session_write") end
     end,
@@ -262,14 +265,24 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 vim.api.nvim_create_autocmd("SessionLoadPost", {
     group = restore_group,
     callback = function()
-        if vim.v.startreason ~= "restart" then return end
         local ok, restore = pcall(require, "acp.restore")
-        if ok then vim.schedule(function() pcall(restore.restore) end) end
+        if not ok then return end
+        if vim.v.startreason == "restart" then
+            vim.schedule(function() pcall(restore.restore) end)
+        else
+            vim.schedule(function() pcall(restore.restore_inbox) end)
+        end
     end,
 })
 
 vim.api.nvim_create_autocmd("BufReadCmd", {
     group = vim.api.nvim_create_augroup("acp_inbox", { clear = true }),
     pattern = "coterie://inbox",
-    callback = function(ev) require("acp.inbox").read(ev.buf) end,
+    callback = function(ev)
+        if vim.g.SessionLoad then
+            vim.bo[ev.buf].swapfile = false
+            return
+        end
+        require("acp.inbox").read(ev.buf)
+    end,
 })
