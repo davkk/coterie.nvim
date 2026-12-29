@@ -14,7 +14,6 @@ local function winbar() return require "acp.winbar" end
 
 local function machine() return require "acp.machine" end
 local function render() return require "acp.render" end
-local function comment_safe(text) return render().comment_safe(text) end
 local function buffer_view() return require "acp.view" end
 local function transport() return require "acp.transport" end
 local function rpc() return require "acp_rpc" end
@@ -2025,13 +2024,88 @@ local function new_session(on_wipe, on_sessions)
         local buf = state.buf
         if not buf or not block or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode(1):match "^[iR]" then return end
         if ui.render_dirty then M.render() end
-        local field = record.doc.fields[1]
-        local offset = field and block.answer_rows[field.key] or 1
-        local row = math.max(1, math.min(vim.api.nvim_buf_line_count(buf), (block.first or 0) + offset))
+        local fields = record.doc.fields or {}
+        local field
+        for _, f in ipairs(fields) do
+            if f.required then
+                local answered = false
+                local off = block.answer_rows and block.answer_rows[f.key]
+                if off and block.first then
+                    if f.options and #f.options > 0 then
+                        local start_row = block.first + off
+                        local end_row = start_row + #f.options - 1
+                        local opt_lines = vim.api.nvim_buf_get_lines(buf, start_row - 1, end_row, false)
+                        for _, opt_line in ipairs(opt_lines) do
+                            if opt_line:match "^%s*-%s+%[[xX]%]" then
+                                answered = true
+                                break
+                            end
+                        end
+                    else
+                        local r = block.first + off
+                        local l = vim.api.nvim_buf_get_lines(buf, r - 1, r, false)[1] or ""
+                        local ans = l:match "^%s*Answer[^:]*:%s*(.*)$"
+                        if ans and vim.trim(ans) ~= "" then answered = true end
+                    end
+                end
+                if not answered then
+                    field = f
+                    break
+                end
+            end
+        end
+        field = field or fields[1]
+        local offset = field and block.answer_rows and block.answer_rows[field.key] or 1
+        local total_lines = vim.api.nvim_buf_line_count(buf)
+        local row = math.max(1, math.min(total_lines, (block.first or 0) + offset))
         local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
-        vim.api.nvim_win_set_cursor(0, { row, field and field.options and 3 or #line })
+        local col = field and field.options and math.min(3, math.max(0, #line - 1)) or #line
+        pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
         ui.normal_cursor_row = row
         sync_editability(buf)
+
+        if block.first and block.last then
+            local header_lines = 0
+            if type(block.header) == "string" and block.header ~= "" then
+                header_lines = #vim.split(block.header, "\n", { plain = true }) + 1
+            end
+            local form_top = math.max(1, block.first + 1 - header_lines)
+            local form_bot = math.min(total_lines, block.last)
+            local win_h = vim.api.nvim_win_get_height(0)
+            local cur_top = vim.fn.line "w0"
+            local cur_bot = vim.fn.line "w$"
+            local form_h = form_bot - form_top + 1
+            local function field_header_top()
+                local field_idx = 1
+                for i, f in ipairs(fields) do
+                    if f == field then
+                        field_idx = i
+                        break
+                    end
+                end
+                if field_idx == 1 then return form_top end
+                local field_top = math.max(form_top, row - 2)
+                local block_lines = vim.api.nvim_buf_get_lines(buf, block.first, block.last, false)
+                local pat = "^" .. field_idx .. "%.%s"
+                for i, bl in ipairs(block_lines) do
+                    if bl:match(pat) then
+                        field_top = block.first + i
+                        break
+                    end
+                end
+                return field_top
+            end
+            if form_h <= win_h then
+                if form_top < cur_top or form_bot > cur_bot then
+                    pcall(vim.fn.winrestview, { topline = math.max(1, form_top) })
+                    if vim.fn.line "w$" < row then
+                        pcall(vim.fn.winrestview, { topline = math.max(1, field_header_top()) })
+                    end
+                end
+            else
+                pcall(vim.fn.winrestview, { topline = math.max(1, field_header_top()) })
+            end
+        end
     end
 
     local function handle_server_request(msg, connection)
@@ -2064,18 +2138,13 @@ local function new_session(on_wipe, on_sessions)
                     end,
                     show_ui = function(record)
                         local ctx = record.context or {}
-                        local count = #record.doc.fields
-                        local label = count > 1 and (count .. " questions") or "Question"
-                        if ctx.identity and ctx.identity ~= "" then label = label .. " · " .. ctx.identity end
-                        if ctx.message and ctx.message ~= "" then
-                            label = label .. " · " .. H.one_line(ctx.message, 200)
-                        end
+                        local header = type(ctx.message) == "string" and vim.trim(ctx.message) or ""
                         local lines = vim.deepcopy(record.rendered and record.rendered.lines or { "" })
                         if #lines == 0 then lines = { "" } end
                         local block = {
                             kind = "question",
                             record = record,
-                            header = "<!-- " .. comment_safe(label) .. " -->",
+                            header = header,
                             lines = lines,
                             answer_rows = record.rendered and record.rendered.answer_rows or {},
                         }
@@ -2600,8 +2669,7 @@ local function new_session(on_wipe, on_sessions)
             local first = errors[1]
             local buf = state.buf
             if
-                not saved_view
-                and first
+                first
                 and buf
                 and vim.api.nvim_buf_is_valid(buf)
                 and vim.api.nvim_get_current_buf() == buf
@@ -2611,7 +2679,8 @@ local function new_session(on_wipe, on_sessions)
                 local count = vim.api.nvim_buf_line_count(buf)
                 row = math.max(1, math.min(count, row))
                 local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
-                pcall(vim.api.nvim_win_set_cursor, 0, { row, #line })
+                local col = line:match "^%s*-%s+%[" and math.min(3, math.max(0, #line - 1)) or #line
+                pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
                 ui.normal_cursor_row = row
                 sync_editability(buf)
             end
@@ -3055,6 +3124,10 @@ local function new_session(on_wipe, on_sessions)
             end, vim.tbl_extend("force", expr, { desc = "acp: remove pending or queued image" }))
         end
         vim.keymap.set({ "n", "i" }, "<C-c>", function()
+            if ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
+                close_preview()
+                return
+            end
             local question_mgr = state._question_manager
             local active_question = question_mgr and question_mgr.active
             local editing_question = state.inline_edit
@@ -3068,7 +3141,7 @@ local function new_session(on_wipe, on_sessions)
                 M.cancel()
             end
             if vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
-        end, vim.tbl_extend("force", opts, { desc = "acp: leave edit/question mode or interrupt turn" }))
+        end, vim.tbl_extend("force", opts, { desc = "acp: close preview, leave edit/question mode, or interrupt turn" }))
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning)", function() M.cycle_reasoning(1) end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning-prev)", function() M.cycle_reasoning(-1) end, opts)
         vim.keymap.set("n", "<Plug>(acp-pick-reasoning)", function() M.set_reasoning() end, opts)
@@ -3345,7 +3418,10 @@ local function new_session(on_wipe, on_sessions)
         local row = ui.separator and ui.separator.first
         if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
         local text
-        if ui.activity_timer and not state.loading then text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1] end
+        local active_question = state._question_manager and state._question_manager.active
+        if ui.activity_timer and not state.loading and not active_question then
+            text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1]
+        end
         if text then
             vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
                 virt_text = { { text, "AcpHint" } },
@@ -3547,6 +3623,23 @@ local function new_session(on_wipe, on_sessions)
         if saved_view and vim.api.nvim_get_current_buf() == buf then
             ui.focus_draft_after_render = nil
             vim.fn.winrestview(saved_view)
+        end
+        if not streaming and ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
+            local p = ui.preview
+            local stale = false
+            if p.block and p.anchor then
+                local range = regions.at(state, p.anchor[1])
+                if not range or range.target ~= p.block then stale = true end
+            end
+            if not stale and p.anchor then
+                local cur_line = vim.api.nvim_buf_get_lines(buf, p.anchor[1] - 1, p.anchor[1], false)[1]
+                if cur_line ~= p.anchor_line then stale = true end
+                if not stale and p.anchor_screen_row and p.source_win and vim.api.nvim_win_is_valid(p.source_win) then
+                    local sp = vim.fn.screenpos(p.source_win, p.anchor[1], p.anchor[2] + 1)
+                    if not sp or sp.row ~= p.anchor_screen_row then stale = true end
+                end
+            end
+            if stale then close_preview() end
         end
         sync_editability(buf)
         update_input_decorations()
@@ -3866,16 +3959,24 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function register_preview(win, buf, src_win, meta)
-        local anchor
+        local anchor, anchor_line, anchor_screen_row
         if src_win and vim.api.nvim_win_is_valid(src_win) then
             local ok, cur = pcall(vim.api.nvim_win_get_cursor, src_win)
-            if ok then anchor = { cur[1], cur[2] } end
+            if ok then
+                anchor = { cur[1], cur[2] }
+                local src_buf = vim.api.nvim_win_get_buf(src_win)
+                anchor_line = vim.api.nvim_buf_get_lines(src_buf, cur[1] - 1, cur[1], false)[1]
+                local sp = vim.fn.screenpos(src_win, cur[1], cur[2] + 1)
+                anchor_screen_row = sp and sp.row or nil
+            end
         end
         ui.preview = {
             win = win,
             buf = buf,
             source_win = src_win,
             anchor = anchor,
+            anchor_line = anchor_line,
+            anchor_screen_row = anchor_screen_row,
             block = meta and meta.block or nil,
         }
         local popts = { buffer = buf, nowait = true, silent = true }
@@ -6348,6 +6449,9 @@ local function new_session(on_wipe, on_sessions)
                                     keep = false
                                 else
                                     preview.anchor = { cur[1], cur[2] }
+                                    preview.anchor_line = vim.api.nvim_buf_get_lines(buf, cur[1] - 1, cur[1], false)[1]
+                                    local sp = vim.fn.screenpos(0, cur[1], cur[2] + 1)
+                                    preview.anchor_screen_row = sp and sp.row or nil
                                 end
                             end
                         elseif preview.anchor then

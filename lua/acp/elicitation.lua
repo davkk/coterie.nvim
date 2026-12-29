@@ -349,7 +349,22 @@ function M.normalize(params)
         end
         keys[#keys + 1] = key
     end
-    table.sort(keys, natural_less)
+    local order = schema.propertyOrder or schema.propertiesOrder
+    if type(order) == "table" and vim.islist(order) then
+        local order_map = {}
+        for idx, k in ipairs(order) do
+            if type(k) == "string" and not order_map[k] then order_map[k] = idx end
+        end
+        table.sort(keys, function(a, b)
+            local ia, ib = order_map[a], order_map[b]
+            if ia and ib then return ia < ib end
+            if ia then return true end
+            if ib then return false end
+            return natural_less(a, b)
+        end)
+    else
+        table.sort(keys, natural_less)
+    end
     local fields, skipped = {}, {}
     for _, key in ipairs(keys) do
         local required = required_set[key] == true

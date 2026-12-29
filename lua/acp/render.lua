@@ -691,8 +691,9 @@ function M.render_lines(env)
         if #tool_run == 0 then return end
         local hidden = #tool_run - visible_count
         if hidden > 0 then
+            local folded = visible_count > 0 and vim.list_slice(tool_run, 1, hidden) or tool_run
             tool_count_at[tool_run[1]] = {
-                text = tool_run_summary(tool_run),
+                text = tool_run_summary(folded),
                 hidden = hidden,
             }
         end
@@ -738,8 +739,9 @@ function M.render_lines(env)
             local editing = state.inline_edit and state.inline_edit.block == block
             local qlines = editing and state.inline_edit.lines or block.lines or { "" }
             if #qlines == 0 then qlines = { "" } end
-            add_part({ kind = "question_header", block = block }, block.header or "<!-- Question -->")
-            add_part(block, table.concat(qlines, "\n"), nil, false)
+            local has_header = type(block.header) == "string" and block.header ~= ""
+            if has_header then add_part({ kind = "question_header", block = block }, block.header) end
+            add_part(block, table.concat(qlines, "\n"))
             prev_tool = false
         elseif block.kind == "question_result" then
             local gap = block.text:find("\n", 1, true) and "\n" or " "
