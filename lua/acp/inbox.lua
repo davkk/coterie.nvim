@@ -277,10 +277,11 @@ local function collect_threads(root)
         local info = session.info()
         local status = agents.status(info)
         local open = info.status ~= "dead" or info.exit_failed
-        local blank = not info.read_only and not info.name and session.is_empty() and status == "idle"
+        local child = info.read_only or info.parent_token or info.parent_address
+        local blank = not child and not info.name and status == "idle" and session.is_empty()
         local uri = agents.buffer_name(info)
         local key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil)
-        if open and blank then
+        if child or (open and blank) then
             if key then skipped_keys[key] = true end
             if type(uri) == "string" and uri ~= "" then skipped_uris[uri] = true end
             if info.session_id then skipped_sids[(info.harness or "") .. "\0" .. info.session_id] = true end
@@ -296,7 +297,6 @@ local function collect_threads(root)
                 status = sign_kind(status),
                 live = true,
                 replayed = info.replayed == true,
-                read_only = info.read_only == true,
                 updated = info.updated_at or os.time(),
                 session = session,
             }
@@ -307,7 +307,7 @@ local function collect_threads(root)
     end
 
     for _, record in ipairs(records) do
-        if not replaced[record.sessionId] then
+        if not record.parentAddress and not replaced[record.sessionId] then
             local rec_root = project_root(record.cwd)
             local sid_key = (record.harness or "") .. "\0" .. record.sessionId
             local key = canonical_key(record.id, record.harness, record.sessionId)
@@ -334,7 +334,6 @@ local function collect_threads(root)
                     status = "idle",
                     live = false,
                     replayed = false,
-                    read_only = false,
                     updated = record.updatedAt or 0,
                     record = record,
                 }
