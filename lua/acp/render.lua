@@ -42,7 +42,22 @@ function M.message_preview(block, system_notification)
         if value and value ~= vim.NIL and value ~= "" then fields[#fields + 1] = label .. ": " .. tostring(value) end
     end
     if block.scope then field("Session", block.scope:gsub("^session:", "")) end
-    if block.kind == "user" then
+    if block.worker_link then
+        title = "Worker link"
+        local link = block.worker_link
+        local function clean(value)
+            if type(value) ~= "string" then return nil end
+            value = vim.trim((value:gsub("[%[%]\r\n]+", " ")))
+            if value == "" then return nil end
+            return value
+        end
+        field("Name", clean(link.name))
+        field("Harness", clean(link.harness))
+        field("Model", clean(link.model))
+        field("Effort", clean(link.effort))
+        field("URI", link.uri or block.text)
+        body = ""
+    elseif block.kind == "user" then
         title = "System notification"
         body = system_notification(block, true) or ""
     elseif block.kind == "subagent" then
@@ -791,6 +806,25 @@ function M.render_lines(env)
             else
                 add_message(block, label, false)
             end
+            prev_tool = false
+        elseif block.worker_link then
+            local link = block.worker_link
+            local function clean(value)
+                if type(value) ~= "string" then return nil end
+                value = vim.trim((value:gsub("[%[%]\r\n]+", " ")))
+                if value == "" then return nil end
+                return value
+            end
+            local label_parts = { "Worker" }
+            for _, field in ipairs { "name", "harness", "model", "effort" } do
+                local value = clean(link[field])
+                if value then label_parts[#label_parts + 1] = value end
+            end
+            local uri = link.uri or block.text or ""
+            local line = ("[%s](%s)"):format(table.concat(label_parts, " · "), uri)
+            local previous = parts[#parts] and parts[#parts].message
+            local previous_is_worker = previous and previous.worker_link ~= nil
+            add_message(block, line, not previous_is_worker)
             prev_tool = false
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"

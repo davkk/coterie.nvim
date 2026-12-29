@@ -2942,13 +2942,35 @@ local function new_session(on_wipe, on_sessions)
         return history.record(entry)
     end
 
-    function M.add_worker_link(uri)
+    function M.add_worker_link(link_or_uri)
         close_tail_agent()
         local blocks = state.transcript.blocks
-        local links = agents.worker_links(blocks, H.system_notification, uri)
-        table.insert(blocks, { kind = "system", text = uri, worker_link = links[#links] })
+        local links = agents.worker_links(blocks, H.system_notification, link_or_uri)
+        local link = links[#links]
+        if not link then return end
+        table.insert(blocks, { kind = "system", text = link.uri, worker_link = link })
         record_history(links)
         M.schedule_render()
+    end
+
+    function M.update_worker_link(uri, patch)
+        if type(uri) ~= "string" or uri == "" or type(patch) ~= "table" then return end
+        local changed = false
+        for _, block in ipairs(state.transcript.blocks) do
+            if block.worker_link and block.worker_link.uri == uri then
+                for _, key in ipairs { "name", "harness", "model", "effort" } do
+                    local value = patch[key]
+                    if type(value) == "string" and value ~= "" and block.worker_link[key] ~= value then
+                        block.worker_link[key] = value
+                        changed = true
+                    end
+                end
+            end
+        end
+        if changed then
+            record_history(agents.worker_links(state.transcript.blocks, H.system_notification))
+            M.schedule_render()
+        end
     end
 
     ensure_buffer = function()
@@ -3359,14 +3381,29 @@ local function new_session(on_wipe, on_sessions)
         end, 30)
     end
 
+    local function custom_inbox_title()
+        local ok, inbox = pcall(require, "acp.inbox")
+        if not ok or type(inbox) ~= "table" or type(inbox.custom_title) ~= "function" then return nil end
+        return inbox.custom_title {
+            id = state.token,
+            harness = state.harness,
+            session_id = state.session_id,
+        }
+    end
+
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
         local info = M.agent_info()
         local model = H.option_label(model_option())
+        local agent_name = not state.read_only and state.name or nil
+        local title = custom_inbox_title() or state.session_title
+        if title and agent_name and title == agent_name then title = nil end
         return {
             activity = agents.status(info),
-            agent_name = not state.read_only and state.name or nil,
+            turn = state.turn,
+            agent_name = agent_name,
+            title = title,
             agent_count = ui.agent_count,
             agent_alert = ui.agent_alert,
             queued = queued,
@@ -3438,6 +3475,10 @@ local function new_session(on_wipe, on_sessions)
                 if opts.winbar ~= rendered then opts.winbar = rendered end
             end
         end
+    end
+
+    function M.sync_winbar()
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
     end
 
     function M.set_agent_summary(count, alert)
@@ -5939,6 +5980,16 @@ local function new_session(on_wipe, on_sessions)
 
     function M.config_choices() return config_choices() end
 
+    local function first_user_prompt()
+        for _, block in ipairs(state.transcript.blocks) do
+            if block.kind == "user" and not H.system_notification(block) then
+                local text = H.one_line(block.text or "", 60)
+                if text ~= "" then return text end
+            end
+        end
+        return nil
+    end
+
     function M.agent_info()
         local background = vim.tbl_count(state.transcript.background_tasks)
         local working = state.switching ~= nil
@@ -5959,6 +6010,7 @@ local function new_session(on_wipe, on_sessions)
             name = state.name,
             harness = state.harness,
             title = state.session_title,
+            first_prompt = first_user_prompt(),
             read_only = state.read_only,
             parent_token = state.parent_token,
             parent_address = state.parent_address,

@@ -109,21 +109,43 @@ local function legacy_ids(session_id, record)
     return out
 end
 
-local function load_store()
-    local file = io.open(store_path(), "r")
+local store_cache
+
+local function load_store(fresh)
+    local p = store_path()
+    local stat = uv.fs_stat(p)
+    if not stat then
+        store_cache = nil
+        return { version = 2, threads = {}, order = {}, legacy = {} }
+    end
+    local mtime = stat.mtime and (tostring(stat.mtime.sec) .. ":" .. tostring(stat.mtime.nsec)) or ""
+    if
+        not fresh
+        and store_cache
+        and store_cache.path == p
+        and store_cache.mtime == mtime
+        and store_cache.size == stat.size
+    then
+        return store_cache.data
+    end
+    local file = io.open(p, "r")
     if not file then return { version = 2, threads = {}, order = {}, legacy = {} } end
     local ok, decoded = pcall(vim.json.decode, file:read "*a")
     file:close()
     if not ok or type(decoded) ~= "table" then return { version = 2, threads = {}, order = {}, legacy = {} } end
+    local data
     if decoded.version == 2 and type(decoded.threads) == "table" then
-        return {
+        data = {
             version = 2,
             threads = decoded.threads,
             order = type(decoded.order) == "table" and decoded.order or {},
             legacy = type(decoded.legacy) == "table" and decoded.legacy or {},
         }
+    else
+        data = { version = 2, threads = {}, order = {}, legacy = decoded }
     end
-    return { version = 2, threads = {}, order = {}, legacy = decoded }
+    if not fresh then store_cache = { path = p, mtime = mtime, size = stat.size, data = data } end
+    return data
 end
 
 local function save_store(store)
@@ -136,10 +158,11 @@ local function save_store(store)
     }
     if type(store.legacy) == "table" and next(store.legacy) ~= nil then payload.legacy = store.legacy end
     history.write_file(p .. ".tmp-XXXXXX", vim.json.encode(payload), p)
+    store_cache = nil
 end
 
 local function update_store(mutator)
-    local store = load_store()
+    local store = load_store(true)
     if mutator(store) then save_store(store) end
 end
 
@@ -179,6 +202,25 @@ local function set_mark(store, key, aliases, raw_ids, mark)
     end
 end
 
+---@param ref string|{ id?: string, session_id?: string, harness?: string, record?: table }
+---@return string?
+function M.custom_title(ref)
+    if not ref then return nil end
+    local id, session_id, harness, record
+    if type(ref) == "table" then
+        id, session_id, harness, record = ref.id, ref.session_id, ref.harness, ref.record
+    elseif type(ref) == "string" and ref ~= "" then
+        session_id = ref
+    else
+        return nil
+    end
+    local aliases = item_aliases(id, harness, session_id, record)
+    local raw_ids = legacy_ids(session_id, record)
+    local mark = get_mark(load_store(), aliases, raw_ids)
+    local title = mark and words(mark.title) or ""
+    return title ~= "" and title or nil
+end
+
 ---@param ref string|{ id?: string, session_id?: string, harness?: string }
 function M.wake(ref)
     if not ref then return end
@@ -212,6 +254,7 @@ end
 
 local function collect_threads(root)
     local out, by_key, by_uri, by_sid = {}, {}, {}, {}
+    local skipped_keys, skipped_uris, skipped_sids = {}, {}, {}
     local replaced = {}
     local records = history.list()
 
@@ -234,10 +277,14 @@ local function collect_threads(root)
         local info = session.info()
         local status = agents.status(info)
         local open = info.status ~= "dead" or info.exit_failed
-        local blank = not info.read_only and session.is_empty() and status == "idle"
+        local blank = not info.read_only and not info.name and session.is_empty() and status == "idle"
         local uri = agents.buffer_name(info)
-        if open and not blank and type(uri) == "string" and uri:match "^acp://%S+$" and not by_uri[uri] then
-            local key = canonical_key(info.token, info.harness, info.session_id) or ("uri:" .. uri)
+        local key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil)
+        if open and blank then
+            if key then skipped_keys[key] = true end
+            if type(uri) == "string" and uri ~= "" then skipped_uris[uri] = true end
+            if info.session_id then skipped_sids[(info.harness or "") .. "\0" .. info.session_id] = true end
+        elseif open and type(uri) == "string" and uri:match "^acp://%S+$" and not by_uri[uri] then
             local auto_title = words(info.title or info.name or info.description)
             local item = {
                 key = key,
@@ -265,6 +312,7 @@ local function collect_threads(root)
             local sid_key = (record.harness or "") .. "\0" .. record.sessionId
             local key = canonical_key(record.id, record.harness, record.sessionId)
             local uri = registry().history_uri(record)
+            local skipped = (key and skipped_keys[key]) or skipped_sids[sid_key] or (uri and skipped_uris[uri])
             local live = (key and by_key[key]) or by_sid[sid_key] or (uri and by_uri[uri])
             if live then
                 live.record = live.record or record
@@ -274,7 +322,7 @@ local function collect_threads(root)
                 end
                 live.aliases = item_aliases(live.id, live.harness, live.session_id, live.record)
                 live.raw_ids = legacy_ids(live.session_id, live.record)
-            elseif rec_root == root and uri and not by_uri[uri] and key and not by_key[key] then
+            elseif not skipped and rec_root == root and uri and not by_uri[uri] and key and not by_key[key] then
                 local auto_title = words(record.title or record.name)
                 local item = {
                     key = key,
@@ -459,6 +507,8 @@ local function setup_window(win, close_settled)
     api.nvim_win_call(win, function()
         local fresh = vim.wo[0][0].foldexpr ~= FOLDEXPR
         vim.wo[0][0].wrap = true
+        vim.wo[0][0].linebreak = true
+        vim.wo[0][0].breakindent = true
         vim.wo[0][0].signcolumn = "yes:1"
         vim.wo[0][0].conceallevel = 0
         vim.wo[0][0].foldmethod = "expr"
@@ -576,6 +626,8 @@ local function write(buf)
     local seen, active_order = parse(api.nvim_buf_get_lines(buf, 0, -1, false), snapshot)
     if not seen then return vim.notify("Coterie: " .. tostring(active_order), vim.log.levels.ERROR) end
 
+    local kept_question = {}
+    local title_changed = false
     update_store(function(store)
         for _, item in ipairs(snapshot.items) do
             local line = seen[item.uri]
@@ -585,10 +637,22 @@ local function write(buf)
                 failed = existing and existing.failed or nil,
                 title = existing and existing.title or nil,
             }
+            local current_status = item.status
+            if item.session then
+                local ok, live_info = pcall(item.session.info)
+                if ok and type(live_info) == "table" then current_status = sign_kind(agents.status(live_info)) end
+            end
             if not line or line.settled then
                 if not item.settled then
-                    next_mark.settled = true
-                    next_mark.failed = item.status == "failed" or nil
+                    if current_status == "question" then
+                        next_mark.settled = false
+                        next_mark.failed = nil
+                        local label = (line and line.title ~= "" and line.title) or item.rendered_title
+                        kept_question[#kept_question + 1] = label
+                    else
+                        next_mark.settled = true
+                        next_mark.failed = current_status == "failed" or nil
+                    end
                 end
             else
                 if item.settled then
@@ -597,6 +661,7 @@ local function write(buf)
                 end
             end
             if line and line.title ~= item.rendered_title then
+                title_changed = true
                 if line.title == "" or line.title == "(untitled)" then
                     next_mark.title = nil
                 else
@@ -610,6 +675,18 @@ local function write(buf)
     end)
 
     render(buf, { keep_undo = true })
+    if title_changed then events.emit "inbox_titles_changed" end
+    if #kept_question == 1 then
+        vim.notify(
+            ("Coterie: kept %q active — answer or decline its question first."):format(kept_question[1]),
+            vim.log.levels.INFO
+        )
+    elseif #kept_question > 1 then
+        vim.notify(
+            ("Coterie: kept %d threads active — answer or decline their questions first."):format(#kept_question),
+            vim.log.levels.INFO
+        )
+    end
 end
 
 schedule_refresh = function()

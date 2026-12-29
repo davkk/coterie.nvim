@@ -7,6 +7,8 @@ local M = {}
 function M.setup_window(win)
     local opts = vim.wo[win][0]
     opts.wrap = true
+    opts.linebreak = true
+    opts.breakindent = true
     opts.conceallevel = 0
     opts.number = false
     opts.relativenumber = false

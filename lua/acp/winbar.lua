@@ -79,6 +79,20 @@ end
 
 local function plain_width(s) return vim.api.nvim_strwidth((s:gsub("%%#.-#", ""):gsub("%%%%", "%%"))) end
 
+local function truncate_width(text, limit)
+    if vim.api.nvim_strwidth(text) <= limit then return text end
+    if limit <= 3 then return string.rep(".", math.max(0, limit)) end
+    local target = limit - 3
+    local n = vim.fn.strchars(text)
+    local out = ""
+    for i = 0, n - 1 do
+        local ch = vim.fn.strcharpart(text, i, 1)
+        if vim.api.nvim_strwidth(out .. ch) > target then break end
+        out = out .. ch
+    end
+    return vim.trim(out) .. "..."
+end
+
 local SEP_W = 3 -- " · "
 
 local function config_width(parts)
@@ -90,9 +104,6 @@ local function config_width(parts)
     return w
 end
 
---- Full winbar statusline string.
---- info: { activity, queued, steer, question, queued_forms, harness, model, model_short, effort, context, session_id, agent_name, read_only, editing, width }
---- width nil/0 means unbounded.
 function M.render(info)
     ensure_hl()
     info = info or {}
@@ -109,6 +120,7 @@ function M.render(info)
         local label = info.agent_count == 1 and "1 agent" or (info.agent_count .. " agents")
         badges[#badges + 1] = hl("AcpWinbarQueue", label)
     end
+    if info.turn == "cancelling" then badges[#badges + 1] = hl("AcpWinbarBusy", "Cancelling") end
     local steer = tonumber(info.steer) or 0
     local queued = tonumber(info.queued) or 0
     local queue = math.max(0, queued - steer)
@@ -180,6 +192,15 @@ function M.render(info)
     local id = info.session_id
     if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then
         left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", id)
+    end
+    local title = type(info.title) == "string" and vim.trim((info.title:gsub("%s+", " "))) or ""
+    if title ~= "" then
+        local remaining = avail - plain_width(left) - SEP_W
+        if width == 0 or remaining >= 6 then
+            local limit = width == 0 and 28 or math.min(28, remaining)
+            title = truncate_width(title, limit)
+            left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", title)
+        end
     end
     return left .. suffix .. right
 end

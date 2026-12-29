@@ -72,6 +72,9 @@ local agents = require "acp.agents"
 ---@field next_user fun(): boolean
 ---@field prev_tool fun(): boolean
 ---@field next_tool fun(): boolean
+---@field add_worker_link fun(link_or_uri: string|Coterie.WorkerLink)
+---@field update_worker_link fun(uri: string, patch: table)
+---@field sync_winbar fun()
 local M = {}
 ---@type Coterie.Session[]
 local sessions = {}
@@ -221,7 +224,10 @@ local function spawn_worker(name, harness, opts)
         parent_token = opts.caller and opts.caller.token,
         show = false,
         focus = false,
-        on_ready = function() remember_harness_options(controller, harness) end,
+        on_ready = function()
+            remember_harness_options(controller, harness)
+            if type(opts.on_worker_ready) == "function" then pcall(opts.on_worker_ready, controller) end
+        end,
     }
     if not ok then
         named_sessions[name] = nil
@@ -271,9 +277,22 @@ local function session_when(item)
 end
 
 local function format_session_item(item, current_id)
-    local title = type(item.title) == "string" and item.title:gsub("%s+", " "):match "^%s*(.-)%s*$" or ""
+    local raw_title = custom_inbox_title(item) or item.title
+    local title = type(raw_title) == "string" and raw_title:gsub("%s+", " "):match "^%s*(.-)%s*$" or ""
     if title == "" then title = "(untitled)" end
     if #title > 60 then title = title:sub(1, 57) .. "..." end
+local function custom_inbox_title(item)
+    if type(item) ~= "table" then return nil end
+    local ok, inbox = pcall(require, "acp.inbox")
+    if not ok or type(inbox) ~= "table" or type(inbox.custom_title) ~= "function" then return nil end
+    return inbox.custom_title {
+        id = item.id,
+        harness = item.harness,
+        session_id = item.sessionId,
+        record = item,
+    }
+end
+
     local id = tostring(item.sessionId or "")
     local short_id = history.short_id(id) or ""
     local context = {}
@@ -516,6 +535,11 @@ local function agent_message_text(caller_info, target_info, message)
     local caller_address = session_address(caller_info)
     local target_address = session_address(target_info)
     if caller_address and caller_address ~= target_address then
+events.on("inbox_titles_changed", function()
+    for _, session in ipairs(sessions) do
+        if type(session.sync_winbar) == "function" then pcall(session.sync_winbar) end
+    end
+end)
         return ("[from %s]\n%s"):format(caller_address, message)
     end
     return message
@@ -636,7 +660,17 @@ function M.agent_tool(name, args, ctx, respond)
         if not controller then return tool_result(err or "Could not launch agent.", true) end
         local uri = agents.buffer_name(controller.agent_info())
         if not uri then return tool_result("Worker started without a buffer.", true) end
-        if caller_session then caller_session.add_worker_link(uri) end
+        worker_uri = uri
+        if caller_session then
+            local winfo = controller.info()
+            caller_session.add_worker_link {
+                uri = uri,
+                name = wname,
+                harness = harness,
+                model = winfo.model_label or winfo.model or args.model,
+                effort = winfo.effort_label or winfo.effort or args.effort,
+            }
+        end
         return tool_result(uri, false)
     elseif name == "list_harnesses" then
         local lines = {}
@@ -724,6 +758,7 @@ function M.agent_tool(name, args, ctx, respond)
         end
         if #targets == 0 then return tool_result("No other named agents are running.", false) end
         local timeout = tonumber(args.timeout_seconds) or 600
+        local worker_uri
         timeout = math.max(1, math.min(timeout, 3600))
         local any = args.any == true
         local function is_idle(target)
@@ -731,6 +766,16 @@ function M.agent_tool(name, args, ctx, respond)
             if not info then return true end
             return not worker_busy(info)
         end
+            on_worker_ready = function(worker)
+                if not caller_session or type(caller_session.update_worker_link) ~= "function" then return end
+                local winfo = worker.info()
+                local target_uri = worker_uri or agents.buffer_name(worker.agent_info())
+                if not target_uri then return end
+                caller_session.update_worker_link(target_uri, {
+                    model = winfo.model_label or winfo.model,
+                    effort = winfo.effort_label or winfo.effort,
+                })
+            end,
         local function settled()
             if any then
                 for _, target in ipairs(targets) do
@@ -798,7 +843,8 @@ function M.complete_session(arglead, opts)
         if harness_filter and harness and harness ~= harness_filter then return end
         if seen[id] then return end
         seen[id] = true
-        local title = type(item.title) == "string" and item.title:gsub("%s+", " ") or ""
+        local raw_title = custom_inbox_title(item) or item.title
+        local title = type(raw_title) == "string" and raw_title:gsub("%s+", " ") or ""
         local cwd = type(item.cwd) == "string" and item.cwd or ""
         local project = cwd ~= "" and vim.fs.basename(cwd) or nil
         if project == "" then project = nil end

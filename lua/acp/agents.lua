@@ -57,11 +57,16 @@ end
 
 ---@class Coterie.WorkerLink
 ---@field uri string
+---@field name? string
+---@field harness? string
+---@field model? string
+---@field effort? string
 ---@field toolCallId? string
 ---@field prompt? integer
 
+---@param new_link? string|Coterie.WorkerLink
 ---@return Coterie.WorkerLink[]
-function M.worker_links(blocks, system_notification, new_uri)
+function M.worker_links(blocks, system_notification, new_link)
     local links, prompt_count, last_tool_id = {}, 0, nil
     for _, block in ipairs(blocks) do
         if block.kind == "user" and not system_notification(block) then
@@ -72,7 +77,19 @@ function M.worker_links(blocks, system_notification, new_uri)
             links[#links + 1] = block.worker_link
         end
     end
-    if new_uri then links[#links + 1] = { uri = new_uri, toolCallId = last_tool_id, prompt = prompt_count } end
+    if type(new_link) == "string" and new_link ~= "" then
+        links[#links + 1] = { uri = new_link, toolCallId = last_tool_id, prompt = prompt_count }
+    elseif type(new_link) == "table" and type(new_link.uri) == "string" and new_link.uri ~= "" then
+        links[#links + 1] = {
+            uri = new_link.uri,
+            name = new_link.name,
+            harness = new_link.harness,
+            model = new_link.model,
+            effort = new_link.effort,
+            toolCallId = last_tool_id,
+            prompt = prompt_count,
+        }
+    end
     return links
 end
 
@@ -219,6 +236,16 @@ function M.group_children(state, blocks)
     return result
 end
 
+local function custom_inbox_title(info)
+    local ok, inbox = pcall(require, "acp.inbox")
+    if not ok or type(inbox) ~= "table" or type(inbox.custom_title) ~= "function" then return nil end
+    return inbox.custom_title {
+        id = info.token,
+        harness = info.harness,
+        session_id = info.session_id,
+    }
+end
+
 local function entries(sessions, include_idle)
     local out = {}
     for _, session in ipairs(sessions) do
@@ -227,7 +254,14 @@ local function entries(sessions, include_idle)
         local status = M.status(info)
         local active = info.child_uri and (include_idle or info.working or status == "question" or status == "failed")
         if (buffered or active) and (info.status ~= "dead" or info.exit_failed) then
-            local name = M.display_name(info.name or info.title or info.harness or "agent")
+            local raw_name = custom_inbox_title(info)
+                or info.name
+                or info.title
+                or info.session_title
+                or info.first_prompt
+                or info.harness
+                or "agent"
+            local name = M.display_name(raw_name)
             local address = tostring(info.buf or info.token)
             local word = not info.read_only and not info.failed and info.name or nil
             if not word or word:find "%s" or word:match "^%d+$" then word = address end
@@ -248,11 +282,13 @@ end
 function M.complete(sessions, lead)
     local matches = {}
     for _, item in ipairs(entries(sessions)) do
+        local abbr = item.word == item.address and (item.address .. "  " .. item.name)
+            or (item.name ~= item.word and (item.word .. "  " .. item.name) or item.name)
         matches[#matches + 1] = {
             word = item.word,
-            abbr = item.word == item.address and (item.address .. "  " .. item.name) or item.name,
+            abbr = abbr,
             menu = item.harness .. "  " .. item.status,
-            info = table.concat({ item.address, item.name, item.harness, item.status }, " "),
+            info = table.concat({ item.address, item.word, item.name, item.harness, item.status }, " "),
         }
     end
     if lead and lead ~= "" then return vim.fn.matchfuzzy(matches, lead, { key = "info" }) end
