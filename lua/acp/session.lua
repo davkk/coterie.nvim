@@ -1162,6 +1162,11 @@ local function new_session(on_wipe, on_sessions)
                 end
             end
         end
+        local reply = state.transcript.turn_reply
+        if reply and block.kind == "agent" and not block.scope and block.text ~= "" then
+            reply.text = block.text
+            reply.revision = reply.revision + 1
+        end
     end
 
     local function close_tail_agent(scope)
@@ -2195,6 +2200,7 @@ local function new_session(on_wipe, on_sessions)
                         })
                         state.updated_at = os.time()
                         M.schedule_render()
+                        if not state.prompt_in_flight then vim.schedule(flush_prompts) end
                     end,
                 }
                 state._question_manager = mgr
@@ -2556,6 +2562,7 @@ local function new_session(on_wipe, on_sessions)
         end
         table.remove(state.prompt_queue, index)
         replace_draft(restored, attachments)
+        state._on_change()
         flush_prompts()
         M.render()
     end
@@ -4315,7 +4322,7 @@ local function new_session(on_wipe, on_sessions)
             demote_steering()
             return
         end
-        if state.turn ~= "running" or not state.steering_supported then
+        if state.turn ~= "running" or not state.steering_supported or elicitation().summary(state).pending > 0 then
             demote_steering()
             return
         end
@@ -4327,6 +4334,8 @@ local function new_session(on_wipe, on_sessions)
         front.steer_state = "inflight"
         state.steer_inflight = front
         local session_id = state.session_id
+        local reply = state.transcript.turn_reply
+        local revision = reply and reply.revision
         request(steering.METHOD, {
             sessionId = session_id,
             prompt = steering.prompt_content { front },
@@ -4344,6 +4353,7 @@ local function new_session(on_wipe, on_sessions)
                 if index then table.remove(state.prompt_queue, index) end
                 front.steer_state = nil
                 front.delivered = true
+                front.reply, front.reply_revision = reply, revision
                 close_tail_agent()
                 table.insert(state.transcript.blocks, {
                     kind = "user",
@@ -4381,6 +4391,7 @@ local function new_session(on_wipe, on_sessions)
 
     flush_prompts = function()
         if state.status ~= "ready" or state.prompt_in_flight or state.steer_inflight then return end
+        if elicitation().summary(state).pending > 0 then return end
         if execute_queued_rewind() then return end
         if #state.prompt_queue == 0 then return end
         local take = #state.prompt_queue
@@ -4404,13 +4415,15 @@ local function new_session(on_wipe, on_sessions)
         end
         steering.demote(items, "sent")
         steering.demote(state.prompt_queue, "queued")
-        machine().dispatch(state, "prompt_start")
+        local reply = { revision = 0 }
+        state.transcript.turn_reply = reply
         state.turn_seq = state.turn_seq + 1
+        machine().dispatch(state, "prompt_start")
         state.transcript.tools = {}
         set_activity "thinking"
         emit_turn_config_separators()
         for i, item in ipairs(items) do
-            if type(item) == "table" then item.delivered = true end
+            if type(item) == "table" then item.delivered, item.reply, item.reply_revision = true, reply, 0 end
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
@@ -4429,6 +4442,15 @@ local function new_session(on_wipe, on_sessions)
             sessionId = state.session_id,
             prompt = prompt,
         }, function(err, result)
+            reply.done = true
+            if err then
+                reply.error = "Agent prompt failed: " .. H.json_text(err)
+            elseif state.turn == "cancelling" then
+                reply.error = "Agent turn was cancelled."
+            elseif result and result.stopReason and result.stopReason ~= "end_turn" then
+                reply.error = "Agent turn stopped: " .. tostring(result.stopReason)
+            end
+            state.transcript.turn_reply = nil
             state.transcript.turn_prompt = nil
             machine().dispatch(state, "prompt_done")
             local tail = last_block()
@@ -4491,6 +4513,8 @@ local function new_session(on_wipe, on_sessions)
         end
         parts[#parts + 1] =
             'For send_agent or ask_agent, pass { name = "<agent name or session ID>", message = "<text>" }.'
+        parts[#parts + 1] =
+            'Resume a pending ask without resending it via ask_agent { name = "<agent>", request_id = "<id>" }.'
         return {
             mode = "append",
             content = { { type = "text", text = table.concat(parts, " ") } },
@@ -5523,6 +5547,7 @@ local function new_session(on_wipe, on_sessions)
             and opts.steer
             and state.turn == "running"
             and state.steering_supported
+            and elicitation().summary(state).pending == 0
             and (#state.prompt_queue == 0 or steering.is_pending(state.prompt_queue[#state.prompt_queue]))
         if steer then item.steer_state = "pending" end
         table.insert(state.prompt_queue, item)
@@ -5540,46 +5565,35 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function drainable_peer_item(item)
-        if type(item) ~= "table" or not item.from_agent or item.steer_state == "inflight" then return false end
+        if type(item) ~= "table" or not item.from_agent or item.steer_state then return false end
+        if item.attachments and #item.attachments > 0 then return false end
         local editing_queue = (state.inline_edit and state.inline_edit.queue_item) or ui.insert_queue
         if editing_queue and editing_queue == item then return false end
         return true
     end
 
     function M.has_peer_messages()
-        for _, item in ipairs(state.prompt_queue or {}) do
-            if drainable_peer_item(item) then return true end
-        end
-        return false
+        return state.turn == "running"
+            and elicitation().summary(state).pending == 0
+            and drainable_peer_item(state.prompt_queue[1])
     end
 
     function M.drain_peer_messages()
+        if not M.has_peer_messages() then return end
         local drained = {}
-        local kept = {}
-        for _, item in ipairs(state.prompt_queue or {}) do
-            if drainable_peer_item(item) then
-                settle_steer_callback(item, "steered")
-                item.steer_state = nil
-                item.delivered = true
-                drained[#drained + 1] = { from = item.from_agent, text = item.text or "" }
-                close_tail_agent()
-                table.insert(state.transcript.blocks, {
-                    kind = "user",
-                    text = item.text or "",
-                    attachments = item.attachments,
-                    local_prompt = true,
-                })
-            else
-                kept[#kept + 1] = item
-            end
+        local reply = state.transcript.turn_reply
+        close_tail_agent()
+        while drainable_peer_item(state.prompt_queue[1]) do
+            local item = table.remove(state.prompt_queue, 1)
+            item.delivered = true
+            item.reply, item.reply_revision = reply, reply and reply.revision
+            drained[#drained + 1] = item.text
+            table.insert(state.transcript.blocks, { kind = "user", text = item.text, local_prompt = true })
         end
-        if #drained > 0 then
-            state.prompt_queue = kept
-            state.updated_at = os.time()
-            record_history()
-            M.schedule_render()
-            state._on_change()
-        end
+        state.updated_at = os.time()
+        record_history()
+        M.schedule_render()
+        state._on_change()
         return drained
     end
 

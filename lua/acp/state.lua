@@ -9,12 +9,20 @@ local M = {}
 ---@field bytes? integer
 ---@field thumbnail? boolean
 
+---@class Coterie.TurnReply
+---@field revision integer
+---@field text? string
+---@field done? boolean
+---@field error? string
+
 ---@class Coterie.Prompt
 ---@field text string
 ---@field attachments? Coterie.Attachment[]
 ---@field steer_state? "pending" | "inflight"
 ---@field delivered? boolean
 ---@field from_agent? string
+---@field reply? Coterie.TurnReply
+---@field reply_revision? integer
 ---@field on_steer_settled? fun(outcome: "steered"|"sent"|"queued")
 
 ---@class Coterie.InlineEdit
@@ -59,6 +67,7 @@ end
 ---@field background_tasks table<table, boolean>
 ---@field async_tasks table<string, table>
 ---@field turn_prompt? table
+---@field turn_reply? Coterie.TurnReply
 ---@field pending_worker_links? Coterie.WorkerLink[]
 
 -- Indexes and cursors reference live blocks. Replace them together, leaving

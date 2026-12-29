@@ -76,7 +76,7 @@ local agents = require "acp.agents"
 ---@field update_worker_link fun(uri: string, patch: table)
 ---@field sync_winbar fun()
 ---@field has_peer_messages fun(): boolean
----@field drain_peer_messages fun(): { from: string, text: string }[]
+---@field drain_peer_messages fun(): string[]?
 local M = {}
 ---@type Coterie.Session[]
 local sessions = {}
@@ -84,6 +84,8 @@ local sessions = {}
 local named_sessions = {}
 local tracked_sessions = setmetatable({}, { __mode = "k" })
 local active_waits = {}
+local paused_asks = setmetatable({}, { __mode = "k" })
+local ask_seq = 0
 local harness_options_cache = {}
 local session_list_cache = {}
 local last
@@ -102,6 +104,12 @@ local function make_session()
     local session = session_mod.new_session(function(closed)
         tracked_sessions[closed] = nil
         active_waits[closed] = nil
+        paused_asks[closed] = nil
+        for _, requests in pairs(paused_asks) do
+            for id, ask in pairs(requests) do
+                if ask.target == closed then requests[id] = nil end
+            end
+        end
         for i, candidate in ipairs(sessions) do
             if candidate == closed then
                 table.remove(sessions, i)
@@ -503,6 +511,7 @@ end
 local function status_line(info)
     local state = info.status
     if info.busy then state = "working" end
+    if info.questions and info.questions.pending > 0 then state = "waiting for human input" end
     if info.failed then state = "failed" end
     local parts = {
         ("%s [%s] %s"):format(
@@ -564,7 +573,7 @@ events.on("inbox_titles_changed", function()
     end
 end)
 
-local function add_wait_targets(caller, target_list, wake_on_peer)
+local function add_wait_targets(caller, target_list)
     if not caller or not target_list or #target_list == 0 then return nil end
     local map = {}
     for _, target in ipairs(target_list) do
@@ -577,7 +586,7 @@ local function add_wait_targets(caller, target_list, wake_on_peer)
         waits = {}
         active_waits[caller] = waits
     end
-    waits[token] = { targets = map, wake_on_peer = wake_on_peer == true }
+    waits[token] = map
     return token
 end
 
@@ -591,15 +600,6 @@ local function clear_wait_targets(caller, token)
     if not waits then return end
     waits[token] = nil
     if not next(waits) then active_waits[caller] = nil end
-end
-
-local function is_waiting_for_peer(session)
-    local waits = session and active_waits[session] or nil
-    if not waits then return false end
-    for _, entry in pairs(waits) do
-        if entry.wake_on_peer then return true end
-    end
-    return false
 end
 
 local function caller_turn_ended(caller_session, expected_turn_seq, was_running)
@@ -620,34 +620,14 @@ local function has_wait_cycle(caller, target)
         seen[node] = true
         local waits = active_waits[node]
         if not waits then return false end
-        for _, entry in pairs(waits) do
-            for next_node in pairs(entry.targets) do
+        for _, targets in pairs(waits) do
+            for next_node in pairs(targets) do
                 if dfs(next_node) then return true end
             end
         end
         return false
     end
     return dfs(target)
-end
-
-local function format_peer_messages(drained)
-    if type(drained) ~= "table" or #drained == 0 then return nil end
-    local chunks = {}
-    for _, msg in ipairs(drained) do
-        if type(msg.text) == "string" and msg.text ~= "" then chunks[#chunks + 1] = msg.text end
-    end
-    if #chunks == 0 then return nil end
-    return "Incoming messages:\n\n" .. table.concat(chunks, "\n\n")
-end
-
-local function attach_peer_messages(caller_session, result)
-    if not caller_session or type(caller_session.drain_peer_messages) ~= "function" then return result end
-    local drained = caller_session.drain_peer_messages()
-    local block = format_peer_messages(drained)
-    if not block then return result end
-    local base = type(result.text) == "string" and result.text or ""
-    result.text = base ~= "" and (base .. "\n\n" .. block) or block
-    return result
 end
 
 local function wait_until(predicate, timeout, callback)
@@ -706,18 +686,32 @@ local function wait_result(respond, timeout, predicate, on_done)
     return nil, true
 end
 
----@param controller Coterie.Session
----@param item Coterie.Prompt
-local function ask_agent_reply(respond, caller_session, caller_info, controller, item, timeout)
-    if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+local function resume_ask(caller, caller_info, controller, id)
+    if not caller or not caller_info then return nil, "Resuming an ask requires the original caller." end
+    local requests = paused_asks[caller]
+    local found
+    for key, ask in pairs(requests or {}) do
+        if ask.caller_id == caller_info.session_id and ask.target == controller and (not id or key == id) then
+            if found then return nil, "Multiple pending asks. Specify request_id." end
+            found = ask
+        end
+    end
+    if not found then return nil, "No matching pending ask for this agent." end
+    return found
+end
+
+local function ask_agent_reply(respond, caller_session, caller_info, ask, timeout)
+    local controller, item = ask.target, ask.item
+    if paused_asks[caller_session] then paused_asks[caller_session][ask.id] = nil end
     local caller_turn_seq = caller_info and caller_info.turn_seq
     local caller_was_running = caller_info and caller_info.turn == "running"
-    local wait_token = add_wait_targets(caller_session, { controller }, false)
+    local wait_token = add_wait_targets(caller_session, { controller })
     local function predicate()
         if caller_turn_ended(caller_session, caller_turn_seq, caller_was_running) then return true end
+        if item.reply and item.reply.done then return true end
+        if caller_session and caller_session.has_peer_messages() then return true end
         local info = session_info(controller)
-        if not info then return true end
-        if item.delivered then return not info.busy end
+        if not info or (ask.target_id and ask.target_id ~= info.session_id) then return true end
         return not worker_busy(info)
     end
     local function on_done(ok)
@@ -725,26 +719,52 @@ local function ask_agent_reply(respond, caller_session, caller_info, controller,
         if caller_turn_ended(caller_session, caller_turn_seq, caller_was_running) then
             return tool_result("Cancelled while waiting for agent.", true)
         end
+        local reply = item.reply
+        if reply and reply.done then
+            if reply.error then return tool_result(reply.error, true) end
+            if reply.revision == item.reply_revision then return tool_result("(no reply)", false) end
+            return tool_result(reply.text, false)
+        end
         local info = session_info(controller)
-        if not info then return tool_result("Agent exited before replying.", true) end
-        if not ok then return tool_result("Timed out waiting for agent:\n" .. status_line(info), true) end
-        if not item.delivered then return tool_result("Message was removed before delivery.", true) end
-        local text = controller.transcript_text(false)
-        if text == "" then text = "(no reply)" end
-        return tool_result(text, false)
+        if not info or (ask.target_id and ask.target_id ~= info.session_id) then
+            return tool_result("Agent exited before replying.", true)
+        end
+        if not worker_busy(info) then return tool_result("Message was removed before delivery.", true) end
+        if not caller_session then return tool_result("Timed out waiting for agent.", true) end
+        paused_asks[caller_session] = paused_asks[caller_session] or {}
+        paused_asks[caller_session][ask.id] = ask
+        local reason = ok and "Incoming peer message." or "Timed out waiting for agent."
+        return tool_result(
+            ("%s Request %s is still pending. Resume with ask_agent { name = %q, request_id = %q }."):format(
+                reason,
+                ask.id,
+                session_address(info),
+                ask.id
+            ),
+            not ok
+        )
     end
     return wait_result(respond, timeout, predicate, on_done)
 end
 
 ---@param name Coterie.Tool
 ---@param args Coterie.ToolArgs
----@param ctx { session_token: string }?
+---@param ctx Coterie.RpcContext?
 ---@param respond fun(result: Coterie.ToolResult)
 ---@return Coterie.ToolResult? result
 ---@return boolean? pending
 function M.agent_tool(name, args, ctx, respond)
     args = type(args) == "table" and args or {}
     local caller_session, caller_info = session_from_context(ctx)
+    if ctx and caller_session and caller_info and caller_info.turn == "running" then
+        local session_id, turn_seq = caller_info.session_id, caller_info.turn_seq
+        ctx.take_peer_messages = function()
+            local now = session_info(caller_session)
+            if now and now.session_id == session_id and now.turn_seq == turn_seq then
+                return caller_session.drain_peer_messages()
+            end
+        end
+    end
     if name == "launch_agent_ui" then
         local wname = args.name
         local harness = args.harness
@@ -818,29 +838,37 @@ function M.agent_tool(name, args, ctx, respond)
         return nil, true
     elseif name == "send_agent" or name == "ask_agent" then
         local controller, target_info = session_by_address(args.name)
-        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        if not controller or not target_info then
+            return tool_result("No running agent named " .. tostring(args.name) .. ".", true)
+        end
         if controller == caller_session then
             return tool_result("Cannot send a message to the calling session itself.", true)
+        end
+        local should_steer = not active_waits[controller]
+        local caller_addr = session_address(caller_info)
+        local timeout
+        if name == "ask_agent" then
+            if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+            timeout = math.max(1, math.min(tonumber(args.timeout_seconds) or 600, 3600))
+            local ask, err
+            if args.message == nil then
+                ask, err = resume_ask(caller_session, caller_info, controller, args.request_id)
+                if not ask then return tool_result(err, true) end
+            elseif args.request_id then
+                return tool_result("Omit message when resuming an ask.", true)
+            end
+            if not (ask and ask.item.reply and ask.item.reply.done) and has_wait_cycle(caller_session, controller) then
+                return tool_result(
+                    "Deadlock avoided: " .. args.name .. " is already waiting on you. Use send_agent to reply instead.",
+                    true
+                )
+            end
+            if ask then return ask_agent_reply(respond, caller_session, caller_info, ask, timeout) end
         end
         if type(args.message) ~= "string" or args.message == "" then
             return tool_result("message must be a non-empty string.", true)
         end
-        if name == "ask_agent" and caller_session and has_wait_cycle(caller_session, controller) then
-            return attach_peer_messages(
-                caller_session,
-                tool_result(
-                    "Deadlock avoided: "
-                        .. tostring(args.name)
-                        .. " is already waiting on you. Use send_agent to reply instead.",
-                    true
-                )
-            )
-        end
-        local caller_addr = session_address(caller_info)
-        local caller_turn_seq = caller_info and caller_info.turn_seq
-        local caller_was_running = caller_info and caller_info.turn == "running"
         local message = agent_message_text(caller_info, target_info, args.message)
-        local should_steer = not is_waiting_for_peer(controller)
         if name == "send_agent" then
             local settled = false
             local steer_timer
@@ -852,11 +880,7 @@ function M.agent_tool(name, args, ctx, respond)
                     pcall(steer_timer.close, steer_timer)
                     steer_timer = nil
                 end
-                local res = tool_result(text, false)
-                if not caller_turn_ended(caller_session, caller_turn_seq, caller_was_running) then
-                    res = attach_peer_messages(caller_session, res)
-                end
-                respond(res)
+                respond(tool_result(text, false))
             end
             local item = controller.submit_message(message, nil, {
                 steer = should_steer,
@@ -892,26 +916,21 @@ function M.agent_tool(name, args, ctx, respond)
             if settled then return nil, true end
             settled = true
             if item.delivered then
-                return attach_peer_messages(
-                    caller_session,
-                    tool_result("Sent message to " .. tostring(args.name) .. ".", false)
-                )
+                return tool_result("Sent message to " .. tostring(args.name) .. ".", false)
             end
-            return attach_peer_messages(
-                caller_session,
-                tool_result(
-                    "Queued message for "
-                        .. tostring(args.name)
-                        .. " (target is busy; will deliver after its current turn or when it calls Coterie tools).",
-                    false
-                )
-            )
+            return tool_result("Queued message for " .. args.name .. ".", false)
         end
         local item = controller.submit_message(message, nil, { steer = should_steer, from_agent = caller_addr })
         if not item then return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true) end
-        local timeout = tonumber(args.timeout_seconds) or 600
-        timeout = math.max(1, math.min(timeout, 3600))
-        return ask_agent_reply(respond, caller_session, caller_info, controller, item, timeout)
+        ask_seq = ask_seq + 1
+        local ask = {
+            id = "ask-" .. ask_seq,
+            item = item,
+            target = controller,
+            target_id = target_info.session_id,
+            caller_id = caller_info and caller_info.session_id,
+        }
+        return ask_agent_reply(respond, caller_session, caller_info, ask, timeout)
     elseif name == "wait_agent" then
         local names = args.names
         local targets = {}
@@ -944,18 +963,12 @@ function M.agent_tool(name, args, ctx, respond)
             table.sort(targets, function(a, b) return a.name < b.name end)
         end
         if #targets == 0 then
-            return attach_peer_messages(caller_session, tool_result("No other named agents are running.", false))
+            return tool_result("No other named agents are running.", false)
         end
         if caller_session then
             for _, target in ipairs(targets) do
                 if has_wait_cycle(caller_session, target.controller) then
-                    return attach_peer_messages(
-                        caller_session,
-                        tool_result(
-                            "Deadlock avoided: " .. target.name .. " is already waiting on you.",
-                            true
-                        )
-                    )
+                    return tool_result("Deadlock avoided: " .. target.name .. " is already waiting on you.", true)
                 end
             end
         end
@@ -969,7 +982,7 @@ function M.agent_tool(name, args, ctx, respond)
         for _, target in ipairs(targets) do
             target_controllers[#target_controllers + 1] = target.controller
         end
-        local wait_token = add_wait_targets(caller_session, target_controllers, true)
+        local wait_token = add_wait_targets(caller_session, target_controllers)
         local function is_idle(target)
             local info = session_info(target.controller)
             if not info then return true end
@@ -1004,9 +1017,8 @@ function M.agent_tool(name, args, ctx, respond)
                 local info = session_info(target.controller)
                 if info then lines[#lines + 1] = "- " .. target.name .. ": " .. status_line(info) end
             end
-            local res = ok and tool_result(table.concat(lines, "\n"), false)
+            return ok and tool_result(table.concat(lines, "\n"), false)
                 or tool_result("Timed out waiting for agents:\n" .. table.concat(lines, "\n"), true)
-            return attach_peer_messages(caller_session, res)
         end
         local result, pending = wait_result(respond, timeout, settled, on_done)
         if pending then return nil, true end
@@ -1027,8 +1039,8 @@ function M.agent_tool(name, args, ctx, respond)
                 lines[#lines + 1] = prefix .. status_line(info)
             end
         end
-        if #lines == 0 then return attach_peer_messages(caller_session, tool_result("No agents are running.", false)) end
-        return attach_peer_messages(caller_session, tool_result(table.concat(lines, "\n"), false))
+        if #lines == 0 then return tool_result("No agents are running.", false) end
+        return tool_result(table.concat(lines, "\n"), false)
     elseif name == "stop_agent" then
         local controller = session_by_address(args.name)
         if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end

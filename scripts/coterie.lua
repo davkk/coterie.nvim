@@ -27,6 +27,10 @@ local function call(tool, args)
         vim.wait(200)
         result = rpc("poll", id)
     end
+    if result.peer_messages and #result.peer_messages > 0 then
+        io.stderr:write("Incoming messages:\n\n", table.concat(result.peer_messages, "\n\n"), "\n")
+        io.stderr:flush()
+    end
     if result.isError then error(result.text, 0) end
     return result.text
 end

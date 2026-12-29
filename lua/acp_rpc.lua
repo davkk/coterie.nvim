@@ -20,6 +20,7 @@ local M = {}
 ---@field model? string
 ---@field effort? string
 ---@field message? string
+---@field request_id? string
 ---@field timeout_seconds? number
 ---@field any? boolean
 ---@field all? boolean
@@ -30,11 +31,16 @@ local M = {}
 
 ---@class Coterie.Completed : Coterie.ToolResult
 ---@field status "done"
+---@field peer_messages? string[]
+
+---@class Coterie.RpcContext
+---@field session_token string
+---@field take_peer_messages? fun(): string[]?
 
 ---@alias Coterie.Pending { status: "pending", id: string }
 ---@alias Coterie.PollError { status: "error", isError: true, text: string }
 
----@type table<string, { done: boolean, result?: Coterie.ToolResult }>
+---@type table<string, { result?: Coterie.ToolResult, ctx?: Coterie.RpcContext }>
 local pending = {}
 local request_seq = 0
 local cached_address = nil
@@ -73,7 +79,7 @@ end
 ---@param tool Coterie.Tool
 ---@param args? Coterie.ToolArgs
 ---@param session_token? string
----@return Coterie.Completed | Coterie.Pending
+---@return Coterie.Completed | Coterie.Pending | Coterie.PollError
 function M.call_tool(tool, args, session_token)
     args = type(args) == "table" and args or {}
     local ok_acp, acp = pcall(require, "acp")
@@ -82,33 +88,21 @@ function M.call_tool(tool, args, session_token)
     end
     request_seq = request_seq + 1
     local id = ("%d-%d"):format(vim.fn.getpid(), request_seq)
-    local entry = { done = false }
-    pending[id] = entry
-    local responded = false
-    local function schedule_cleanup()
-        vim.defer_fn(function()
-            if pending[id] == entry then pending[id] = nil end
-        end, RESULT_TTL_MS)
-    end
-    local function finish(result, err)
-        if responded then return end
-        responded = true
-        entry.result = normalize_result(result, err)
-        entry.done = true
-        schedule_cleanup()
-    end
     local ctx = type(session_token) == "string" and session_token ~= "" and { session_token = session_token } or nil
+    local entry = { ctx = ctx }
+    pending[id] = entry
+    local function finish(result, err)
+        if entry.result then return end
+        entry.result = normalize_result(result, err)
+        vim.defer_fn(function() pending[id] = nil end, RESULT_TTL_MS)
+    end
     local called, response, is_pending = pcall(acp.agent_tool, tool, args, ctx, function(resp) finish(resp, nil) end)
     if not called then
         finish(nil, response)
     elseif not is_pending then
         finish(response, nil)
     end
-    if entry.done then
-        if pending[id] == entry then pending[id] = nil end
-        return { status = "done", isError = entry.result.isError, text = entry.result.text }
-    end
-    return { status = "pending", id = id }
+    return M.poll(id)
 end
 
 ---@param id string
@@ -117,9 +111,11 @@ function M.poll(id)
     if type(id) ~= "string" then return { status = "error", isError = true, text = "invalid request id" } end
     local entry = pending[id]
     if not entry then return { status = "error", isError = true, text = "request expired or not found" } end
-    if not entry.done then return { status = "pending", id = id } end
+    local result = entry.result
+    if not result then return { status = "pending", id = id } end
     pending[id] = nil
-    return { status = "done", isError = entry.result.isError, text = entry.result.text }
+    local take = entry.ctx and entry.ctx.take_peer_messages
+    return { status = "done", isError = result.isError, text = result.text, peer_messages = take and take() }
 end
 
 return M
