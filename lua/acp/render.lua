@@ -1,4 +1,5 @@
 local agents = require "acp.agents"
+local images = require "acp.images"
 local M = {}
 
 function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
@@ -558,6 +559,8 @@ function M.render_lines(env)
     local preview_cells = env.preview_cells
     local layout_card_group = env.layout_card_group
     local agent_preview_cells = env.agent_preview_cells
+    local resolve_markdown_image = env.resolve_markdown_image
+    local tool_images_for = env.tool_images
     local tool_run_summary = env.tool_run_summary
     local one_line = env.one_line
     local tool_line = env.tool_line
@@ -611,6 +614,69 @@ function M.render_lines(env)
         tool_diffs[block] = text or false
         return text
     end
+    local tool_imgs = {}
+    local function tool_images(block)
+        if not tool_images_for then return nil end
+        local cached = tool_imgs[block]
+        if cached ~= nil then return cached or nil end
+        local imgs = tool_images_for(block)
+        tool_imgs[block] = imgs or false
+        return imgs
+    end
+    local function add_agent_text(seg, rendered)
+        if not resolve_markdown_image or not images.has_markdown_image(rendered) then
+            add_part(seg, rendered)
+            return
+        end
+        local lines = vim.split(rendered, "\n", { plain = true })
+        local fence_char, fence_len = nil, 0
+        local chunk = {}
+        local emitted = false
+        local seg_id = tostring(seg)
+        local function flush_chunk()
+            if #chunk == 0 then return end
+            add_part(emitted and "agent_text" or seg, table.concat(chunk, "\n"), nil, not emitted)
+            chunk = {}
+            emitted = true
+        end
+        for line_idx, line in ipairs(lines) do
+            local ch, len, rest = fence_token(line)
+            if fence_char then
+                if ch == fence_char and len >= fence_len and not rest:find "%S" then
+                    fence_char, fence_len = nil, 0
+                end
+                chunk[#chunk + 1] = line
+            elseif ch then
+                fence_char, fence_len = ch, len
+                chunk[#chunk + 1] = line
+            else
+                chunk[#chunk + 1] = line
+                local targets = images.extract_line_images(line)
+                if #targets > 0 then
+                    local cards = {}
+                    for img_idx, target in ipairs(targets) do
+                        local slot = seg_id .. ":" .. tostring(line_idx) .. ":" .. tostring(img_idx)
+                        local att = resolve_markdown_image(target, slot)
+                        if att then
+                            local cw, ch_cells = agent_preview_cells(att, agent_card_w, agent_card_h)
+                            if cw and ch_cells then cards[#cards + 1] = { att = att, cw = cw, ch = ch_cells } end
+                        end
+                    end
+                    if #cards > 0 then
+                        flush_chunk()
+                        local card_text, entries = layout_card_group(cards, max_total_w, 0)
+                        add_part({ kind = "markdown_image", seg = seg, line = line_idx }, card_text, entries, false)
+                        emitted = true
+                    end
+                end
+            end
+        end
+        if not emitted then
+            add_part(seg, rendered)
+        elseif #chunk > 0 then
+            flush_chunk()
+        end
+    end
     local active_blocks = agents.group_children(state, require("acp.conversation").blocks(state))
     if state.read_only and state.replayed and #active_blocks == 0 then
         add_part("system", "<!-- No messages were replayed for this subagent. -->")
@@ -637,6 +703,7 @@ function M.render_lines(env)
             if
                 block.kind == "tool"
                 and not agents.linked_session(state, block)
+                and not tool_images(block)
                 and (summary_only or not (block.subagent or is_skill_tool(block)))
             then
                 tool_run[#tool_run + 1] = block
@@ -704,7 +771,7 @@ function M.render_lines(env)
                     end
                 elseif seg.text and seg.text ~= "" then
                     flush_cards()
-                    add_part(seg, M.agent_text(seg, width))
+                    add_agent_text(seg, M.agent_text(seg, width))
                 end
             end
             flush_cards()
@@ -776,7 +843,8 @@ function M.render_lines(env)
         elseif block.kind == "tool" then
             local skill = not summary_only and is_skill_tool(block)
             local peer = agents.linked_session(state, block)
-            local standalone = peer or (not summary_only and (block.subagent or skill))
+            local imgs = tool_images(block)
+            local standalone = peer or imgs or (not summary_only and (block.subagent or skill))
             local gap
             if skill and prev_skill then
                 gap = false
@@ -809,6 +877,19 @@ function M.render_lines(env)
                 add_part({ kind = "tool_diff", block = block }, diff, nil, false)
                 prev_tool = false
                 prev_skill = false
+            end
+            if imgs and #imgs > 0 then
+                local cards = {}
+                for _, att in ipairs(imgs) do
+                    local cw, ch = agent_preview_cells(att, agent_card_w, agent_card_h)
+                    if cw and ch then cards[#cards + 1] = { att = att, cw = cw, ch = ch } end
+                end
+                if #cards > 0 then
+                    local card_text, entries = layout_card_group(cards, max_total_w, 0)
+                    add_part({ kind = "tool_image", block = block }, card_text, entries, false)
+                    prev_tool = false
+                    prev_skill = false
+                end
             end
         end
     end

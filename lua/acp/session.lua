@@ -8,6 +8,7 @@ local handoff = require "acp.handoff"
 local scheduler = require "acp.scheduler"
 local steering = require "acp.steering"
 local regions = require "acp.regions"
+local images = require "acp.images"
 local session_state = require "acp.state"
 local function winbar() return require "acp.winbar" end
 
@@ -77,19 +78,6 @@ local function format_size(n)
     return tostring(n) .. " B"
 end
 
-local function png_dimensions(raw)
-    if type(raw) ~= "string" or #raw < 24 then return nil end
-    if raw:sub(1, 8) ~= "\137PNG\r\n\26\n" then return nil end
-    local function u32(pos)
-        local a, b, c, d = raw:byte(pos, pos + 3)
-        if not a then return nil end
-        return ((a * 256 + b) * 256 + c) * 256 + d
-    end
-    local w, h = u32(17), u32(21)
-    if not w or not h or w == 0 or h == 0 then return nil end
-    return w, h
-end
-
 local function fit_image_cells(w, h, max_w, max_h)
     max_w = math.max(1, math.floor(max_w))
     max_h = math.max(1, math.floor(max_h))
@@ -115,22 +103,40 @@ local function image_raw(att)
     return raw
 end
 
+local function image_png_raw(att)
+    if att._png_raw then return att._png_raw end
+    if att._source and att._source._png_raw then
+        att._png_raw = att._source._png_raw
+        return att._png_raw
+    end
+    local raw = image_raw(att)
+    if raw and images.png_dimensions(raw) then
+        att._png_raw = raw
+        return raw
+    end
+    return nil
+end
+
 local function image_dimensions(att)
     if att._dims ~= nil then
         if not att._dims then return nil end
         return att._dims[1], att._dims[2]
     end
-    local raw = image_raw(att)
-    if not raw then
-        att._dims = false
-        return nil
+    if att._source and att._source._dims ~= nil then
+        att._dims = att._source._dims
+        if not att._dims then return nil end
+        return att._dims[1], att._dims[2]
     end
-    local w, h = png_dimensions(raw)
-    if not w or not h then
-        att._dims = false
-        return nil
+    local png = image_png_raw(att)
+    local w, h
+    if png then
+        w, h = images.png_dimensions(png)
+    else
+        w, h = images.dimensions(image_raw(att))
     end
+    if not w or not h then return nil end
     att._dims = { w, h }
+    if att._source then att._source._dims = att._dims end
     return w, h
 end
 
@@ -200,13 +206,527 @@ local function stop_handoff_timer(timer)
     end
 end
 
+local uv = vim.uv or vim.loop
+local H = {}
+
+function H.json_text(v)
+    local ok, s = pcall(vim.json.encode, v)
+    if ok then return s end
+    return vim.inspect(v)
+end
+
+local function flatten_config_options(option)
+    local out = {}
+    for _, item in ipairs(type(option.options) == "table" and option.options or {}) do
+        if type(item) == "table" then
+            if item.group and type(item.options) == "table" then
+                for _, sub in ipairs(item.options) do
+                    out[#out + 1] = sub
+                end
+            elseif item.value ~= nil then
+                out[#out + 1] = item
+            end
+        end
+    end
+    return out
+end
+
+function H.option_id(opt) return opt and (opt.id or opt.configId) end
+
+function H.option_choices(opt)
+    if not opt then return {} end
+    if opt.type == "boolean" then
+        return {
+            { value = false, name = "off" },
+            { value = true, name = "on" },
+        }
+    end
+    return flatten_config_options(opt)
+end
+
+function H.option_label(opt)
+    if not opt then return nil end
+    for _, item in ipairs(H.option_choices(opt)) do
+        if item.value == opt.currentValue then return tostring(item.name or item.value) end
+    end
+    if opt.currentValue ~= nil then return tostring(opt.currentValue) end
+    return nil
+end
+
+function H.resolve_option_choice(opt, wanted)
+    if not opt or wanted == nil or wanted == vim.NIL then return nil end
+    local query = vim.trim(tostring(wanted))
+    if query == "" then return nil end
+    local choices = H.option_choices(opt)
+    if #choices == 0 then return nil end
+    local lower = query:lower()
+    for _, item in ipairs(choices) do
+        if
+            tostring(item.value) == query
+            or (item.name ~= nil and tostring(item.name) == query)
+            or tostring(item.value):lower() == lower
+            or (item.name ~= nil and tostring(item.name):lower() == lower)
+        then
+            return item
+        end
+    end
+    local entries = {}
+    for _, item in ipairs(choices) do
+        local id = tostring(item.value)
+        local name = tostring(item.name or id)
+        entries[#entries + 1] = {
+            choice = item,
+            text = (name == id and id or (name .. " " .. id))
+                .. (item.description and (" " .. tostring(item.description)) or ""),
+        }
+    end
+    local matched = vim.fn.matchfuzzy(entries, query, { key = "text" })
+    if #matched > 0 then return matched[1].choice end
+    return nil
+end
+
+function H.chunk_text(content)
+    if type(content) ~= "table" then return "" end
+    if content.type == "text" then return content.text or "" end
+    if content.type == "image" then return "[image]" end
+    if content.type == "resource_link" then
+        return "[resource " .. tostring(content.name or content.uri or "") .. "]"
+    end
+    if content.type == "resource" and type(content.resource) == "table" then
+        return content.resource.text or ("[resource " .. tostring(content.resource.uri or "") .. "]")
+    end
+    return ""
+end
+
+function H.message_text(content)
+    if type(content) == "string" then return content end
+    if type(content) ~= "table" then return "" end
+    if content.type then return H.chunk_text(content) end
+    local parts = {}
+    for _, item in ipairs(content) do
+        table.insert(parts, H.chunk_text(item))
+    end
+    return table.concat(parts, "")
+end
+
+function H.normalize_message_id(id)
+    if id == vim.NIL then return nil end
+    return id
+end
+
+function H.make_image_attachment(content)
+    if type(content) ~= "table" or content.type ~= "image" or not content.data then return nil end
+    local raw = vim.base64.decode(content.data)
+    return {
+        mime = content.mimeType or "image/png",
+        raw = raw,
+        data = content.data,
+        bytes = #raw,
+        thumbnail = false,
+    }
+end
+
+function H.tool_images(block)
+    if type(block) ~= "table" or type(block.content) ~= "table" then return nil end
+    local ver = block._ver or 0
+    if block._images_ver == ver then return block._images or nil end
+    local prev_by_data = {}
+    for _, att in ipairs(type(block._images) == "table" and block._images or {}) do
+        if att.data then prev_by_data[(att.mime or "") .. "\0" .. att.data] = att end
+    end
+    local list = {}
+    local used = {}
+    for _, item in ipairs(block.content) do
+        if type(item) == "table" then
+            local inner = item.type == "content" and type(item.content) == "table" and item.content or item
+            if inner.type == "image" and inner.data then
+                local key = (inner.mimeType or "image/png") .. "\0" .. inner.data
+                local att = prev_by_data[key]
+                if att and not used[att] then
+                    used[att] = true
+                    list[#list + 1] = att
+                else
+                    local made = H.make_image_attachment(inner)
+                    if made then list[#list + 1] = made end
+                end
+            end
+        end
+    end
+    for _, att in ipairs(type(block._images) == "table" and block._images or {}) do
+        if not used[att] then drop_pending_image(att) end
+    end
+    block._images_ver = ver
+    block._images = #list > 0 and list or false
+    return block._images or nil
+end
+
+function H.content_items(content)
+    if type(content) == "string" then return { { type = "text", text = content } } end
+    if type(content) == "table" then
+        if content.type or content.text then return { content } end
+        return content
+    end
+    return {}
+end
+
+function H.one_line(text, max_chars)
+    if text == nil then return "" end
+    text = tostring(text):gsub("%s+", " ")
+    text = text:match "^%s*(.-)%s*$"
+    if #text > max_chars then text = text:sub(1, max_chars - 3) .. "..." end
+    return text
+end
+
+function H.format_config_label(cfg)
+    local parts = {}
+    local model = H.one_line(cfg.model_label or cfg.model_value or "", 160)
+    local effort = H.one_line(cfg.effort_label or cfg.effort_value or "", 160)
+    if model ~= "" then parts[#parts + 1] = model end
+    if effort ~= "" then parts[#parts + 1] = effort end
+    return table.concat(parts, " · ")
+end
+
+function H.scalar_text(value)
+    if type(value) == "string" or type(value) == "number" then return tostring(value) end
+    if type(value) == "table" then
+        if #value > 0 then
+            local parts = {}
+            for _, item in ipairs(value) do
+                local text = H.scalar_text(item)
+                if text then table.insert(parts, text) end
+            end
+            if #parts > 0 then return table.concat(parts, " ") end
+        end
+    end
+    return nil
+end
+
+function H.first_field(tbl, keys)
+    for _, key in ipairs(keys) do
+        local text = H.scalar_text(tbl[key])
+        if text and text ~= "" then return text end
+    end
+    return nil
+end
+
+function H.shell_tool_name(block)
+    local name = tostring(block.name or ""):lower()
+    local kind = tostring(block.tool_kind or ""):lower()
+    if
+        name == "bash"
+        or name == "shell"
+        or name == "execute"
+        or kind == "bash"
+        or kind == "shell"
+        or kind == "execute"
+    then
+        return "Shell"
+    end
+end
+
+local SUBAGENT_TOOL_NAMES = { task = true, agent = true, subagent = true }
+
+local function subagent_tool_name(value)
+    if type(value) ~= "string" then return nil end
+    local name = value:lower():match "^%s*([%w_%-]+)"
+    return name and SUBAGENT_TOOL_NAMES[name] and name or nil
+end
+
+local function subagent_agent_type(value)
+    if type(value) ~= "string" then return nil end
+    local normalized = value:lower():gsub("[%s_%-]", "")
+    if normalized == "" or normalized == "default" or normalized == "generalpurpose" then return nil end
+    return value
+end
+
+local function nested_tool_name(value)
+    if type(value) ~= "table" then return nil end
+    local name = subagent_tool_name(H.first_field(value, { "toolName", "tool_name" }))
+    if name then return name end
+    for _, nested in pairs(value) do
+        name = nested_tool_name(nested)
+        if name then return name end
+    end
+end
+
+function H.tool_subagent(block)
+    local raw = type(block.rawInput) == "table" and block.rawInput or {}
+    local block_meta = type(block._meta) == "table" and block._meta or {}
+    local role = H.first_field(raw, { "subagent_type", "subagentType", "agent_type", "agentType" })
+    local name = subagent_tool_name(H.first_field(raw, { "_toolName" }))
+        or nested_tool_name(block_meta)
+        or subagent_tool_name(block.name)
+        or subagent_tool_name(block.title)
+    local agent = subagent_agent_type(role or (name and H.first_field(raw, { "agent", "type" })))
+    if not name and not role then
+        local title = type(block.title) == "string" and block.title or ""
+        agent = subagent_agent_type(title:match "^%s*sub%-agent%-([%w_%-]+)%s*:")
+        if not agent then return nil end
+    end
+    return {
+        agent = agent,
+        description = H.first_field(raw, { "description", "prompt" }),
+    }
+end
+
+function H.tool_skill(block)
+    local name = block.name and tostring(block.name):lower() or ""
+    local kind = block.tool_kind and tostring(block.tool_kind):lower() or ""
+    local title = block.title and tostring(block.title):lower() or ""
+    return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
+end
+
+function H.strip_tool_prefix(title, label)
+    local lower = title:lower()
+    for _, name in ipairs { label, "shell", "bash" } do
+        local name_lower = name:lower()
+        if lower == name_lower then return "" end
+        if lower:sub(1, #name_lower) == name_lower then
+            local rest = title:sub(#name_lower + 1)
+            rest = rest:gsub("^[%s:%-]+", "")
+            rest = rest:gsub("^\194\183%s*", "")
+            if rest ~= title:sub(#name_lower + 1) then return rest end
+        end
+    end
+    return title
+end
+
+function H.truncate_cols(text, max_cols)
+    if vim.api.nvim_strwidth(text) <= max_cols then return text end
+    if max_cols <= 3 then return max_cols >= 3 and "..." or "" end
+    local budget = max_cols - 3
+    if not text:find "[%z\1-\31\127-\255]" then return text:sub(1, budget) .. "..." end
+    local out, width = {}, 0
+    for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
+        local cw = vim.api.nvim_strwidth(ch)
+        if width + cw > budget then break end
+        out[#out + 1] = ch
+        width = width + cw
+    end
+    return table.concat(out) .. "..."
+end
+
+function H.tool_status_label(block)
+    if block.status == "completed" and block.backgrounded then return "backgrounded" end
+    return block.status or "pending"
+end
+
+function H.subagent_active(block)
+    local status = tostring(block.status or "pending"):lower()
+    return status ~= "completed"
+        and status ~= "failed"
+        and status ~= "error"
+        and status ~= "cancelled"
+        and status ~= "canceled"
+end
+
+function H.notification_body(text)
+    if not text then return end
+    text = text:gsub("^%s*<timestamp>[^<]*</timestamp>%s*", "", 1)
+    local open, body_start = text:match "^%s*<([%w_%-]*notification)>()"
+    if not open then return end
+    local close_start, close_end = text:find("</" .. open .. ">", body_start, true)
+    if not close_start then return end
+    local tail = vim.trim(text:sub(close_end + 1))
+    if tail ~= "" and not tail:match "^<user_query>[^<]*</user_query>$" then return end
+    return text:sub(body_start, close_start - 1)
+end
+
+local function format_notification(body, full)
+    local text = body:gsub("<([%w_%-]+)>([^<\r\n]+)</([%w_%-]+)>", function(open, value, close)
+        if open ~= close then return nil end
+        value = vim.trim(value)
+        return value ~= "" and ("\n" .. open .. ": " .. value .. "\n") or "\n"
+    end)
+    text = text:gsub("</?[%w_%-]+>", "\n")
+    if full then return vim.trim(text:gsub("\n\n+", "\n")) end
+    local parts = {}
+    for line in vim.gsplit(text, "\n", { plain = true }) do
+        line = vim.trim(line):gsub("%s+", " ")
+        if line ~= "" then parts[#parts + 1] = line end
+    end
+    local summary = H.one_line(table.concat(parts, " · "), 180)
+    return summary == "" and "System notification" or "System notification · " .. summary
+end
+
+function H.system_notification(block, full)
+    if block.kind ~= "user" or block.local_prompt or #(block.attachments or {}) > 0 then return end
+    local body = H.notification_body(block.text)
+    if not body then return end
+    return format_notification(body, full)
+end
+
+function H.short_session_id(id)
+    id = tostring(id or "")
+    if #id > 12 then return id:sub(1, 12) .. "..." end
+    return id
+end
+
+function H.render_plan_entries(entries)
+    local lines = {}
+    for _, entry in ipairs(type(entries) == "table" and entries or {}) do
+        local box = entry.status == "completed" and "[x]" or (entry.status == "in_progress" and "[~]" or "[ ]")
+        lines[#lines + 1] = "- " .. box .. " " .. tostring(entry.content or "")
+    end
+    return table.concat(lines, "\n")
+end
+
+H.TERMINAL_TASK_STATES = {
+    completed = true,
+    failed = true,
+    stopped = true,
+    cancelled = true,
+    canceled = true,
+    error = true,
+}
+
+local function permission_option_text(option)
+    if type(option) == "string" then return option:lower() end
+    if type(option) ~= "table" then return "" end
+    return table
+        .concat({
+            tostring(option.kind or option.type or option.action or ""),
+            tostring(option.optionId or option.id or option.value or ""),
+            tostring(option.name or option.label or option.title or option.text or ""),
+        }, " ")
+        :lower()
+end
+
+local function permission_option_kind(option)
+    if type(option) == "string" then return option:lower() end
+    if type(option) ~= "table" then return "" end
+    return tostring(option.kind or option.type or ""):lower()
+end
+
+local function permission_option_id(option)
+    if type(option) == "string" then return option end
+    if type(option) ~= "table" then return nil end
+    return option.optionId or option.id or option.value or option.action or option.choice
+end
+
+local function permission_option_score(option)
+    local kind = permission_option_kind(option)
+    if kind == "allow_always" then return 40 end
+    if kind == "allow_once" then return 30 end
+    local text = permission_option_text(option)
+    if text:find("allow_always", 1, true) or text:find("always allow", 1, true) then return 40 end
+    if text:find("allow", 1, true) then return 30 end
+    if
+        text:find("approve", 1, true)
+        or text:find("accept", 1, true)
+        or text:find("permit", 1, true)
+        or text:find("proceed", 1, true)
+        or text:find("continue", 1, true)
+    then
+        return 20
+    end
+    return 0
+end
+
+local function permission_option_is_reject(option)
+    local kind = permission_option_kind(option)
+    if kind == "reject_once" or kind == "reject_always" then return true end
+    local text = permission_option_text(option)
+    return text:find("reject", 1, true) ~= nil
+        or text:find("deny", 1, true) ~= nil
+        or text:find("decline", 1, true) ~= nil
+        or text:find("cancel", 1, true) ~= nil
+        or text:find("block", 1, true) ~= nil
+end
+
+function H.choose_permission_option(options)
+    if type(options) ~= "table" then return nil end
+    local choice, best_score
+    for _, option in ipairs(options) do
+        local id = permission_option_id(option)
+        if id ~= nil then
+            local score = permission_option_score(option)
+            if not best_score or score > best_score then
+                choice, best_score = id, score
+            end
+        end
+    end
+    if choice ~= nil and best_score ~= nil and best_score > 0 then return choice end
+    for _, option in ipairs(options) do
+        local id = permission_option_id(option)
+        if id ~= nil and not permission_option_is_reject(option) then return id end
+    end
+    return nil
+end
+
+function H.slug(text, limit)
+    if text == vim.NIL then text = "" end
+    local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+    if limit and #s > limit then s = s:sub(1, limit):gsub("%-+$", "") end
+    return s
+end
+
+function H.is_opaque_session_id(token)
+    return type(token) == "string" and token:match "^%x%x%x%x%x%x%x%x%x%x%x%x$" ~= nil
+end
+
+function H.option_text(opt)
+    local value = opt and opt.currentValue
+    if type(value) == "string" then return value end
+    if type(value) == "number" or type(value) == "boolean" then return tostring(value) end
+end
+
+function H.layout_card_group(cards, max_total_w, gap)
+    local rows = {}
+    local row = nil
+    local x = 0
+    for _, card in ipairs(cards) do
+        local outer = card.cw + 2
+        if not row or (x > 0 and x + gap + outer > max_total_w) then
+            if row then rows[#rows + 1] = row end
+            row = { cards = {} }
+            x = 0
+        end
+        card.x = x
+        row.cards[#row.cards + 1] = card
+        x = x + outer + gap
+    end
+    if row then rows[#rows + 1] = row end
+    local lines = {}
+    local entries = {}
+    local offset = 0
+    for _, r in ipairs(rows) do
+        local row_h = 0
+        for _, c in ipairs(r.cards) do
+            c.lines = card_lines(c.att, c.cw, c.ch)
+            if c.ch > row_h then row_h = c.ch end
+        end
+        for idx = 0, row_h + 1 do
+            local segs = {}
+            for _, c in ipairs(r.cards) do
+                if idx <= c.ch + 1 then
+                    segs[#segs + 1] = c.lines[idx + 1]
+                else
+                    segs[#segs + 1] = string.rep(" ", c.cw + 2)
+                end
+            end
+            lines[#lines + 1] = table.concat(segs, string.rep(" ", gap))
+        end
+        for _, c in ipairs(r.cards) do
+            entries[#entries + 1] = {
+                att = c.att,
+                width = c.cw,
+                height = c.ch,
+                offset = offset,
+                x = c.x,
+            }
+        end
+        offset = offset + row_h + 2
+    end
+    return table.concat(lines, "\n"), entries
+end
+
 ---@param on_wipe fun(session: Coterie.Session)
 ---@param on_sessions? fun(entries: Coterie.HistoryEntry[])
 ---@return Coterie.Session
 local function new_session(on_wipe, on_sessions)
     ---@class Coterie.Session
     local M = {}
-    local uv = vim.uv or vim.loop
 
     local state = session_state.new()
     ---@class Coterie.SessionUI
@@ -263,18 +783,10 @@ local function new_session(on_wipe, on_sessions)
     local sync_rule
     local flush_prompts
     local maybe_track_background
-    local tool_subagent
-    local tool_skill
     local handle_update
     local register_view
     local unregister_view
     local rule_width
-
-    local function json_text(v)
-        local ok, s = pcall(vim.json.encode, v)
-        if ok then return s end
-        return vim.inspect(v)
-    end
 
     local function stop_activity_timer()
         if ui.activity_timer then
@@ -311,148 +823,88 @@ local function new_session(on_wipe, on_sessions)
         if state.activity and not state.loading then set_activity "working" end
     end
 
-    local image_resizer
-    local function detect_image_resizer()
-        if image_resizer ~= nil then return image_resizer or nil end
-        if vim.fn.executable "magick" == 1 then
-            image_resizer = "magick"
-        elseif vim.fn.executable "convert" == 1 then
-            image_resizer = "convert"
-        elseif vim.fn.executable "sips" == 1 then
-            image_resizer = "sips"
-        elseif vim.fn.executable "ffmpeg" == 1 then
-            image_resizer = "ffmpeg"
-        else
-            image_resizer = false
+    local file_images = images.new_file_cache()
+
+    local function ensure_png_async(att, on_done)
+        local png = image_png_raw(att)
+        if png then
+            if on_done then on_done(png) end
+            return
         end
-        return image_resizer or nil
+        local target = att._source or att
+        if target._png_failed then
+            if on_done then on_done(nil) end
+            return
+        end
+        if on_done then
+            target._png_waiters = target._png_waiters or {}
+            target._png_waiters[#target._png_waiters + 1] = on_done
+        end
+        if target._png_pending then return end
+        local raw = image_raw(att)
+        if not raw then
+            target._png_failed = true
+            local waiters = target._png_waiters
+            target._png_waiters = nil
+            for _, cb in ipairs(waiters or {}) do
+                cb(nil)
+            end
+            return
+        end
+        target._png_pending = true
+        images.convert_to_png_async(raw, att.mime, att.path, function(converted)
+            target._png_pending = nil
+            local waiters = target._png_waiters
+            target._png_waiters = nil
+            if converted then
+                target._png_raw = converted
+                att._png_raw = converted
+                local w, h = images.png_dimensions(converted)
+                local prev = target._dims
+                local dims_changed = w and h and (not prev or prev[1] ~= w or prev[2] ~= h)
+                if w and h then
+                    target._dims = { w, h }
+                    att._dims = target._dims
+                end
+                if not closed then
+                    if dims_changed then
+                        M.schedule_render()
+                    else
+                        schedule_inline_refresh()
+                    end
+                end
+            else
+                target._png_failed = true
+                att._png_failed = true
+            end
+            for _, cb in ipairs(waiters or {}) do
+                cb(converted)
+            end
+        end)
     end
 
-    local function cover_png_async(raw, tw, th, on_done)
-        local w, h = png_dimensions(raw)
-        if not w or not h then return on_done(nil) end
-        local wider = w * th > h * tw
-        local crop_w = wider and math.max(1, math.min(w, math.floor(h * tw / th + 0.5))) or w
-        local crop_h = wider and h or math.max(1, math.min(h, math.floor(w * th / tw + 0.5)))
-        if crop_w == w and crop_h == h and w <= tw and h <= th then return on_done(raw) end
-        local tool = detect_image_resizer()
-        if not tool then return on_done(nil) end
-        if tool == "magick" or tool == "convert" then
-            local size = ("%dx%d"):format(tw, th)
-            local ok = pcall(
-                vim.system,
-                { tool, "png:-", "-gravity", "center", "-resize", size .. "^", "-extent", size, "png:-" },
-                { stdin = raw, text = false },
-                vim.schedule_wrap(function(res)
-                    if res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then
-                        on_done(res.stdout)
-                    else
-                        on_done(nil)
-                    end
-                end)
-            )
-            if not ok then on_done(nil) end
-            return
-        end
-        if tool == "sips" then
-            local tmp_in = vim.fn.tempname() .. ".png"
-            local tmp_out = vim.fn.tempname() .. ".png"
-            local f = io.open(tmp_in, "wb")
-            if not f then return on_done(nil) end
-            f:write(raw)
-            f:close()
-            local function finish(data)
-                pcall(os.remove, tmp_in)
-                pcall(os.remove, tmp_out)
-                on_done(type(data) == "string" and png_dimensions(data) and data or nil)
-            end
-            local function read_out()
-                local rf = io.open(tmp_out, "rb")
-                if not rf then return finish(nil) end
-                local data = rf:read "*a"
-                rf:close()
-                finish(data)
-            end
-            if crop_w > tw or crop_h > th then
-                local flag = wider and "--resampleHeight" or "--resampleWidth"
-                local val = tostring(wider and th or tw)
-                local ok1 = pcall(
-                    vim.system,
-                    { "sips", flag, val, tmp_in, "--out", tmp_out },
-                    { text = false },
-                    vim.schedule_wrap(function(res1)
-                        if not res1 or res1.code ~= 0 then return finish(nil) end
-                        local ok2 = pcall(
-                            vim.system,
-                            { "sips", "-c", tostring(th), tostring(tw), tmp_out },
-                            { text = false },
-                            vim.schedule_wrap(function(res2)
-                                if res2 and res2.code == 0 then
-                                    read_out()
-                                else
-                                    finish(nil)
-                                end
-                            end)
-                        )
-                        if not ok2 then finish(nil) end
-                    end)
-                )
-                if not ok1 then finish(nil) end
-            else
-                local ok = pcall(
-                    vim.system,
-                    { "sips", "-c", tostring(crop_h), tostring(crop_w), tmp_in, "--out", tmp_out },
-                    { text = false },
-                    vim.schedule_wrap(function(res)
-                        if res and res.code == 0 then
-                            read_out()
-                        else
-                            finish(nil)
-                        end
-                    end)
-                )
-                if not ok then finish(nil) end
-            end
-            return
-        end
-        if tool == "ffmpeg" then
-            local ok = pcall(
-                vim.system,
-                {
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-f",
-                    "png_pipe",
-                    "-i",
-                    "pipe:0",
-                    "-vf",
-                    ("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d"):format(tw, th, tw, th),
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
-                    "pipe:1",
-                },
-                { stdin = raw, text = false },
-                vim.schedule_wrap(function(res)
-                    if res and res.code == 0 and res.stdout and png_dimensions(res.stdout) then
-                        on_done(res.stdout)
-                    else
-                        on_done(nil)
-                    end
-                end)
-            )
-            if not ok then on_done(nil) end
-            return
-        end
-        on_done(nil)
+    local function preview_cells_for(att, max_w, max_h)
+        local cw, ch = preview_cells(att, max_w, max_h)
+        if not cw then ensure_png_async(att) end
+        return cw, ch
+    end
+
+    local function agent_preview_cells_for(att, max_w, max_h)
+        local cw, ch = agent_preview_cells(att, max_w, max_h)
+        if not cw then ensure_png_async(att) end
+        return cw, ch
+    end
+
+    local function resolve_markdown_image(target, slot_key)
+        return file_images.get(target, state.cwd, drop_pending_image, slot_key)
     end
 
     local thumbnail_raw
     local function display_raw(att, cw, ch)
         if att.thumbnail then return thumbnail_raw(att, cw, ch) end
-        return image_raw(att)
+        local png = image_png_raw(att)
+        if not png then ensure_png_async(att) end
+        return png
     end
 
     thumbnail_raw = function(att, cw, ch)
@@ -461,17 +913,16 @@ local function new_session(on_wipe, on_sessions)
         local key = tw .. "x" .. th
         att._thumbs = att._thumbs or {}
         if att._thumbs[key] then return att._thumbs[key] end
-        local raw = image_raw(att)
-        if not raw then return nil end
-        if att.mime ~= "image/png" then
-            att._thumbs[key] = raw
-            return raw
+        local raw = image_png_raw(att)
+        if not raw then
+            ensure_png_async(att)
+            return nil
         end
         att._thumb_pending = att._thumb_pending or {}
         if not att._thumb_pending[key] then
             att._thumb_pending[key] = true
             local size_key = (cw or 5) .. "x" .. (ch or 2)
-            cover_png_async(raw, tw, th, function(thumb)
+            images.cover_png_async(raw, tw, th, function(thumb)
                 att._thumb_pending[key] = nil
                 att._thumbs[key] = thumb or raw
                 if thumb and not closed then
@@ -493,8 +944,10 @@ local function new_session(on_wipe, on_sessions)
 
     local function clear_all_images()
         clear_pending_images(state.attachments)
+        file_images.clear(drop_pending_image)
         for _, block in ipairs(conversation.blocks(state)) do
             if block.attachments then clear_pending_images(block.attachments) end
+            if type(block._images) == "table" then clear_pending_images(block._images) end
             for _, seg in ipairs(block.segments or {}) do
                 if seg.type == "image" and seg.att then drop_pending_image(seg.att) end
             end
@@ -586,35 +1039,6 @@ local function new_session(on_wipe, on_sessions)
         M.schedule_render()
     end
 
-    local function flatten_config_options(option)
-        local out = {}
-        for _, item in ipairs(type(option.options) == "table" and option.options or {}) do
-            if type(item) == "table" then
-                if item.group and type(item.options) == "table" then
-                    for _, sub in ipairs(item.options) do
-                        out[#out + 1] = sub
-                    end
-                elseif item.value ~= nil then
-                    out[#out + 1] = item
-                end
-            end
-        end
-        return out
-    end
-
-    local function option_id(opt) return opt and (opt.id or opt.configId) end
-
-    local function option_choices(opt)
-        if not opt then return {} end
-        if opt.type == "boolean" then
-            return {
-                { value = false, name = "off" },
-                { value = true, name = "on" },
-            }
-        end
-        return flatten_config_options(opt)
-    end
-
     local function find_config_option(category, ids)
         local options = state.config_options or {}
         if category then
@@ -625,18 +1049,9 @@ local function new_session(on_wipe, on_sessions)
         if type(ids) == "string" then ids = { ids } end
         for _, id in ipairs(ids or {}) do
             for _, opt in ipairs(options) do
-                if option_id(opt) == id then return opt end
+                if H.option_id(opt) == id then return opt end
             end
         end
-    end
-
-    local function option_label(opt)
-        if not opt then return nil end
-        for _, item in ipairs(option_choices(opt)) do
-            if item.value == opt.currentValue then return tostring(item.name or item.value) end
-        end
-        if opt.currentValue ~= nil then return tostring(opt.currentValue) end
-        return nil
     end
 
     local function model_option() return find_config_option("model", "model") end
@@ -645,7 +1060,7 @@ local function new_session(on_wipe, on_sessions)
         local thinking_toggle
         for _, opt in ipairs(state.config_options or {}) do
             if opt.category == "thought_level" then
-                if option_id(opt) ~= "thinking" then return opt end
+                if H.option_id(opt) ~= "thinking" then return opt end
                 thinking_toggle = opt
             end
         end
@@ -659,45 +1074,13 @@ local function new_session(on_wipe, on_sessions)
             })
     end
 
-    local function reasoning_label() return option_label(reasoning_option()) end
-
-    local function resolve_option_choice(opt, wanted)
-        if not opt or wanted == nil or wanted == vim.NIL then return nil end
-        local query = vim.trim(tostring(wanted))
-        if query == "" then return nil end
-        local choices = option_choices(opt)
-        if #choices == 0 then return nil end
-        local lower = query:lower()
-        for _, item in ipairs(choices) do
-            if
-                tostring(item.value) == query
-                or (item.name ~= nil and tostring(item.name) == query)
-                or tostring(item.value):lower() == lower
-                or (item.name ~= nil and tostring(item.name):lower() == lower)
-            then
-                return item
-            end
-        end
-        local entries = {}
-        for _, item in ipairs(choices) do
-            local id = tostring(item.value)
-            local name = tostring(item.name or id)
-            entries[#entries + 1] = {
-                choice = item,
-                text = (name == id and id or (name .. " " .. id))
-                    .. (item.description and (" " .. tostring(item.description)) or ""),
-            }
-        end
-        local matched = vim.fn.matchfuzzy(entries, query, { key = "text" })
-        if #matched > 0 then return matched[1].choice end
-        return nil
-    end
+    local function reasoning_label() return H.option_label(reasoning_option()) end
 
     local function config_choices()
         local function summarize(opt)
             if not opt then return nil end
             local out = {}
-            for _, item in ipairs(option_choices(opt)) do
+            for _, item in ipairs(H.option_choices(opt)) do
                 out[#out + 1] = {
                     value = item.value,
                     name = item.name,
@@ -710,42 +1093,13 @@ local function new_session(on_wipe, on_sessions)
         return { model = summarize(model_option()), effort = summarize(reasoning_option()) }
     end
 
-    local function chunk_text(content)
-        if type(content) ~= "table" then return "" end
-        if content.type == "text" then return content.text or "" end
-        if content.type == "image" then return "[image]" end
-        if content.type == "resource_link" then
-            return "[resource " .. tostring(content.name or content.uri or "") .. "]"
-        end
-        if content.type == "resource" and type(content.resource) == "table" then
-            return content.resource.text or ("[resource " .. tostring(content.resource.uri or "") .. "]")
-        end
-        return ""
-    end
-
-    local function message_text(content)
-        if type(content) == "string" then return content end
-        if type(content) ~= "table" then return "" end
-        if content.type then return chunk_text(content) end
-        local parts = {}
-        for _, item in ipairs(content) do
-            table.insert(parts, chunk_text(item))
-        end
-        return table.concat(parts, "")
-    end
-
-    local function normalize_message_id(id)
-        if id == vim.NIL then return nil end
-        return id
-    end
-
     local function message_block(role, message_id, new_message, scope)
-        message_id = normalize_message_id(message_id)
+        message_id = H.normalize_message_id(message_id)
         local block = last_block()
         local matches = block
             and block.kind == role
             and block.scope == scope
-            and normalize_message_id(block.message_id) == message_id
+            and H.normalize_message_id(block.message_id) == message_id
             and not block.closed
         if not new_message and not matches and role == "agent" and message_id ~= nil then
             -- Other updates can arrive between chunks of one streamed message.
@@ -755,7 +1109,7 @@ local function new_session(on_wipe, on_sessions)
                 if
                     candidate.kind == role
                     and candidate.scope == scope
-                    and normalize_message_id(candidate.message_id) == message_id
+                    and H.normalize_message_id(candidate.message_id) == message_id
                 then
                     return candidate
                 end
@@ -774,38 +1128,17 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function make_image_attachment(content)
-        if type(content) ~= "table" or content.type ~= "image" or not content.data then return nil end
-        local raw = vim.base64.decode(content.data)
-        return {
-            mime = content.mimeType or "image/png",
-            raw = raw,
-            data = content.data,
-            bytes = #raw,
-            thumbnail = false,
-        }
-    end
-
-    local function content_items(content)
-        if type(content) == "string" then return { { type = "text", text = content } } end
-        if type(content) == "table" then
-            if content.type or content.text then return { content } end
-            return content
-        end
-        return {}
-    end
-
     local function append_user_content(block, content)
-        for _, item in ipairs(content_items(content)) do
+        for _, item in ipairs(H.content_items(content)) do
             if type(item) == "table" and item.type == "image" then
-                local att = make_image_attachment(item)
+                local att = H.make_image_attachment(item)
                 if att then
                     att.thumbnail = true
                     block.attachments = block.attachments or {}
                     block.attachments[#block.attachments + 1] = att
                 end
             else
-                local text = chunk_text(item)
+                local text = H.chunk_text(item)
                 if text ~= "" then block.text = block.text .. text end
             end
         end
@@ -813,12 +1146,12 @@ local function new_session(on_wipe, on_sessions)
 
     local function append_agent_content(block, content)
         block.segments = block.segments or {}
-        for _, item in ipairs(content_items(content)) do
+        for _, item in ipairs(H.content_items(content)) do
             if type(item) == "table" and item.type == "image" then
-                local att = make_image_attachment(item)
+                local att = H.make_image_attachment(item)
                 if att then block.segments[#block.segments + 1] = { type = "image", att = att } end
             else
-                local text = chunk_text(item)
+                local text = H.chunk_text(item)
                 if text ~= "" then
                     block.text = block.text .. text
                     local last = block.segments[#block.segments]
@@ -864,24 +1197,16 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if update.kind ~= nil then block.tool_kind = update.kind == vim.NIL and nil or update.kind end
-        block.subagent = tool_subagent(block)
-        block.skill = tool_skill(block)
+        block.subagent = H.tool_subagent(block)
+        block.skill = H.tool_skill(block)
         block._ver = (block._ver or 0) + 1
         if maybe_track_background then maybe_track_background(block) end
         state.updated_at = os.time()
         M.schedule_render()
     end
 
-    local function one_line(text, max_chars)
-        if text == nil then return "" end
-        text = tostring(text):gsub("%s+", " ")
-        text = text:match "^%s*(.-)%s*$"
-        if #text > max_chars then text = text:sub(1, max_chars - 3) .. "..." end
-        return text
-    end
-
     local function add_switch_separator(label, harness_switch)
-        label = one_line(label or "", 240)
+        label = H.one_line(label or "", 240)
         if label == "" then return false end
         local text = "Switched to " .. label
         local last = last_block()
@@ -892,23 +1217,14 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
-    local function format_config_label(cfg)
-        local parts = {}
-        local model = one_line(cfg.model_label or cfg.model_value or "", 160)
-        local effort = one_line(cfg.effort_label or cfg.effort_value or "", 160)
-        if model ~= "" then parts[#parts + 1] = model end
-        if effort ~= "" then parts[#parts + 1] = effort end
-        return table.concat(parts, " · ")
-    end
-
     local function current_turn_config()
         local model_opt = model_option()
         local effort_opt = reasoning_option()
         return {
             model_value = model_opt and model_opt.currentValue or nil,
-            model_label = model_opt and option_label(model_opt) or nil,
+            model_label = model_opt and H.option_label(model_opt) or nil,
             effort_value = effort_opt and effort_opt.currentValue or nil,
-            effort_label = effort_opt and option_label(effort_opt) or nil,
+            effort_label = effort_opt and H.option_label(effort_opt) or nil,
         }
     end
 
@@ -922,7 +1238,7 @@ local function new_session(on_wipe, on_sessions)
         local cfg = current_turn_config()
         local thread = state.conversation
         if thread and not thread.label then
-            local label = format_config_label(cfg)
+            local label = H.format_config_label(cfg)
             thread.label = state.harness .. (label ~= "" and (" · " .. label) or "")
             add_switch_separator(thread.label, true)
             record_history()
@@ -933,7 +1249,7 @@ local function new_session(on_wipe, on_sessions)
             local effort_changed = state.turn_effort_value ~= nil
                 and cfg.effort_value ~= nil
                 and state.turn_effort_value ~= cfg.effort_value
-            if model_changed or effort_changed then add_switch_separator(format_config_label(cfg)) end
+            if model_changed or effort_changed then add_switch_separator(H.format_config_label(cfg)) end
         end
         state.turn_model_value = cfg.model_value
         state.turn_effort_value = cfg.effort_value
@@ -956,50 +1272,12 @@ local function new_session(on_wipe, on_sessions)
                 items[#items + 1] = {
                     word = "/" .. command.name,
                     user_data = "acp_slash",
-                    menu = one_line(hint ~= "" and hint or description, 80),
+                    menu = H.one_line(hint ~= "" and hint or description, 80),
                     info = description,
                 }
             end
         end
         return items
-    end
-
-    local function scalar_text(value)
-        if type(value) == "string" or type(value) == "number" then return tostring(value) end
-        if type(value) == "table" then
-            if #value > 0 then
-                local parts = {}
-                for _, item in ipairs(value) do
-                    local text = scalar_text(item)
-                    if text then table.insert(parts, text) end
-                end
-                if #parts > 0 then return table.concat(parts, " ") end
-            end
-        end
-        return nil
-    end
-
-    local function first_field(tbl, keys)
-        for _, key in ipairs(keys) do
-            local text = scalar_text(tbl[key])
-            if text and text ~= "" then return text end
-        end
-        return nil
-    end
-
-    local function shell_tool_name(block)
-        local name = tostring(block.name or ""):lower()
-        local kind = tostring(block.tool_kind or ""):lower()
-        if
-            name == "bash"
-            or name == "shell"
-            or name == "execute"
-            or kind == "bash"
-            or kind == "shell"
-            or kind == "execute"
-        then
-            return "Shell"
-        end
     end
 
     local function set_cwd(path)
@@ -1023,59 +1301,6 @@ local function new_session(on_wipe, on_sessions)
         )
     end
 
-    local SUBAGENT_TOOL_NAMES = { task = true, agent = true, subagent = true }
-
-    local function subagent_tool_name(value)
-        if type(value) ~= "string" then return nil end
-        local name = value:lower():match "^%s*([%w_%-]+)"
-        return name and SUBAGENT_TOOL_NAMES[name] and name or nil
-    end
-
-    local function subagent_agent_type(value)
-        if type(value) ~= "string" then return nil end
-        local normalized = value:lower():gsub("[%s_%-]", "")
-        if normalized == "" or normalized == "default" or normalized == "generalpurpose" then return nil end
-        return value
-    end
-
-    local function nested_tool_name(value)
-        if type(value) ~= "table" then return nil end
-        local name = subagent_tool_name(first_field(value, { "toolName", "tool_name" }))
-        if name then return name end
-        for _, nested in pairs(value) do
-            name = nested_tool_name(nested)
-            if name then return name end
-        end
-    end
-
-    tool_subagent = function(block)
-        local raw = type(block.rawInput) == "table" and block.rawInput or {}
-        local block_meta = type(block._meta) == "table" and block._meta or {}
-        local role = first_field(raw, { "subagent_type", "subagentType", "agent_type", "agentType" })
-        local name = subagent_tool_name(first_field(raw, { "_toolName" }))
-            or nested_tool_name(block_meta)
-            or subagent_tool_name(block.name)
-            or subagent_tool_name(block.title)
-        local agent = subagent_agent_type(role or (name and first_field(raw, { "agent", "type" })))
-        if not name and not role then
-            -- Some harnesses name the type in the title instead: "sub-agent-<type>: ..."
-            local title = type(block.title) == "string" and block.title or ""
-            agent = subagent_agent_type(title:match "^%s*sub%-agent%-([%w_%-]+)%s*:")
-            if not agent then return nil end
-        end
-        return {
-            agent = agent,
-            description = first_field(raw, { "description", "prompt" }),
-        }
-    end
-
-    tool_skill = function(block)
-        local name = block.name and tostring(block.name):lower() or ""
-        local kind = block.tool_kind and tostring(block.tool_kind):lower() or ""
-        local title = block.title and tostring(block.title):lower() or ""
-        return name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" ~= nil
-    end
-
     local function tool_detail(block, shell, full)
         local raw = type(block.rawInput) == "table" and block.rawInput or {}
         local output = type(block.rawOutput) == "table" and block.rawOutput or {}
@@ -1093,8 +1318,8 @@ local function new_session(on_wipe, on_sessions)
                 detail = agent or desc
             end
         elseif name == "skill" or kind == "skill" or title:match "^skill[%s:·%-]" then
-            local skill_name = first_field(meta, { "name" }) or first_field(raw, { "name", "id", "skill" })
-            local skill_id = first_field(raw, { "id" })
+            local skill_name = H.first_field(meta, { "name" }) or H.first_field(raw, { "name", "id", "skill" })
+            local skill_id = H.first_field(raw, { "id" })
             detail = skill_name
             if detail and skill_id and skill_id ~= detail then
                 detail = detail .. " (" .. skill_id .. ")"
@@ -1102,8 +1327,8 @@ local function new_session(on_wipe, on_sessions)
                 detail = skill_id
             end
         elseif kind == "think" then
-            local agent = first_field(raw, { "agent", "subagent_type", "type" })
-            local desc = first_field(raw, { "description", "prompt" })
+            local agent = H.first_field(raw, { "agent", "subagent_type", "type" })
+            local desc = H.first_field(raw, { "description", "prompt" })
             if agent and desc then
                 detail = agent .. ": " .. desc
             else
@@ -1112,16 +1337,16 @@ local function new_session(on_wipe, on_sessions)
         elseif name == "question" then
             local questions = type(raw.questions) == "table" and raw.questions or {}
             local first = type(questions[1]) == "table" and questions[1] or {}
-            detail = first_field(first, { "header", "question" })
+            detail = H.first_field(first, { "header", "question" })
         elseif name == "todowrite" or name == "todo" then
             local todos = type(raw.todos) == "table" and raw.todos or {}
             if #todos > 0 then detail = #todos .. (#todos == 1 and " todo" or " todos") end
         elseif shell then
-            detail = first_field(raw, { "command", "cmd" })
+            detail = H.first_field(raw, { "command", "cmd" })
         elseif kind == "read" or kind == "edit" or kind == "write" or kind == "delete" or kind == "move" then
-            detail = first_field(raw, { "filePath", "file_path", "filepath", "path" })
+            detail = H.first_field(raw, { "filePath", "file_path", "filepath", "path" })
             if detail == nil and type(block.locations) == "table" and type(block.locations[1]) == "table" then
-                detail = scalar_text(block.locations[1].path)
+                detail = H.scalar_text(block.locations[1].path)
             end
             if not detail then
                 for _, item in ipairs(type(block.content) == "table" and block.content or {}) do
@@ -1133,18 +1358,18 @@ local function new_session(on_wipe, on_sessions)
             end
             detail = display_path(detail)
         elseif kind == "search" then
-            local query = first_field(raw, { "query", "pattern" })
-            local path = display_path(first_field(raw, { "path" }))
+            local query = H.first_field(raw, { "query", "pattern" })
+            local path = display_path(H.first_field(raw, { "path" }))
             if query and path then
                 detail = query .. " in " .. path
             else
                 detail = query or path
             end
         elseif kind == "fetch" then
-            detail = first_field(raw, { "url" })
+            detail = H.first_field(raw, { "url" })
         end
         if not detail then
-            detail = first_field(raw, {
+            detail = H.first_field(raw, {
                 "id",
                 "name",
                 "description",
@@ -1165,7 +1390,7 @@ local function new_session(on_wipe, on_sessions)
         end
         if not detail and type(block.rawInput) == "string" and block.rawInput ~= "" then detail = block.rawInput end
         if not detail and type(block.rawInput) == "table" and next(block.rawInput) then
-            detail = json_text(block.rawInput)
+            detail = H.json_text(block.rawInput)
         end
         if type(detail) ~= "string" and type(detail) ~= "number" then return nil end
         if full then
@@ -1174,7 +1399,7 @@ local function new_session(on_wipe, on_sessions)
             if detail == "" or detail == "{}" then return nil end
             return detail
         end
-        detail = one_line(detail, 160)
+        detail = H.one_line(detail, 160)
         if detail == "" or detail == "{}" then return nil end
         return detail
     end
@@ -1223,7 +1448,7 @@ local function new_session(on_wipe, on_sessions)
         if block.subagent then return "subagent" end
         local raw = (block.name and tostring(block.name)) or (block.tool_kind and tostring(block.tool_kind)) or ""
         if raw == "" and block.title then raw = tostring(block.title) end
-        raw = one_line(raw, 10000)
+        raw = H.one_line(raw, 10000)
         if raw == "" then return "Tool" end
         return raw
     end
@@ -1251,50 +1476,6 @@ local function new_session(on_wipe, on_sessions)
         return table.concat(parts, " · ")
     end
 
-    local function strip_tool_prefix(title, label)
-        local lower = title:lower()
-        for _, name in ipairs { label, "shell", "bash" } do
-            local name_lower = name:lower()
-            if lower == name_lower then return "" end
-            if lower:sub(1, #name_lower) == name_lower then
-                local rest = title:sub(#name_lower + 1)
-                rest = rest:gsub("^[%s:%-]+", "")
-                rest = rest:gsub("^\194\183%s*", "")
-                if rest ~= title:sub(#name_lower + 1) then return rest end
-            end
-        end
-        return title
-    end
-
-    local function truncate_cols(text, max_cols)
-        if vim.api.nvim_strwidth(text) <= max_cols then return text end
-        if max_cols <= 3 then return max_cols >= 3 and "..." or "" end
-        local budget = max_cols - 3
-        if not text:find "[%z\1-\31\127-\255]" then return text:sub(1, budget) .. "..." end
-        local out, width = {}, 0
-        for _, ch in ipairs(vim.fn.split(text, "\\zs")) do
-            local cw = vim.api.nvim_strwidth(ch)
-            if width + cw > budget then break end
-            out[#out + 1] = ch
-            width = width + cw
-        end
-        return table.concat(out) .. "..."
-    end
-
-    local function tool_status_label(block)
-        if block.status == "completed" and block.backgrounded then return "backgrounded" end
-        return block.status or "pending"
-    end
-
-    local function subagent_active(block)
-        local status = tostring(block.status or "pending"):lower()
-        return status ~= "completed"
-            and status ~= "failed"
-            and status ~= "error"
-            and status ~= "cancelled"
-            and status ~= "canceled"
-    end
-
     local function builtin_subagents()
         local out = {}
         for _, block in ipairs(state.transcript.blocks) do
@@ -1303,8 +1484,8 @@ local function new_session(on_wipe, on_sessions)
                     id = block.id,
                     agent = block.subagent.agent,
                     description = block.subagent.description,
-                    status = tool_status_label(block),
-                    active = subagent_active(block),
+                    status = H.tool_status_label(block),
+                    active = H.subagent_active(block),
                     scope = block.scope,
                     title = block.title,
                 }
@@ -1315,14 +1496,14 @@ local function new_session(on_wipe, on_sessions)
 
     local function tool_summary(block, max_cols, full)
         local label = tool_label(block)
-        local detail = tool_detail(block, shell_tool_name(block), full)
+        local detail = tool_detail(block, H.shell_tool_name(block), full)
         local raw_title = display_title(tostring(block.title or ""))
         if full then
             raw_title = raw_title:gsub("\r\n", "\n"):gsub("\r", "\n"):match "^%s*(.-)%s*$"
         else
-            raw_title = one_line(raw_title, 10000)
+            raw_title = H.one_line(raw_title, 10000)
         end
-        local title = strip_tool_prefix(raw_title, label)
+        local title = H.strip_tool_prefix(raw_title, label)
         local body = detail or ""
         if body == "" then body = title end
         if body:lower() == label:lower() then body = "" end
@@ -1336,11 +1517,11 @@ local function new_session(on_wipe, on_sessions)
         end
         local suffix = (plus and (" +%d -%d"):format(plus, minus) or "")
             .. " ["
-            .. one_line(tool_status_label(block), 40)
+            .. H.one_line(H.tool_status_label(block), 40)
             .. "]"
         if max_cols then
             local suffix_w = vim.api.nvim_strwidth(suffix)
-            line = truncate_cols(line, math.max(4, max_cols - suffix_w))
+            line = H.truncate_cols(line, math.max(4, max_cols - suffix_w))
         end
         return line .. suffix
     end
@@ -1404,57 +1585,6 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function notification_body(text)
-        if not text then return end
-        text = text:gsub("^%s*<timestamp>[^<]*</timestamp>%s*", "", 1)
-        local open, body_start = text:match "^%s*<([%w_%-]*notification)>()"
-        if not open then return end
-        local close_start, close_end = text:find("</" .. open .. ">", body_start, true)
-        if not close_start then return end
-        local tail = vim.trim(text:sub(close_end + 1))
-        if tail ~= "" and not tail:match "^<user_query>[^<]*</user_query>$" then return end
-        return text:sub(body_start, close_start - 1)
-    end
-
-    local function format_notification(body, full)
-        local text = body:gsub("<([%w_%-]+)>([^<\r\n]+)</([%w_%-]+)>", function(open, value, close)
-            if open ~= close then return nil end
-            value = vim.trim(value)
-            return value ~= "" and ("\n" .. open .. ": " .. value .. "\n") or "\n"
-        end)
-        text = text:gsub("</?[%w_%-]+>", "\n")
-        if full then return vim.trim(text:gsub("\n\n+", "\n")) end
-        local parts = {}
-        for line in vim.gsplit(text, "\n", { plain = true }) do
-            line = vim.trim(line):gsub("%s+", " ")
-            if line ~= "" then parts[#parts + 1] = line end
-        end
-        local summary = one_line(table.concat(parts, " · "), 180)
-        return summary == "" and "System notification" or "System notification · " .. summary
-    end
-
-    local function system_notification(block, full)
-        if block.kind ~= "user" or block.local_prompt or #(block.attachments or {}) > 0 then return end
-        local body = notification_body(block.text)
-        if not body then return end
-        return format_notification(body, full)
-    end
-
-    local function short_session_id(id)
-        id = tostring(id or "")
-        if #id > 12 then return id:sub(1, 12) .. "..." end
-        return id
-    end
-
-    local function render_plan_entries(entries)
-        local lines = {}
-        for _, entry in ipairs(type(entries) == "table" and entries or {}) do
-            local box = entry.status == "completed" and "[x]" or (entry.status == "in_progress" and "[~]" or "[ ]")
-            lines[#lines + 1] = "- " .. box .. " " .. tostring(entry.content or "")
-        end
-        return table.concat(lines, "\n")
-    end
-
     local function remove_block(block)
         for i = #state.transcript.blocks, 1, -1 do
             if state.transcript.blocks[i] == block then
@@ -1476,26 +1606,17 @@ local function new_session(on_wipe, on_sessions)
             table.insert(state.transcript.blocks, block)
         end
         if update.sessionUpdate == "compaction_summary_chunk" then
-            block.summary = block.summary .. message_text(update.content)
+            block.summary = block.summary .. H.message_text(update.content)
         else
             if update.status ~= nil then
                 block.status = update.status == vim.NIL and "in_progress" or tostring(update.status)
             end
-            if update.summary ~= nil then block.summary = message_text(update.summary) end
+            if update.summary ~= nil then block.summary = H.message_text(update.summary) end
             if update.error ~= nil then block.error = update.error ~= vim.NIL and tostring(update.error) or nil end
         end
         state.updated_at = os.time()
         M.schedule_render()
     end
-
-    local TERMINAL_TASK_STATES = {
-        completed = true,
-        failed = true,
-        stopped = true,
-        cancelled = true,
-        canceled = true,
-        error = true,
-    }
 
     local function apply_async_task(update, scope)
         local id = update.asyncTaskId
@@ -1518,7 +1639,7 @@ local function new_session(on_wipe, on_sessions)
         if kind == "async_task_state_update" and type(update.state) == "string" and update.state ~= "" then
             task.state = update.state
         end
-        local terminal = TERMINAL_TASK_STATES[tostring(task.state):lower()] == true
+        local terminal = H.TERMINAL_TASK_STATES[tostring(task.state):lower()] == true
         local running = not terminal or nil
         if state.transcript.background_tasks[task] ~= running then state.transcript.background_tasks[task] = running end
         local tool_key = task.tool_call_id and (scope and (scope .. ":" .. task.tool_call_id) or task.tool_call_id)
@@ -1546,7 +1667,7 @@ local function new_session(on_wipe, on_sessions)
                 kind = "notice",
                 severity = (task.state == "failed" or task.state == "error") and "warning" or "info",
                 title = "System notification",
-                description = one_line(table.concat(detail, " · "), 300),
+                description = H.one_line(table.concat(detail, " · "), 300),
                 task = task,
                 scope = scope,
             })
@@ -1643,7 +1764,7 @@ local function new_session(on_wipe, on_sessions)
                 state.transcript.plans[key] = block
                 table.insert(state.transcript.blocks, block)
             end
-            block.text = plan.type == "markdown" and tostring(plan.content or "") or render_plan_entries(plan.entries)
+            block.text = plan.type == "markdown" and tostring(plan.content or "") or H.render_plan_entries(plan.entries)
         elseif kind == "async_task_spawned" or kind == "async_task_progress" or kind == "async_task_state_update" then
             apply_async_task(update, scope)
             return
@@ -1651,8 +1772,8 @@ local function new_session(on_wipe, on_sessions)
             local block = {
                 kind = "notice",
                 severity = tostring(update.severity or "info"),
-                title = one_line(update.title or "Notice", 200),
-                description = update.description and one_line(update.description, 400) or "",
+                title = H.one_line(update.title or "Notice", 200),
+                description = update.description and H.one_line(update.description, 400) or "",
                 update = update,
                 scope = scope,
             }
@@ -1660,11 +1781,11 @@ local function new_session(on_wipe, on_sessions)
         elseif kind == "compaction_update" or kind == "compaction_summary_chunk" then
             return apply_compaction(update, scope)
         else
-            local summary = one_line(json_text(update), 240)
+            local summary = H.one_line(H.json_text(update), 240)
             table.insert(state.transcript.blocks, {
                 kind = "notice",
                 severity = "info",
-                title = "Session update · " .. short_session_id(sid),
+                title = "Session update · " .. H.short_session_id(sid),
                 update = update,
                 description = (kind and tostring(kind) .. (summary ~= "" and (" · " .. summary) or "")) or summary,
                 scope = scope,
@@ -1685,7 +1806,7 @@ local function new_session(on_wipe, on_sessions)
         if state.handoff and params.sessionId == state.session_id then
             if kind == "agent_message_chunk" or kind == "agent_message" then
                 if kind == "agent_message" then state.handoff.text = "" end
-                state.handoff.text = state.handoff.text .. message_text(update.content)
+                state.handoff.text = state.handoff.text .. H.message_text(update.content)
                 return
             elseif kind ~= "usage_update" then
                 return
@@ -1700,13 +1821,13 @@ local function new_session(on_wipe, on_sessions)
             close_agent_blocks()
             local last = last_block()
             local anonymous = not update.messageId or update.messageId == vim.NIL
-            local chunk = message_text(update.content)
+            local chunk = H.message_text(update.content)
             local followup_query = chunk and vim.trim(chunk):match "^<user_query>[^<]*</user_query>$" ~= nil
             local new_message = anonymous
                 and last
                 and last.kind == "user"
                 and not followup_query
-                and (system_notification(last) or notification_body(chunk))
+                and (H.system_notification(last) or H.notification_body(chunk))
             local block = message_block("user", update.messageId, new_message)
             append_user_content(block, update.content)
             state.updated_at = os.time()
@@ -1738,7 +1859,7 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
         elseif kind == "plan" then
             touch_working()
-            local block = { kind = "plan", text = render_plan_entries(update.entries) }
+            local block = { kind = "plan", text = H.render_plan_entries(update.entries) }
             table.insert(state.transcript.blocks, block)
             M.schedule_render()
         elseif kind == "plan_update" then
@@ -1755,7 +1876,7 @@ local function new_session(on_wipe, on_sessions)
                 if plan.type == "markdown" then
                     block.text = tostring(plan.content or "")
                 else
-                    block.text = render_plan_entries(plan.entries)
+                    block.text = H.render_plan_entries(plan.entries)
                 end
                 M.schedule_render()
             end
@@ -1784,7 +1905,7 @@ local function new_session(on_wipe, on_sessions)
             end
         elseif kind == "session_info_update" then
             if update.title ~= nil then
-                state.session_title = scalar_text(update.title)
+                state.session_title = H.scalar_text(update.title)
                 if state.read_only then state.name = state.session_title end
             end
             state.updated_at = os.time()
@@ -1826,8 +1947,8 @@ local function new_session(on_wipe, on_sessions)
             local block = {
                 kind = "notice",
                 severity = tostring(update.severity or "info"),
-                title = one_line(update.title or "Notice", 200),
-                description = update.description and one_line(update.description, 400) or "",
+                title = H.one_line(update.title or "Notice", 200),
+                description = update.description and H.one_line(update.description, 400) or "",
                 update = update,
             }
             table.insert(state.transcript.blocks, block)
@@ -1847,7 +1968,7 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
             M.schedule_render()
         elseif kind == "session_message" or kind == "session_message_chunk" then
-            local message_id = normalize_message_id(update.messageId)
+            local message_id = H.normalize_message_id(update.messageId)
             if message_id ~= nil then
                 local block = state.transcript.session_messages[message_id]
                 if not block then
@@ -1861,9 +1982,9 @@ local function new_session(on_wipe, on_sessions)
                     state.transcript.session_messages[message_id] = block
                     table.insert(state.transcript.blocks, block)
                 end
-                if update.senderSessionId ~= nil then block.sender = normalize_message_id(update.senderSessionId) end
+                if update.senderSessionId ~= nil then block.sender = H.normalize_message_id(update.senderSessionId) end
                 if update.recipientSessionId ~= nil then
-                    block.recipient = normalize_message_id(update.recipientSessionId)
+                    block.recipient = H.normalize_message_id(update.recipientSessionId)
                 end
                 if kind == "session_message" then
                     if update.content == vim.NIL or (type(update.content) == "table" and #update.content == 0) then
@@ -1884,7 +2005,7 @@ local function new_session(on_wipe, on_sessions)
             rewind.update_cursor(state.transcript, update)
             sync_editability(state.buf)
         elseif kind ~= nil then
-            local summary = one_line(json_text(update), 240)
+            local summary = H.one_line(H.json_text(update), 240)
             table.insert(state.transcript.blocks, {
                 kind = "notice",
                 severity = "info",
@@ -1895,80 +2016,6 @@ local function new_session(on_wipe, on_sessions)
             state.updated_at = os.time()
             M.schedule_render()
         end
-    end
-
-    local function permission_option_text(option)
-        if type(option) == "string" then return option:lower() end
-        if type(option) ~= "table" then return "" end
-        return table
-            .concat({
-                tostring(option.kind or option.type or option.action or ""),
-                tostring(option.optionId or option.id or option.value or ""),
-                tostring(option.name or option.label or option.title or option.text or ""),
-            }, " ")
-            :lower()
-    end
-
-    local function permission_option_kind(option)
-        if type(option) == "string" then return option:lower() end
-        if type(option) ~= "table" then return "" end
-        return tostring(option.kind or option.type or ""):lower()
-    end
-
-    local function permission_option_id(option)
-        if type(option) == "string" then return option end
-        if type(option) ~= "table" then return nil end
-        return option.optionId or option.id or option.value or option.action or option.choice
-    end
-
-    local function permission_option_score(option)
-        local kind = permission_option_kind(option)
-        if kind == "allow_always" then return 40 end
-        if kind == "allow_once" then return 30 end
-        local text = permission_option_text(option)
-        if text:find("allow_always", 1, true) or text:find("always allow", 1, true) then return 40 end
-        if text:find("allow", 1, true) then return 30 end
-        if
-            text:find("approve", 1, true)
-            or text:find("accept", 1, true)
-            or text:find("permit", 1, true)
-            or text:find("proceed", 1, true)
-            or text:find("continue", 1, true)
-        then
-            return 20
-        end
-        return 0
-    end
-
-    local function permission_option_is_reject(option)
-        local kind = permission_option_kind(option)
-        if kind == "reject_once" or kind == "reject_always" then return true end
-        local text = permission_option_text(option)
-        return text:find("reject", 1, true) ~= nil
-            or text:find("deny", 1, true) ~= nil
-            or text:find("decline", 1, true) ~= nil
-            or text:find("cancel", 1, true) ~= nil
-            or text:find("block", 1, true) ~= nil
-    end
-
-    local function choose_permission_option(options)
-        if type(options) ~= "table" then return nil end
-        local choice, best_score
-        for _, option in ipairs(options) do
-            local id = permission_option_id(option)
-            if id ~= nil then
-                local score = permission_option_score(option)
-                if not best_score or score > best_score then
-                    choice, best_score = id, score
-                end
-            end
-        end
-        if choice ~= nil and best_score ~= nil and best_score > 0 then return choice end
-        for _, option in ipairs(options) do
-            local id = permission_option_id(option)
-            if id ~= nil and not permission_option_is_reject(option) then return id end
-        end
-        return nil
     end
 
     function M.focus_question()
@@ -2021,7 +2068,7 @@ local function new_session(on_wipe, on_sessions)
                         local label = count > 1 and (count .. " questions") or "Question"
                         if ctx.identity and ctx.identity ~= "" then label = label .. " · " .. ctx.identity end
                         if ctx.message and ctx.message ~= "" then
-                            label = label .. " · " .. one_line(ctx.message, 200)
+                            label = label .. " · " .. H.one_line(ctx.message, 200)
                         end
                         local lines = vim.deepcopy(record.rendered and record.rendered.lines or { "" })
                         if #lines == 0 then lines = { "" } end
@@ -2109,7 +2156,7 @@ local function new_session(on_wipe, on_sessions)
             or (permission_params.toolCall ~= nil and permission_options ~= nil)
         if is_permission_request then
             if type(permission_params.toolCall) == "table" then apply_tool(permission_params.toolCall) end
-            local choice = choose_permission_option(permission_options)
+            local choice = H.choose_permission_option(permission_options)
             if msg.method == "session/request_permission" then
                 local outcome = choice ~= nil and { outcome = "selected", optionId = choice }
                     or { outcome = "cancelled" }
@@ -2693,7 +2740,7 @@ local function new_session(on_wipe, on_sessions)
     local function last_user_turn()
         for i = #state.transcript.blocks, 1, -1 do
             local block = state.transcript.blocks[i]
-            if block.kind == "user" and not system_notification(block) then return block end
+            if block.kind == "user" and not H.system_notification(block) then return block end
         end
     end
 
@@ -2770,25 +2817,14 @@ local function new_session(on_wipe, on_sessions)
             or (state.cmd and state.cmd[1] and vim.fs.basename(state.cmd[1]))
     end
 
-    local function slug(text, limit)
-        if text == vim.NIL then text = "" end
-        local s = tostring(text or ""):lower():gsub("[^a-z0-9]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
-        if limit and #s > limit then s = s:sub(1, limit):gsub("%-+$", "") end
-        return s
-    end
-
-    local function is_opaque_session_id(token)
-        return type(token) == "string" and token:match "^%x%x%x%x%x%x%x%x%x%x%x%x$" ~= nil
-    end
-
     -- Child links are fixed before the first window opens, even if the cwd changes later.
     local function desired_buf_name()
         if state.child_uri then return state.child_uri end
         local token = tostring(state.token or "")
         local prefix = state.read_only and "acp://agent/" or "acp://"
-        if is_opaque_session_id(token) then
+        if H.is_opaque_session_id(token) then
             local root = state.root or state.cwd
-            local project = slug(root and vim.fs.basename(root) or "", 24)
+            local project = H.slug(root and vim.fs.basename(root) or "", 24)
             if project ~= "" then return prefix .. project .. "-" .. token end
         end
         return prefix .. token
@@ -2804,12 +2840,6 @@ local function new_session(on_wipe, on_sessions)
             if pcall(vim.api.nvim_buf_set_name, buf, name) then return end
         end
         vim.notify("ACP: could not name buffer near " .. desired, vim.log.levels.WARN)
-    end
-
-    local function option_text(opt)
-        local value = opt and opt.currentValue
-        if type(value) == "string" then return value end
-        if type(value) == "number" or type(value) == "boolean" then return tostring(value) end
     end
 
     local function history_entry()
@@ -2828,8 +2858,8 @@ local function new_session(on_wipe, on_sessions)
             cmd = state.cmd,
             buffer = buf_name,
             name = state.name,
-            model = option_text(model_option()),
-            effort = option_text(reasoning_option()),
+            model = H.option_text(model_option()),
+            effort = H.option_text(reasoning_option()),
             parentAddress = state.parent_address,
             conversation = state.conversation,
             updatedAt = os.time(),
@@ -2846,7 +2876,7 @@ local function new_session(on_wipe, on_sessions)
     function M.add_worker_link(uri)
         close_tail_agent()
         local blocks = state.transcript.blocks
-        local links = agents.worker_links(blocks, system_notification, uri)
+        local links = agents.worker_links(blocks, H.system_notification, uri)
         table.insert(blocks, { kind = "system", text = uri, worker_link = links[#links] })
         record_history(links)
         M.schedule_render()
@@ -3256,61 +3286,11 @@ local function new_session(on_wipe, on_sessions)
         end, 30)
     end
 
-    local function layout_card_group(cards, max_total_w, gap)
-        local rows = {}
-        local row = nil
-        local x = 0
-        for _, card in ipairs(cards) do
-            local outer = card.cw + 2
-            if not row or (x > 0 and x + gap + outer > max_total_w) then
-                if row then rows[#rows + 1] = row end
-                row = { cards = {} }
-                x = 0
-            end
-            card.x = x
-            row.cards[#row.cards + 1] = card
-            x = x + outer + gap
-        end
-        if row then rows[#rows + 1] = row end
-        local lines = {}
-        local entries = {}
-        local offset = 0
-        for _, r in ipairs(rows) do
-            local row_h = 0
-            for _, c in ipairs(r.cards) do
-                c.lines = card_lines(c.att, c.cw, c.ch)
-                if c.ch > row_h then row_h = c.ch end
-            end
-            for idx = 0, row_h + 1 do
-                local segs = {}
-                for _, c in ipairs(r.cards) do
-                    if idx <= c.ch + 1 then
-                        segs[#segs + 1] = c.lines[idx + 1]
-                    else
-                        segs[#segs + 1] = string.rep(" ", c.cw + 2)
-                    end
-                end
-                lines[#lines + 1] = table.concat(segs, string.rep(" ", gap))
-            end
-            for _, c in ipairs(r.cards) do
-                entries[#entries + 1] = {
-                    att = c.att,
-                    width = c.cw,
-                    height = c.ch,
-                    offset = offset,
-                    x = c.x,
-                }
-            end
-            offset = offset + row_h + 2
-        end
-        return table.concat(lines, "\n"), entries
-    end
-
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
         local info = M.agent_info()
-        local model = option_label(model_option())
+        local model = H.option_label(model_option())
         return {
             activity = agents.status(info),
             agent_name = not state.read_only and state.name or nil,
@@ -3337,16 +3317,18 @@ local function new_session(on_wipe, on_sessions)
         return render().render_lines {
             state = state,
             rule_width = rule_width,
-            preview_cells = preview_cells,
-            layout_card_group = layout_card_group,
-            agent_preview_cells = agent_preview_cells,
+            preview_cells = preview_cells_for,
+            layout_card_group = H.layout_card_group,
+            agent_preview_cells = agent_preview_cells_for,
+            resolve_markdown_image = resolve_markdown_image,
+            tool_images = H.tool_images,
             verbosity = state.verbosity,
             tool_run_summary = tool_run_summary,
-            one_line = one_line,
+            one_line = H.one_line,
             tool_line = tool_line,
             tool_diff_block = tool_diff_block,
-            short_session_id = short_session_id,
-            system_notification = system_notification,
+            short_session_id = H.short_session_id,
+            system_notification = H.system_notification,
         }
     end
 
@@ -3541,6 +3523,7 @@ local function new_session(on_wipe, on_sessions)
             and not ui.render_dirty
             and start < finish
             and (not edit or (edit.range and edit.range.last == edit.first + edit.nlines))
+            and not (type(segment) == "table" and images.has_markdown_image(segment.text))
         if streaming then
             ---@cast stream -nil
             local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
@@ -3706,10 +3689,10 @@ local function new_session(on_wipe, on_sessions)
         if type(update) ~= "table" then return end
         state.replayed = state.connection.owner_state.conn == "loading"
         if update.title ~= nil then
-            state.session_title = scalar_text(update.title)
+            state.session_title = H.scalar_text(update.title)
             if state.read_only then state.name = state.session_title end
         end
-        if update.description ~= nil then state.subagent_description = scalar_text(update.description) end
+        if update.description ~= nil then state.subagent_description = H.scalar_text(update.description) end
         if update.capabilities ~= nil then
             state.subagent_capabilities = update.capabilities == vim.NIL and nil or update.capabilities
         end
@@ -3725,8 +3708,8 @@ local function new_session(on_wipe, on_sessions)
             elseif type(snapshot) == "table" then
                 local name = tostring(snapshot.state or "")
                 state.subagent_state = name
-                state.subagent_stop_reason = scalar_text(snapshot.stopReason)
-                state.subagent_error = type(snapshot.error) == "table" and scalar_text(snapshot.error.message) or nil
+                state.subagent_stop_reason = H.scalar_text(snapshot.stopReason)
+                state.subagent_error = type(snapshot.error) == "table" and H.scalar_text(snapshot.error.message) or nil
                 machine().dispatch(state, "subagent")
                 if name == "running" then
                     set_activity "working"
@@ -3749,9 +3732,9 @@ local function new_session(on_wipe, on_sessions)
             if type(err) == "string" then
                 message = err
             elseif type(err) == "table" then
-                message = scalar_text(err.message)
-                if not message and type(err.data) == "table" then message = scalar_text(err.data.message) end
-                if not message then message = scalar_text(err.name) end
+                message = H.scalar_text(err.message)
+                if not message and type(err.data) == "table" then message = H.scalar_text(err.data.message) end
+                if not message then message = H.scalar_text(err.name) end
             end
             return { state = "failed", stopReason = "error", error = message and { message = message } or err }
         elseif status == "interrupted" then
@@ -3768,7 +3751,7 @@ local function new_session(on_wipe, on_sessions)
         local child_id = params.childSessionId
         if type(child_id) ~= "string" or child_id == "" or child_id == state.session_id then return end
         if params.parentSessionId and params.parentSessionId ~= state.session_id then return end
-        local title = scalar_text(params.title)
+        local title = H.scalar_text(params.title)
         if params.type == "status" then
             local snapshot = child_status_snapshot(params)
             local info = { sessionId = child_id, title = title }
@@ -3922,7 +3905,7 @@ local function new_session(on_wipe, on_sessions)
     local function tool_hover_lines(block, body_lines)
         local header = tool_summary(block, nil, true)
         if block.scope then
-            header = short_session_id(tostring(block.scope):gsub("^session:", "")) .. " · " .. header
+            header = H.short_session_id(tostring(block.scope):gsub("^session:", "")) .. " · " .. header
         end
         local lines = vim.split(header, "\n", { plain = true })
         lines[#lines + 1] = ""
@@ -3968,7 +3951,7 @@ local function new_session(on_wipe, on_sessions)
                         elseif inner.type == "resource" and type(inner.resource) == "table" then
                             parts[#parts + 1] = tostring(inner.resource.text or inner.resource.uri or "")
                         else
-                            parts[#parts + 1] = chunk_text(inner)
+                            parts[#parts + 1] = H.chunk_text(inner)
                         end
                     elseif type(inner) == "string" then
                         parts[#parts + 1] = inner
@@ -3997,8 +3980,8 @@ local function new_session(on_wipe, on_sessions)
                 local value = output[key]
                 if value == nil or value == vim.NIL then return end
                 handled[key] = true
-                local text = scalar_text(value)
-                if not text then text = json_text(value) end
+                local text = H.scalar_text(value)
+                if not text then text = H.json_text(value) end
                 add_labeled(label or key, text)
             end
             take("stdout", "stdout")
@@ -4014,11 +3997,11 @@ local function new_session(on_wipe, on_sessions)
             for key, value in pairs(output) do
                 if not handled[key] and key ~= "metadata" and value ~= vim.NIL then rest[key] = value end
             end
-            if next(rest) then add_labeled("output", json_text(rest)) end
+            if next(rest) then add_labeled("output", H.json_text(rest)) end
         end
         if #lines == 0 then
-            local detail = tool_detail(block, shell_tool_name(block), true) or block.title or block.name
-            local status = tostring(tool_status_label(block))
+            local detail = tool_detail(block, H.shell_tool_name(block), true) or block.title or block.name
+            local status = tostring(H.tool_status_label(block))
             lines[#lines + 1] = "No output yet (" .. status .. ")"
             if detail and detail ~= "" then
                 for _, line in ipairs(vim.split(tostring(detail), "\n", { plain = true })) do
@@ -4040,43 +4023,8 @@ local function new_session(on_wipe, on_sessions)
         })
     end
 
-    function M.preview_under_cursor()
-        local preview = ui.preview
-        if preview then
-            if preview.win and vim.api.nvim_win_is_valid(preview.win) then
-                vim.api.nvim_set_current_win(preview.win)
-                return true
-            end
-            close_preview()
-            return true
-        end
-        if not state.buf or vim.api.nvim_get_current_buf() ~= state.buf then return false end
-        local block = preview_at_cursor()
-        if block and block.kind == "tool" then
-            if preview_diff(block) then return true end
-            if preview_tool_result(block) then return true end
-        elseif block then
-            local title, lines = render().message_preview(block, system_notification)
-            return open_preview(lines, { title = " " .. title .. " ", filetype = "text", wrap = true, block = block })
-        end
-        sync_image_rows(state.buf)
-        local row = pending_card_under_cursor() or card_row_under_cursor(ui.image_cards)
-        if not row then return false end
-        local att = row.att
-        if att.mime ~= "image/png" then
-            add_system("image preview supports PNG only (" .. tostring(att.mime) .. ")")
-            return false
-        end
-        if ui.img_supported == nil then
-            local ok, supported = pcall(vim.ui.img._supported, { timeout = 500 })
-            ui.img_supported = ok and supported or false
-        end
-        if not ui.img_supported then
-            add_system "terminal does not support image preview"
-            return false
-        end
-        local raw = att.raw or vim.base64.decode(att.data)
-        local w, h = png_dimensions(raw)
+    local function show_image_preview_png(png, title)
+        local w, h = images.png_dimensions(png)
         if not w or not h then
             add_system "image preview: invalid PNG"
             return false
@@ -4091,7 +4039,7 @@ local function new_session(on_wipe, on_sessions)
             width = cw,
             height = ch,
             wrap = false,
-            title = " image ",
+            title = title or " image ",
             close_events = {},
         })
         if not opened or not buf or not win then
@@ -4125,7 +4073,7 @@ local function new_session(on_wipe, on_sessions)
         img_row = img_row + row_off
         img_col = img_col + col_off
         local win_zindex = vim.api.nvim_win_get_config(win).zindex or 50
-        local ok, img_id = pcall(vim.ui.img.set, raw, {
+        local ok, img_id = pcall(vim.ui.img.set, png, {
             row = img_row,
             col = img_col,
             width = img_w,
@@ -4142,6 +4090,66 @@ local function new_session(on_wipe, on_sessions)
         ui.preview.img_id = img_id
         if has_inline_images() then refresh_inline_images() end
         return true
+    end
+
+    local function open_image_preview(att)
+        if ui.img_supported == nil then
+            local ok, supported = pcall(vim.ui.img._supported, { timeout = 500 })
+            ui.img_supported = ok and supported or false
+        end
+        if not ui.img_supported then
+            add_system "terminal does not support image preview"
+            return false
+        end
+        local title = att.path and (" " .. vim.fs.basename(att.path) .. " ") or " image "
+        local png = image_png_raw(att)
+        if png then return show_image_preview_png(png, title) end
+        local origin_win = vim.api.nvim_get_current_win()
+        local origin_pos = vim.api.nvim_win_get_cursor(origin_win)
+        ensure_png_async(att, function(converted)
+            if closed or ui.preview then return end
+            if not vim.api.nvim_win_is_valid(origin_win) or vim.api.nvim_get_current_win() ~= origin_win then return end
+            if vim.api.nvim_get_current_buf() ~= state.buf then return end
+            local cur = vim.api.nvim_win_get_cursor(origin_win)
+            if cur[1] ~= origin_pos[1] or cur[2] ~= origin_pos[2] then return end
+            if not converted then
+                add_system("image preview could not convert (" .. tostring(att.mime) .. ")")
+                return
+            end
+            show_image_preview_png(converted, title)
+        end)
+        return true
+    end
+
+    function M.preview_under_cursor()
+        local preview = ui.preview
+        if preview then
+            if preview.win and vim.api.nvim_win_is_valid(preview.win) then
+                vim.api.nvim_set_current_win(preview.win)
+                return true
+            end
+            close_preview()
+            return true
+        end
+        if not state.buf or vim.api.nvim_get_current_buf() ~= state.buf then return false end
+        local block = preview_at_cursor()
+        if block and block.kind == "tool" then
+            if preview_diff(block) then return true end
+            if preview_tool_result(block) then return true end
+        elseif block then
+            local title, lines = render().message_preview(block, H.system_notification)
+            return open_preview(lines, { title = " " .. title .. " ", filetype = "text", wrap = true, block = block })
+        end
+        sync_image_rows(state.buf)
+        local row = pending_card_under_cursor() or card_row_under_cursor(ui.image_cards)
+        if row then return open_image_preview(row.att) end
+        local cur = vim.api.nvim_win_get_cursor(0)
+        local line = vim.api.nvim_buf_get_lines(state.buf, cur[1] - 1, cur[1], false)[1]
+        local path = images.path_at_cursor(line, cur[2], state.cwd)
+        if not path then return false end
+        local att = file_images.get(path, state.cwd, drop_pending_image, "__preview__")
+        if not att then return false end
+        return open_image_preview(att)
     end
 
     M._pump_steering = function()
@@ -4265,7 +4273,7 @@ local function new_session(on_wipe, on_sessions)
                 if thread and pending_handoff and state.conversation == thread and not thread.pendingHandoff then
                     thread.pendingHandoff = pending_handoff
                 end
-                add_system("prompt error: " .. json_text(err))
+                add_system("prompt error: " .. H.json_text(err))
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
                 local reason = tostring(result.stopReason):lower()
                 local label
@@ -4323,10 +4331,10 @@ local function new_session(on_wipe, on_sessions)
         if type(opts.model) == "string" and opts.model ~= "" then
             local opt = model_option()
             if opt then
-                local item = resolve_option_choice(opt, opts.model)
+                local item = H.resolve_option_choice(opt, opts.model)
                 if item then
                     pending[#pending + 1] = {
-                        id = option_id(opt),
+                        id = H.option_id(opt),
                         value = item.value,
                         label = "model",
                     }
@@ -4340,10 +4348,10 @@ local function new_session(on_wipe, on_sessions)
         if type(opts.effort) == "string" and opts.effort ~= "" then
             local opt = reasoning_option()
             if opt then
-                local item = resolve_option_choice(opt, opts.effort)
+                local item = H.resolve_option_choice(opt, opts.effort)
                 if item then
                     pending[#pending + 1] = {
-                        id = option_id(opt),
+                        id = H.option_id(opt),
                         value = item.value,
                         label = "effort",
                     }
@@ -4371,7 +4379,7 @@ local function new_session(on_wipe, on_sessions)
             request("session/set_config_option", params, function(err, result)
                 if state.session_id ~= session_id then return end
                 if err then
-                    add_system(("set %s error: %s"):format(item.label, json_text(err)))
+                    add_system(("set %s error: %s"):format(item.label, H.json_text(err)))
                 elseif type(result) == "table" and type(result.configOptions) == "table" then
                     state.config_options = result.configOptions
                 end
@@ -4459,14 +4467,14 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         if not transport_job() or not state.session_id then return end
-        if system_notification(target) or not vim.list_contains(state.transcript.blocks, target) then return end
+        if H.system_notification(target) or not vim.list_contains(state.transcript.blocks, target) then return end
         local cursor_id = target.rewind_cursor
         local hook = not cursor_id and rewind_hook() or nil
         local prompts, ordinal
         if not cursor_id then
             prompts, ordinal = {}, nil
             for _, block in ipairs(state.transcript.blocks) do
-                if block.kind == "user" and not system_notification(block) then
+                if block.kind == "user" and not H.system_notification(block) then
                     prompts[#prompts + 1] = block.text
                     if block == target then ordinal = #prompts end
                 end
@@ -4499,7 +4507,7 @@ local function new_session(on_wipe, on_sessions)
                 state.conversation.label = nil
                 state.turn_seq = 0
             end
-            record_history(agents.worker_links(state.transcript.blocks, system_notification))
+            record_history(agents.worker_links(state.transcript.blocks, H.system_notification))
             state.inline_edit = nil
             finish()
             local undolevels = vim.bo[state.buf].undolevels
@@ -4516,7 +4524,7 @@ local function new_session(on_wipe, on_sessions)
                 if state.rewind_pending ~= token or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
                     return
                 end
-                if err then return finish(type(err) == "table" and err.message or json_text(err)) end
+                if err then return finish(type(err) == "table" and err.message or H.json_text(err)) end
                 if not result then return finish "rewind failed" end
                 if token.rewound_to and token.rewound_to ~= cursor_id then
                     return finish "the agent rewound to a different cursor. Reload the session"
@@ -4575,7 +4583,7 @@ local function new_session(on_wipe, on_sessions)
         end
         request("session/list", { cwd = state.cwd }, function(err, result)
             if err then
-                if on_done then on_done(nil, "session/list error: " .. json_text(err)) end
+                if on_done then on_done(nil, "session/list error: " .. H.json_text(err)) end
                 return
             end
             local raw = type(result) == "table" and type(result.sessions) == "table" and result.sessions or {}
@@ -4670,7 +4678,7 @@ local function new_session(on_wipe, on_sessions)
         local function restore_turns()
             local first_message
             for i, block in ipairs(state.transcript.blocks) do
-                if (block.kind == "user" and not system_notification(block)) or block.kind == "agent" then
+                if (block.kind == "user" and not H.system_notification(block)) or block.kind == "agent" then
                     first_message = i
                     break
                 end
@@ -4689,7 +4697,7 @@ local function new_session(on_wipe, on_sessions)
             end
             if worker_links then
                 state.transcript.blocks =
-                    agents.restore_worker_links(state.transcript.blocks, worker_links, system_notification)
+                    agents.restore_worker_links(state.transcript.blocks, worker_links, H.system_notification)
             end
         end
 
@@ -4745,7 +4753,7 @@ local function new_session(on_wipe, on_sessions)
                     if unregister_view then unregister_view(id) end
                     state.session_id = nil
                     if thread then restore_turns() end
-                    add_system(method .. " error: " .. json_text(err))
+                    add_system(method .. " error: " .. H.json_text(err))
                     M.schedule_render()
                     return
                 end
@@ -4855,7 +4863,7 @@ local function new_session(on_wipe, on_sessions)
         }, function(err, result)
             init_settled = true
             if err or type(result) ~= "table" then
-                fail("initialize error: " .. json_text(err or result))
+                fail("initialize error: " .. H.json_text(err or result))
                 return
             end
             initialized(conn, result)
@@ -4981,7 +4989,7 @@ local function new_session(on_wipe, on_sessions)
             end
             create_remote_session(conn, state.agent_capabilities, state.mcp_servers, function(err2, result2)
                 if err2 then
-                    fail("session/new error: " .. json_text(err2))
+                    fail("session/new error: " .. H.json_text(err2))
                     return
                 end
                 state.session_id = result2 and result2.sessionId
@@ -5059,10 +5067,7 @@ local function new_session(on_wipe, on_sessions)
 
     function M.attach_image_file(path)
         if not path or path == "" then return M.paste_image() end
-        local ext = tostring(path):lower():match "%.([^./]+)$"
-        local mimes =
-            { png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", webp = "image/webp", gif = "image/gif" }
-        local mime = ext and mimes[ext]
+        local mime = images.mime_for_path(tostring(path))
         if not mime then
             add_system("unsupported image type: " .. tostring(path))
             return false
@@ -5093,12 +5098,12 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function select_config_option(opt, value, label, on_unknown)
-        local choices = option_choices(opt)
+        local choices = H.option_choices(opt)
         if #choices == 0 then
             vim.notify("ACP: no choices available for " .. label, vim.log.levels.WARN)
             return false
         end
-        local id = option_id(opt)
+        local id = H.option_id(opt)
         if not value or value == "" then
             local job, session_id = transport_job(), state.session_id
             local ordered = {}
@@ -5180,14 +5185,14 @@ local function new_session(on_wipe, on_sessions)
             end
             if err then
                 if on_result then
-                    on_result("Model change rejected: " .. json_text(err))
+                    on_result("Model change rejected: " .. H.json_text(err))
                     return
                 end
                 if seq == state.config_seq and opt and opt.currentValue == value then
                     opt.currentValue = prev_value
                     if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
                 end
-                add_system("set_config_option error: " .. json_text(err))
+                add_system("set_config_option error: " .. H.json_text(err))
                 M.schedule_render()
                 return
             end
@@ -5224,9 +5229,9 @@ local function new_session(on_wipe, on_sessions)
             return reply("The ACP session is not ready to change models.", true)
         end
         local opt = model_option()
-        local id = option_id(opt)
+        local id = H.option_id(opt)
         if not id then return reply("The harness does not advertise an ACP model option.", true) end
-        local choice = resolve_option_choice(opt, model)
+        local choice = H.resolve_option_choice(opt, model)
         if not choice then return reply("Model is not available: " .. model, true) end
 
         local timer
@@ -5241,7 +5246,7 @@ local function new_session(on_wipe, on_sessions)
             if err then return finish(err, true) end
             local accepted = "Harness accepted the request for " .. tostring(choice.value) .. ". "
             for _, updated in ipairs(type(options) == "table" and options or {}) do
-                if option_id(updated) == id and updated.currentValue ~= nil and updated.currentValue ~= vim.NIL then
+                if H.option_id(updated) == id and updated.currentValue ~= nil and updated.currentValue ~= vim.NIL then
                     if updated.currentValue == choice.value then
                         return finish("Harness reports model " .. tostring(choice.value) .. " configured.", false)
                     end
@@ -5279,7 +5284,7 @@ local function new_session(on_wipe, on_sessions)
             vim.notify("ACP: agent does not advertise a reasoning option", vim.log.levels.WARN)
             return false
         end
-        local choices = option_choices(opt)
+        local choices = H.option_choices(opt)
         if #choices < 2 then
             vim.notify("ACP: reasoning level cannot be changed", vim.log.levels.WARN)
             return false
@@ -5293,7 +5298,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         local next_idx = idx and (((idx - 1 + step) % #choices) + 1) or (step < 0 and #choices or 1)
-        return M.set_config_option(option_id(opt), choices[next_idx].value)
+        return M.set_config_option(H.option_id(opt), choices[next_idx].value)
     end
 
     ---@param text string?
@@ -5501,7 +5506,7 @@ local function new_session(on_wipe, on_sessions)
                 local servers = state.mcp_servers or {}
                 create_remote_session(conn, caps, servers, function(err, result)
                     if state.switching ~= conn then return end
-                    if err then return fail("session/new error: " .. json_text(err)) end
+                    if err then return fail("session/new error: " .. H.json_text(err)) end
                     local reason_now = blocked()
                     if reason_now then return fail(reason_now) end
 
@@ -5543,7 +5548,7 @@ local function new_session(on_wipe, on_sessions)
                 from = existing.from,
             }, nil, nil)
         end
-        if not handoff.has_context(state.transcript.blocks, system_notification) then
+        if not handoff.has_context(state.transcript.blocks, H.system_notification) then
             return start_connection(nil, nil, nil)
         end
 
@@ -5601,7 +5606,7 @@ local function new_session(on_wipe, on_sessions)
             if state.handoff ~= h then return end
             stop_handoff_timer(h.timer)
             h.timer = nil
-            if err then return cleanup_failed("handoff failed: " .. json_text(err)) end
+            if err then return cleanup_failed("handoff failed: " .. H.json_text(err)) end
             local stop_reason = type(result) == "table" and result.stopReason or nil
             if stop_reason == "cancelled" or stop_reason == "canceled" then
                 return cleanup_failed("handoff cancelled", vim.log.levels.INFO)
@@ -5783,8 +5788,8 @@ local function new_session(on_wipe, on_sessions)
             return text
         elseif block.kind == "session_message" then
             local header = "Session message"
-            if block.sender then header = header .. " from " .. short_session_id(block.sender) end
-            if block.recipient then header = header .. " to " .. short_session_id(block.recipient) end
+            if block.sender then header = header .. " from " .. H.short_session_id(block.sender) end
+            if block.recipient then header = header .. " to " .. H.short_session_id(block.recipient) end
             return header .. "\n" .. (block.text or "")
         end
         return block.text or ""
@@ -5804,7 +5809,7 @@ local function new_session(on_wipe, on_sessions)
         end
         local parts = {}
         for _, block in ipairs(all and conversation.blocks(state) or state.transcript.blocks) do
-            local notice = system_notification(block)
+            local notice = H.system_notification(block)
             if notice then
                 parts[#parts + 1] = notice
             elseif block.kind == "user" and not block.local_prompt then
@@ -5816,7 +5821,7 @@ local function new_session(on_wipe, on_sessions)
                 local text = block.text or ""
                 if text ~= "" then
                     if block.scope then
-                        parts[#parts + 1] = ("[%s] %s"):format(short_session_id(block.scope), text)
+                        parts[#parts + 1] = ("[%s] %s"):format(H.short_session_id(block.scope), text)
                     else
                         parts[#parts + 1] = text
                     end
@@ -5894,9 +5899,9 @@ local function new_session(on_wipe, on_sessions)
             root = state.root,
             parent_session_id = state.parent_session_id,
             model = model_opt and model_opt.currentValue or nil,
-            model_label = model_opt and option_label(model_opt) or nil,
+            model_label = model_opt and H.option_label(model_opt) or nil,
             effort = effort_opt and effort_opt.currentValue or nil,
-            effort_label = effort_opt and option_label(effort_opt) or nil,
+            effort_label = effort_opt and H.option_label(effort_opt) or nil,
             show_diffs = state.show_diffs,
             verbosity = state.verbosity,
             depth = state.depth or 0,
@@ -6386,7 +6391,7 @@ local function new_session(on_wipe, on_sessions)
         if not opt then return {} end
         local out = {}
         local lead = (arglead or ""):lower()
-        for _, item in ipairs(option_choices(opt)) do
+        for _, item in ipairs(H.option_choices(opt)) do
             local value = tostring(item.value)
             if value:lower():sub(1, #lead) == lead then out[#out + 1] = value end
         end
@@ -6394,7 +6399,7 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.complete_model(arglead)
-        local choices = option_choices(model_option())
+        local choices = H.option_choices(model_option())
         local query = vim.trim(arglead or "")
         if query ~= "" then
             local entries = vim.tbl_map(function(choice)

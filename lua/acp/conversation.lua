@@ -19,6 +19,8 @@ local function snapshot_blocks(blocks)
     for _, block in ipairs(blocks) do
         local copy = vim.tbl_extend("force", {}, block)
         copy.rewind_cursor = nil
+        copy._images = nil
+        copy._images_ver = nil
         if copy.attachments then copy.attachments = vim.tbl_map(snapshot_attachment, copy.attachments) end
         if copy.segments then
             copy.segments = vim.tbl_map(function(segment)
