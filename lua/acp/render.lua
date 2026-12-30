@@ -601,12 +601,14 @@ function M.render_lines(env)
         parts[#parts].message = block
     end
     local max_total_w = math.max(1, width - 2)
-    local max_card_w = math.max(1, math.floor(width / 3))
-    local max_card_h = math.max(1, math.floor(height / 3))
+    local attachment_w = math.max(1, math.min(5, width))
+    local attachment_h = math.max(1, math.min(2, height))
+    local inline_w = math.max(1, math.floor(width / 2))
+    local inline_h = math.max(1, math.floor(height / 2))
     local function attachment_parts(attachments)
         local cards, fallback = {}, {}
         for _, att in ipairs(attachments or {}) do
-            local cw, ch = preview_cells(att, max_card_w, max_card_h)
+            local cw, ch = preview_cells(att, attachment_w, attachment_h)
             if cw and ch then
                 cards[#cards + 1] = { att = att, cw = cw, ch = ch }
             else
@@ -673,7 +675,7 @@ function M.render_lines(env)
                         local slot = seg_id .. ":" .. tostring(line_idx) .. ":" .. tostring(img_idx)
                         local att = resolve_markdown_image(target, slot)
                         if att then
-                            local cw, ch_cells = preview_cells(att, max_card_w, max_card_h)
+                            local cw, ch_cells = preview_cells(att, inline_w, inline_h)
                             if cw and ch_cells then cards[#cards + 1] = { att = att, cw = cw, ch = ch_cells } end
                         end
                     end
@@ -780,7 +782,7 @@ function M.render_lines(env)
             end
             for _, seg in ipairs(block.segments or {}) do
                 if seg.type == "image" then
-                    local cw, ch = preview_cells(seg.att, max_card_w, max_card_h)
+                    local cw, ch = preview_cells(seg.att, inline_w, inline_h)
                     if cw and ch then
                         card_key = card_key or seg
                         pending_cards[#pending_cards + 1] = { att = seg.att, cw = cw, ch = ch }
@@ -932,7 +934,7 @@ function M.render_lines(env)
             if imgs and #imgs > 0 then
                 local cards = {}
                 for _, att in ipairs(imgs) do
-                    local cw, ch = preview_cells(att, max_card_w, max_card_h)
+                    local cw, ch = preview_cells(att, inline_w, inline_h)
                     if cw and ch then cards[#cards + 1] = { att = att, cw = cw, ch = ch } end
                 end
                 if #cards > 0 then
@@ -967,7 +969,7 @@ function M.render_lines(env)
     local pending_cards = {}
     local pending_fallback = {}
     for _, att in ipairs(state.attachments or {}) do
-        local cw, ch = preview_cells(att, max_card_w, max_card_h)
+        local cw, ch = preview_cells(att, attachment_w, attachment_h)
         if cw and ch then
             pending_cards[#pending_cards + 1] = { att = att, cw = cw, ch = ch }
         else
