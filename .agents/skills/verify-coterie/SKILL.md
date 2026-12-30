@@ -1,13 +1,11 @@
 ---
 name: verify-coterie
-description: Launch and drive coterie.nvim (a Neovim ACP chat client) in a real TUI via tmux plus a deterministic mock ACP agent. Use to prove coterie.nvim changes by exercising the real buffer, keymaps, rendering, winbar, and commands and capturing evidence.
+description: Launch and drive coterie.nvim (a Neovim ACP chat client) in a real TUI using Neovim’s built-in terminal and a deterministic mock ACP agent. Use to prove coterie.nvim changes by exercising the real buffer, keymaps, rendering, winbar, and commands and capturing evidence.
 ---
 
 # Verify coterie.nvim
 
-coterie.nvim is a Neovim plugin (Lua), not a standalone binary. The user surface is a Neovim TUI session: an ACP chat buffer (`acp://...`) with a transcript, a draft composer at the bottom, buffer-local keymaps, a winbar, and `:Coterie` commands. Drive it through a PTY (tmux) so rendering, winbar, folds, extmarks, and keymaps behave like the user's editor. A headless `nvim -l` run cannot prove TUI behavior.
-
-The harness ships a deterministic mock ACP agent so verification needs no network or LLM. It speaks ACP JSON-RPC over stdio and replays scripted `session/update` sequences.
+Use Neovim and Python 3. A headless Neovim hosts a terminal running a second, interactive Neovim. Send real keys through the terminal’s PTY and capture the screen it renders, including the winbar, folds and completion menu. Use the interactive editor’s RPC socket to inspect exact state. The bundled Python mock speaks ACP over stdio and needs no network or model.
 
 ## Launch
 
@@ -18,9 +16,9 @@ V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch t1
 ```
 
-Launch opens a tmux session `t1` (tmux server socket `coterie-verify`) running `nvim --clean` with this repo prepended to `runtimepath`, `vim.g.coterie.mock` set to the bundled `scripts/mock_acp_agent.py`, and isolated `XDG_STATE_HOME`/`XDG_DATA_HOME`/`XDG_CACHE_HOME` under `/tmp/coterie-verify/t1/`. It returns when Neovim is up and `:Coterie` exists. The mock harness is selectable as `mock`.
+The helper starts `nvim --clean` with this repository first on `runtimepath` and the bundled agent configured as `mock`. It waits for the interactive editor to load `:Coterie`. Set `COTERIE_REPO` to test another checkout.
 
-Isolation: every instance name gets its own tmux session, socket (`/tmp/coterie-verify/<name>/nvim.sock`), XDG dirs, agent log (`/tmp/coterie-verify/<name>/agent.log`), scenario dir (`/tmp/coterie-verify/<name>/scenarios/`), and evidence dir (`/tmp/coterie-verify/<name>/evidence/`). Two instances never share state. Override the root with `COTERIE_VERIFY_ROOT`.
+Each name gets a directory under `/tmp/coterie-verify/` with its own terminal (`terminal.sock`), interactive editor (`nvim.sock`), XDG state, data and cache, `agent.log`, `scenarios/` and `evidence/`. Set `COTERIE_VERIFY_ROOT` to use another directory. Use the same environment for every command in a run.
 
 ## Doctor
 
@@ -30,7 +28,7 @@ Run the doctor before driving and after any failure:
 $V doctor t1
 ```
 
-It checks the tmux session, the Neovim RPC socket, that `plugin/acp.lua` loaded (`:Coterie` exists), that `require("acp")` works, that the mock agent is executable, and that `v:errmsg` is empty. If a check fails, run `$V cleanup t1` and relaunch. Do not drive a sick instance.
+It checks the terminal, attached UI, RPC, `:Coterie`, `require("acp")`, the mock executable and `v:errmsg`. If a check fails, run `$V cleanup t1` and relaunch. Do not drive a sick instance.
 
 ## Drive
 
@@ -123,22 +121,23 @@ Proof standards: drive the real user path (open `:Coterie mock`, type in the buf
 $V cleanup t1
 ```
 
-Cleanup kills the tmux session and the mock agent it started, and removes the scratch state, XDG dirs, and Neovim socket. It keeps `/tmp/coterie-verify/t1/evidence/` and `agent.log` so the proof survives teardown. Verify no instance survived with `$V stop-all` (kills the verification tmux server) and check the agent pid is gone. Never kill processes by name; kill only the instance you launched.
+Cleanup stops only the named terminal and its child editor, then removes the XDG directories and sockets. It keeps `evidence/`, `agent.log` and custom scenarios. Run cleanup even if you quit the editor using `:qa!`. Check that the mock PID from `agent.pid` is gone. Reserve `stop-all` for a dedicated root where every instance belongs to your run.
 
 ## Helpers
 
-All helpers live in `.agents/skills/verify-coterie/scripts/` and are executable:
+Run the helper from `.agents/skills/verify-coterie/scripts/`.
 
 - `scripts/coterie-verify.sh launch <name>` — start an isolated instance.
 - `scripts/coterie-verify.sh doctor <name>` — read-only health probe.
-- `scripts/coterie-verify.sh send <name> <tmux-keys...>` — send keys (`Enter`, `Escape`, `C-j`, `i`, literal keys).
+- `scripts/coterie-verify.sh send <name> <keys...>` — send keys such as `Enter`, `<CR>`, `Escape`, `Tab`, `C-j`, `C-n`, arrows and literal keys.
 - `scripts/coterie-verify.sh type <name> <text>` — send literal text.
 - `scripts/coterie-verify.sh rpc <name> <lua-expr>` — evaluate Lua in the instance.
 - `scripts/coterie-verify.sh wait <name> <lua-expr> [seconds]` — poll until truthy.
-- `scripts/coterie-verify.sh pane <name> [file]` — capture the TUI pane.
+- `scripts/coterie-verify.sh pane <name> [file]` — capture the visible terminal rows as text.
+- `scripts/coterie-verify.sh resize <name> <columns> <rows>` — resize the terminal.
 - `scripts/coterie-verify.sh buf <name> [file]` — dump the current buffer lines as JSON.
 - `scripts/coterie-verify.sh cleanup <name>` — tear down the instance, keep evidence.
-- `scripts/coterie-verify.sh stop-all` — kill the verification tmux server.
+- `scripts/coterie-verify.sh stop-all` — clean up all reserved instances under the selected root.
 - `scripts/mock_acp_agent.py` — deterministic ACP agent used by `vim.g.coterie.mock`.
 
 ## Gotchas
@@ -148,5 +147,5 @@ All helpers live in `.agents/skills/verify-coterie/scripts/` and are executable:
 - The ACP buffer opens in normal mode in the draft area. Press `i` before typing text; after `Escape`, run `:w` to submit.
 - Tool-call rows render as folded `<!-- [tool] ... [status] -->` comments; use the buffer JSON to see folded content and `$V send <name> 'za'`/cursor hover to expand.
 - `:restart` persistence writes `acp-restore.json` under the instance's `XDG_STATE_HOME/nvim/`; tests of restore need a real `:restart` and then re-connecting via `--server` (the socket path stays the same).
-- Pane captures are width-limited (tmux window is 140x45); column truncation and wrapping are real TUI behavior, not harness artifacts.
+- The terminal starts at 140 columns by 45 rows. Pane captures preserve wrapping. After resizing, wait for the new `vim.o.columns` and `vim.o.lines` before checking layout.
 - The mock agent's prompt echo is intentional; `feature` tests that assert exact transcript text include the mock directive in the user row.

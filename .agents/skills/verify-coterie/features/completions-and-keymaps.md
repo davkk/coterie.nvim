@@ -44,6 +44,6 @@ Paste check: `$V rpc comp1 'vim.fn.setreg("+", "pasted text")'` then in insert m
 
 - The pum only renders in the TUI; `complete_info` RPC gives the matches/selected index, and pane capture shows the popup position.
 - The harness runs `--clean`, so `completeopt` is Neovim default; set it explicitly with `$V rpc comp1 'vim.opt.completeopt = "menuone,noselect"'` if testing default-complete behavior.
-- Clipboard access in headless/tmux may lack a system clipboard provider (`+` register unavailable). Use the `*` register or a custom clipboard helper if `setreg("+", ...)` errors; the plugin's own clipboard module reads via `vim.fn.has("clipboard")`/provider.
+- Clipboard access in an isolated terminal may lack a system clipboard provider (`+` register unavailable). Use the `*` register or a custom clipboard helper if `setreg("+", ...)` errors; the plugin's own clipboard module reads via `vim.fn.has("clipboard")`/provider.
 - The mock advertises `/plan`; if you need more slash entries, start a custom scenario/agent version or drive `available_commands_update` via a scenario step. The mock's session/new result includes `availableCommands`.
 - `vim.api.nvim_buf_get_keymap` returns only buffer-local maps; global Neovim maps (like `<CR>`) are intentionally not listed unless the plugin overrides them buffer-locally.

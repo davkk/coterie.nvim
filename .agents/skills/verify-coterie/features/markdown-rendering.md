@@ -51,6 +51,6 @@ and compare marks on transcript markdown lines before/after tool call bursts.
 
 ## Gotchas
 
-- Table width depends on the tmux window width (140 columns in the harness). Resize with `$V send md1 C-w` is not needed; relaunch or `tmux -L coterie-verify resize-window -t md1 -x <cols>` to test truncation.
+- Use `$V resize md1 80 32` and `$V wait md1 'vim.o.columns == 80 and vim.o.lines == 32'` to test truncation on a narrower screen.
 - The harness runs `nvim --clean`, so only Neovim's bundled parsers are installed; markdown highlighting comes from the plugin's own regex/highlighter and bundled treesitter, not a user config.
 - `:Coterie diffs on` only adds diff blocks for tool calls whose content includes a diff (`type = "diff"`); use a custom scenario with a `tool_call`/`tool_call_update` containing `{"type":"diff","path":"...","oldText":"...","newText":"..."}` to drive it.
