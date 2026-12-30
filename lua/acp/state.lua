@@ -36,6 +36,7 @@ local M = {}
 ---@field undo_floor integer
 ---@field queued_rewind? boolean
 ---@field changed? boolean
+---@field attachments_changed? boolean
 
 ---@class Coterie.Capabilities
 ---@field loadSession? boolean

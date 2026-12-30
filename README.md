@@ -65,7 +65,7 @@ The conversation is ordinary text, and Neovim is the interface:
 - The agent is interchangeable. You can change the agent or the model in the middle of a conversation; when you switch harnesses, the current agent writes a compaction-style Markdown handoff and the new harness receives it as context. A past session can reopen later under a different agent.
 - Other agents are buffers too. Workers start in the background and stay out of `:Coterie inbox`. Their `acp://` links stay in the parent chat when you reopen it. Place the cursor on a link and press `gf` to open the worker’s transcript. Agents can start workers and talk to each other inside Neovim, with no extra server in between.
 - Long work stays readable. Tool activity folds away until you need the detail. The buffer keeps the agent status in view, so you can tell at a glance whether the agent works, waits, or needs an answer.
-- A pasted screenshot becomes an attachment in the draft. The image joins the conversation in the same motion that pastes text.
+- A pasted screenshot becomes an attachment in the draft, or in the queued or sent message you are editing. The image joins the conversation in the same motion that pastes text.
 
 ## Reply from another buffer
 

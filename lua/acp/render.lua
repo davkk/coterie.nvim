@@ -747,7 +747,13 @@ function M.render_lines(env)
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
             local text = editing and table.concat(state.inline_edit.lines, "\n") or (block.text or "")
-            local fallback_text, card_text, entries = attachment_parts(block.attachments)
+            local attachments = editing and state.inline_edit.attachments or block.attachments
+            local fallback_text, card_text, entries = attachment_parts(attachments)
+            if editing and entries then
+                for _, entry in ipairs(entries) do
+                    entry.edit_block = block
+                end
+            end
             -- Keep the editable span byte-for-byte identical to the ACP prompt.
             add_part(block, text)
             local closer = missing_fence(text)
@@ -941,10 +947,10 @@ function M.render_lines(env)
     local queue_parts = {}
     for _, item in ipairs(state.prompt_queue) do
         local edit = state.inline_edit
-        local lines = edit and edit.queue_item == item and edit.lines
-            or vim.split(item.text or "", "\n", { plain = true })
+        local editing = edit and edit.queue_item == item
+        local lines = editing and edit.lines or vim.split(item.text or "", "\n", { plain = true })
         queue_parts[#queue_parts + 1] = { key = item, lines = lines, queue = true, gap = false }
-        local fallback_text, card_text, entries = attachment_parts(item.attachments)
+        local fallback_text, card_text, entries = attachment_parts(editing and edit.attachments or item.attachments)
         if fallback_text then
             queue_parts[#queue_parts + 1] = { key = "attachment", text = fallback_text, gap = false, queue = true }
         end

@@ -97,6 +97,7 @@ local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
+    if edit.attachments_changed then return false end
     return edit.original == submitted_text or edit.original == table.concat(edit.lines, "\n")
 end
 
@@ -2535,6 +2536,13 @@ local function new_session(on_wipe, on_sessions)
 
     local function queued_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "queue") end
 
+    local function queued_item_at_cursor()
+        local item = queued_at_cursor()
+        if item then return item end
+        local card = card_row_under_cursor(ui.image_cards)
+        return card and card.queue_item or nil
+    end
+
     local function question_at_cursor() return regions.target(state, vim.api.nvim_win_get_cursor(0)[1], "question") end
 
     local function queue_index(item)
@@ -2804,10 +2812,10 @@ local function new_session(on_wipe, on_sessions)
         local attachments = edit.attachments
         local item = edit.queue_item
         if item then
+            clear_pending_images(item.attachments)
             if not text:match "%S" and #(attachments or {}) == 0 then
                 local index = queue_index(item)
                 if index then table.remove(state.prompt_queue, index) end
-                clear_pending_images(item.attachments)
             else
                 item.text = text
                 item.attachments = attachments
@@ -2857,6 +2865,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         local was_queued = edit.queue_item ~= nil
+        clear_pending_images(edit.attachments)
         state.inline_edit = nil
         machine().dispatch(state, "edit_cancel")
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
@@ -3193,7 +3202,12 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-paste-clipboard)", function() M.paste_clipboard() end, opts)
         for _, key in ipairs { "p", "P" } do
             vim.keymap.set("n", key, function()
-                if vim.v.register ~= "+" or not in_draft() or state.read_only or state.rewind_pending then
+                if
+                    vim.v.register ~= "+"
+                    or (not in_draft() and not in_inline_edit(buf) and queued_item_at_cursor() == nil)
+                    or state.read_only
+                    or state.rewind_pending
+                then
                     return key
                 end
                 return M.paste_image() and "" or key
@@ -3228,31 +3242,65 @@ local function new_session(on_wipe, on_sessions)
                     end
                     return ""
                 end
-                local queued_card = card_row_under_cursor(ui.image_cards)
-                local item = queued_card and queued_card.queue_item
-                if item then
-                    local removed
-                    for i, att in ipairs(item.attachments or {}) do
-                        if att == queued_card.att then
-                            table.remove(item.attachments, i)
-                            drop_pending_image(att)
-                            removed = i
-                            break
-                        end
-                    end
-                    if removed then
-                        local edit = state.inline_edit
-                        if edit and edit.queue_item == item and edit.attachments and edit.attachments[removed] then
-                            table.remove(edit.attachments, removed)
-                        end
-                        if not tostring(item.text or ""):match "%S" and #(item.attachments or {}) == 0 then
-                            local index = queue_index(item)
-                            if index then table.remove(state.prompt_queue, index) end
-                            if edit and edit.queue_item == item then
-                                state.inline_edit = nil
-                                machine().dispatch(state, "edit_cancel")
+                local card = card_row_under_cursor(ui.image_cards)
+                if card then
+                    local edit = state.inline_edit
+                    local item = card.queue_item
+                    local block = card.edit_block
+                    local removed_att
+                    if item then
+                        if edit and edit.queue_item == item then
+                            local attachments = edit.attachments or {}
+                            for i, att in ipairs(attachments) do
+                                if att == card.att then
+                                    removed_att = table.remove(attachments, i)
+                                    break
+                                end
+                            end
+                            if not removed_att then
+                                for i, att in ipairs(item.attachments or {}) do
+                                    if att == card.att then
+                                        if attachments[i] then removed_att = table.remove(attachments, i) end
+                                        break
+                                    end
+                                end
+                            end
+                            if removed_att then
+                                drop_pending_image(card.att)
+                                if removed_att ~= card.att then drop_pending_image(removed_att) end
+                                edit.attachments = attachments
+                                edit.attachments_changed = true
+                            end
+                        else
+                            for i, att in ipairs(item.attachments or {}) do
+                                if att == card.att then
+                                    removed_att = table.remove(item.attachments, i)
+                                    drop_pending_image(att)
+                                    break
+                                end
+                            end
+                            if
+                                removed_att
+                                and not tostring(item.text or ""):match "%S"
+                                and #(item.attachments or {}) == 0
+                            then
+                                local index = queue_index(item)
+                                if index then table.remove(state.prompt_queue, index) end
                             end
                         end
+                    elseif block and edit and edit.block == block then
+                        local attachments = edit.attachments or {}
+                        for i, att in ipairs(attachments) do
+                            if att == card.att then
+                                removed_att = table.remove(attachments, i)
+                                drop_pending_image(removed_att)
+                                edit.attachments = attachments
+                                edit.attachments_changed = true
+                                break
+                            end
+                        end
+                    end
+                    if removed_att then
                         vim.schedule(function()
                             if not closed then M.render() end
                         end)
@@ -5585,6 +5633,25 @@ local function new_session(on_wipe, on_sessions)
         return connection ~= nil
     end
 
+    local function attachment_target()
+        local edit = state.inline_edit
+        local buf = state.buf
+        local current = buf and vim.api.nvim_get_current_buf() == buf
+        local draft = current and draft_has_cursor(buf)
+        if edit and not (edit.block and edit.block.kind == "question") and current and not draft then
+            edit.attachments = edit.attachments or {}
+            return edit.attachments, edit
+        end
+        if not edit and current and not draft then
+            local item = queued_item_at_cursor()
+            if item then
+                item.attachments = item.attachments or {}
+                return item.attachments, nil, item
+            end
+        end
+        return state.attachments, nil
+    end
+
     function M.attach_image_data(mime, data)
         if state.rewind_pending then return false end
         if not mime or not data or data == "" then
@@ -5595,13 +5662,16 @@ local function new_session(on_wipe, on_sessions)
             add_system "agent does not support image prompts"
             return false
         end
-        table.insert(state.attachments, {
+        local attachments, edit, queued_item = attachment_target()
+        table.insert(attachments, {
             mime = mime,
             raw = data,
             data = vim.base64.encode(data),
             bytes = #data,
         })
-        if vim.api.nvim_get_current_buf() == state.buf and draft_has_cursor(state.buf) then
+        if edit then
+            edit.attachments_changed = true
+        elseif not queued_item and vim.api.nvim_get_current_buf() == state.buf and draft_has_cursor(state.buf) then
             ui.reveal_attachments_win = vim.api.nvim_get_current_win()
         end
         update_input_decorations()
@@ -5617,7 +5687,13 @@ local function new_session(on_wipe, on_sessions)
 
     function M.paste_clipboard()
         local buf = state.buf
-        if state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf or not draft_has_cursor(buf) then return end
+        if
+            state.rewind_pending
+            or vim.api.nvim_get_current_buf() ~= buf
+            or (not draft_has_cursor(buf) and not in_inline_edit(buf) and queued_item_at_cursor() == nil)
+        then
+            return
+        end
         local mime, data = clipboard_image()
         if mime and supports_images() then return M.attach_image_data(mime, data) end
         local text = vim.fn.getreg "+"
