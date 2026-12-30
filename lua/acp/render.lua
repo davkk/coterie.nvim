@@ -859,12 +859,17 @@ function M.render_lines(env)
             add_message(block, "[" .. label .. "]")
             prev_tool = false
         elseif block.kind == "handoff" then
-            local from = block.from ~= nil and vim.trim(tostring(block.from)) or ""
-            local to = block.to ~= nil and vim.trim(tostring(block.to)) or ""
-            local labels = { "Handoff" }
-            if from ~= "" then labels[#labels + 1] = from end
-            if to ~= "" and to ~= from then labels[#labels + 1] = to end
-            add_message(block, "[" .. table.concat(labels, " · ") .. "]")
+            local body = tostring(block.text or "")
+            if block.source_uri and block.status ~= "in_progress" and body:find "%S" then
+                add_message(block, M.agent_text(block, width))
+            else
+                local from = block.from ~= nil and vim.trim(tostring(block.from)) or ""
+                local to = block.to ~= nil and vim.trim(tostring(block.to)) or ""
+                local labels = { "Handoff" }
+                if from ~= "" then labels[#labels + 1] = from end
+                if to ~= "" and to ~= from then labels[#labels + 1] = to end
+                add_message(block, "[" .. table.concat(labels, " · ") .. "]")
+            end
             prev_tool = false
         elseif block.kind == "subagent" and block.uri then
             local previous = parts[#parts] and parts[#parts].message

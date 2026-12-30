@@ -5179,10 +5179,14 @@ local function new_session(on_wipe, on_sessions)
                     break
                 end
             end
+            local archived = state.archived or {}
+            local last_archived = archived[#archived]
+            local handoff_boundary = (saved_blocks and saved_blocks[1] and saved_blocks[1].kind == "handoff")
+                or (last_archived and last_archived.kind == "handoff")
             if not first_message and thread and thread.activeSnapshot then
                 local saved = saved_blocks or conversation.restore { { snapshot = thread.activeSnapshot } }
                 state.transcript.blocks = vim.list_extend(saved, state.transcript.blocks)
-            elseif thread and thread.label then
+            elseif thread and thread.label and not handoff_boundary then
                 table.insert(state.transcript.blocks, first_message or 1, {
                     kind = "indicator",
                     text = "Switched to " .. thread.label,
