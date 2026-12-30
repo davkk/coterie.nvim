@@ -17,7 +17,7 @@ local function machine() return require "acp.machine" end
 local function render() return require "acp.render" end
 local function buffer_view() return require "acp.view" end
 local function transport() return require "acp.transport" end
-local function rpc() return require "acp_rpc" end
+local function bridge() return require "acp.bridge" end
 local function elicitation() return require "acp.elicitation" end
 local function registry() return require "acp.registry" end
 
@@ -4557,7 +4557,7 @@ local function new_session(on_wipe, on_sessions)
                 end
                 add_indicator(label)
             end
-            -- The RPC can arrive before ACP reports the launch command or its output.
+            -- The bridge call can arrive before ACP reports the launch command or its output.
             local transcript = state.transcript
             local links = transcript.pending_worker_links
             if links then
@@ -4586,19 +4586,15 @@ local function new_session(on_wipe, on_sessions)
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
-            "Manage named ACP sessions with Coterie tools. See the nvim-agent skill if available.",
-            rpc().help,
+            "Manage Coterie threads and workers with Lua tools. See the nvim-agent skill if available.",
+            bridge().help,
         }
         if state.name then parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "." end
         if state.parent_address then
             parts[#parts + 1] = "Your caller address is "
                 .. tostring(state.parent_address)
-                .. ". Use send_agent to reply."
+                .. ". Reply with send_agent { name = ..., message = ... }."
         end
-        parts[#parts + 1] =
-            'For send_agent or ask_agent, pass { name = "<agent name or session ID>", message = "<text>" }.'
-        parts[#parts + 1] =
-            'Resume a pending ask without resending it via ask_agent { name = "<agent>", request_id = "<id>" }.'
         return {
             mode = "append",
             content = { { type = "text", text = table.concat(parts, " ") } },
@@ -5099,7 +5095,7 @@ local function new_session(on_wipe, on_sessions)
             if #conn.stderr > 100 then table.remove(conn.stderr, 1) end
         end)
         local init_settled = false
-        local ready, env, revoke = pcall(rpc().job_env, state.token)
+        local ready, env, revoke = pcall(bridge().job_env, state.token)
         if not ready then return fail("could not start Coterie bridge: " .. tostring(env)) end
         local ok, job = pcall(vim.fn.jobstart, cmd, {
             cwd = state.cwd,
@@ -5672,7 +5668,6 @@ local function new_session(on_wipe, on_sessions)
             from_agent = opts and opts.from_agent or nil,
             on_steer_settled = opts and opts.on_steer_settled or nil,
         }
-        -- Only agent RPC opts into steering. Never bypass a queued draft.
         local steer = opts
             and opts.steer
             and state.turn == "running"

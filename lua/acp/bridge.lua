@@ -29,7 +29,7 @@ local M = {}
 ---@field text string
 ---@field isError boolean
 
----@class Coterie.RpcContext
+---@class Coterie.ToolContext
 ---@field session_token string
 ---@field take_peer_messages? fun(): string[]?
 
@@ -39,7 +39,7 @@ local address
 local clients = {}
 local MAX_REQUEST = 4 * 1024 * 1024
 
-M.help = 'Run Lua with nvim -l "$COTERIE_CLIENT" on stdin or as an argument. Try list_agents().'
+M.help = 'Run Lua with nvim -l "$COTERIE_CLIENT" (stdin or argument). Pass --help for the tool reference.'
 
 local function dispatch(raw, client, reply)
     local request = vim.json.decode(raw)
@@ -121,10 +121,8 @@ function M.job_env(session_token)
     return {
         NVIM = "",
         NVIM_LISTEN_ADDRESS = "",
-        COTERIE_HELP = M.help,
         COTERIE_PIPE = address,
         COTERIE_KEY = key,
-        COTERIE_SESSION_TOKEN = session_token,
         COTERIE_CLIENT = vim.api.nvim_get_runtime_file("scripts/coterie.lua", false)[1],
     }, function() jobs[key] = nil end
 end

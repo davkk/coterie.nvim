@@ -231,7 +231,6 @@ function M.linked_session(state, block)
     if peer and M.buffer_name(peer.state) then return peer.state, direction end
 end
 
--- Group only direct child traffic. Leave the actual transcript intact for replay and RPC.
 function M.group_children(state, blocks)
     if not next(state.children) then return blocks end
     local rows, result = {}, {}

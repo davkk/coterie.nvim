@@ -738,7 +738,7 @@ local function wait_until(predicate, timeout, callback)
 end
 
 local function wait_result(respond, timeout, predicate, on_done)
-    if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+    if not respond then return tool_result("Tool bridge requires an async response callback.", true) end
     wait_until(predicate, timeout, function(ok) respond(on_done(ok)) end)
     return nil, true
 end
@@ -806,7 +806,7 @@ end
 
 ---@param name Coterie.Tool
 ---@param args Coterie.ToolArgs
----@param ctx Coterie.RpcContext?
+---@param ctx Coterie.ToolContext?
 ---@param respond fun(result: Coterie.ToolResult)
 ---@return Coterie.ToolResult? result
 ---@return boolean? pending
@@ -905,7 +905,7 @@ function M.agent_tool(name, args, ctx, respond)
         local caller_addr = session_address(caller_info)
         local timeout
         if name == "ask_agent" then
-            if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+            if not respond then return tool_result("Tool bridge requires an async response callback.", true) end
             timeout = math.max(1, math.min(tonumber(args.timeout_seconds) or 600, 3600))
             local ask, err
             if args.message == nil then
@@ -1025,7 +1025,7 @@ function M.agent_tool(name, args, ctx, respond)
                 end
             end
         end
-        if not respond then return tool_result("RPC transport requires an async response callback.", true) end
+        if not respond then return tool_result("Tool bridge requires an async response callback.", true) end
         local timeout = tonumber(args.timeout_seconds) or 600
         timeout = math.max(1, math.min(timeout, 3600))
         local any = args.any == true
