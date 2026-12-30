@@ -721,6 +721,11 @@ function M.read(buf)
     end)
 
     render(buf, { initial = true })
+    vim.keymap.set("n", "<CR>", function()
+        local uri = api.nvim_get_current_line():match "^acp://%S+"
+        if uri and snapshots[buf].by_uri[uri] then vim.cmd.edit(uri) end
+    end, { buffer = buf, desc = "Open inbox thread" })
+
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
         setup_window(win, true)
     end
