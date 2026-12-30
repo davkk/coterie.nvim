@@ -764,7 +764,8 @@ function M.render_lines(env)
             add_part(block, table.concat(qlines, "\n"))
             prev_tool = false
         elseif block.kind == "question_result" then
-            add_message(block, "[" .. tostring(block.text or "") .. "]")
+            local gap = block.text:find("\n", 1, true) and "\n" or " "
+            add_message(block, "<!--" .. gap .. M.comment_safe(block.text) .. gap .. "-->")
             prev_tool = false
         elseif block.kind == "agent" then
             if block.scope then
@@ -903,7 +904,7 @@ function M.render_lines(env)
                 add_part({
                     kind = "tool_summary",
                     hidden = tool_count_at[block].hidden,
-                }, tool_count_at[block].text, nil, gap)
+                }, "<!-- " .. M.comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
                 gap = false
             end
             local line = tool_line(block, peer and agents.buffer_name(peer))
@@ -912,7 +913,9 @@ function M.render_lines(env)
                 line = line:gsub("^<!%-%-%s*", "<!-- " .. short_session_id(scope_name) .. " · ", 1)
             end
             add_part(block, line, nil, gap)
-            prev_tool = not standalone
+            local status = tostring(block.status or ""):lower()
+            local failed = status == "failed" or status == "error" or status == "cancelled" or status == "canceled"
+            prev_tool = not standalone and not failed
             prev_skill = skill
             local diff = tool_diff(block)
             if diff then
