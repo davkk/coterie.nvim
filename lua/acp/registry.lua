@@ -1461,7 +1461,7 @@ function M.thread_reference_note(text, opts)
     for _, ref in ipairs(resolved) do
         local label = ref.title ~= "" and (ref.uri .. " (" .. ref.title .. ")") or ref.uri
         if ref.readable then
-            lines[#lines + 1] = ('- %s — inspect with read_agent { name = %q, all = true }'):format(label, ref.uri)
+            lines[#lines + 1] = ('- %s — read_agent { name = %q } (or filter all = true in Lua)'):format(label, ref.uri)
         else
             lines[#lines + 1] = ("- %s — archived without a saved transcript snapshot yet"):format(label)
         end

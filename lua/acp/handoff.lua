@@ -78,7 +78,7 @@ function M.context_text(pending)
     }
     if type(pending.source_uri) == "string" and pending.source_uri ~= "" then
         lines[#lines + 1] = (
-            "Prior thread: %s (if you need exact earlier details omitted from this summary, inspect it with read_agent { name = %q, all = true })."
+            "Prior thread: %s (only if you need exact details omitted here: read_agent { name = %q } for the last reply, or filter all = true in Lua)."
         ):format(pending.source_uri, pending.source_uri)
         lines[#lines + 1] = ""
     end
