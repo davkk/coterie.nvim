@@ -435,11 +435,9 @@ local function build(root)
         return a.key < b.key
     end)
 
-    local lines, signs, by_uri = {}, {}, {}
+    local lines, by_uri = {}, {}
     local function append_item(item)
-        local row = #lines
-        lines[row + 1] = item.uri .. "  " .. item.rendered_title
-        signs[row] = item.status
+        lines[#lines + 1] = item.uri .. "  " .. item.rendered_title
         by_uri[item.uri] = item
     end
 
@@ -458,18 +456,21 @@ local function build(root)
         root = root,
         items = items,
         by_uri = by_uri,
-        signs = signs,
     }
 end
 
-local function apply_signs(buf, signs)
+local function decorate_rows(buf, lines, snapshot)
     ensure_hl()
     api.nvim_buf_clear_namespace(buf, SIGN_NS, 0, -1)
-    local line_count = api.nvim_buf_line_count(buf)
-    for row, kind in pairs(signs) do
-        if row < line_count then
-            local spec = SIGNS[kind] or SIGNS.idle
-            api.nvim_buf_set_extmark(buf, SIGN_NS, row, 0, {
+    for row, line in ipairs(lines) do
+        local item = snapshot.by_uri[line:match "^acp://%S+"]
+        if item then
+            local spec = SIGNS[item.status] or SIGNS.idle
+            api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
+                end_col = #item.uri,
+                conceal = "",
+                virt_text = { { history.short_id(item.session_id) or "(pending)", "CoterieInboxUri" } },
+                virt_text_pos = "inline",
                 sign_text = spec.text,
                 sign_hl_group = spec.hl,
                 priority = 10,
@@ -509,7 +510,8 @@ local function setup_window(win, close_settled)
         vim.wo[0][0].linebreak = true
         vim.wo[0][0].breakindent = true
         vim.wo[0][0].signcolumn = "yes:1"
-        vim.wo[0][0].conceallevel = 0
+        vim.wo[0][0].conceallevel = 2
+        vim.wo[0][0].concealcursor = "nvic"
         vim.wo[0][0].foldmethod = "expr"
         vim.wo[0][0].foldexpr = FOLDEXPR
         vim.wo[0][0].foldtext = "v:lua.require'acp.inbox'._foldtext()"
@@ -583,7 +585,7 @@ local function render(buf, opts)
 
     local current = api.nvim_buf_get_lines(buf, 0, -1, false)
     if vim.deep_equal(lines, current) then
-        apply_signs(buf, snapshot.signs)
+        decorate_rows(buf, lines, snapshot)
         vim.bo[buf].modified = false
         return
     end
@@ -597,7 +599,7 @@ local function render(buf, opts)
     end
     api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     if opts.initial then vim.bo[buf].undolevels = levels end
-    apply_signs(buf, snapshot.signs)
+    decorate_rows(buf, lines, snapshot)
     vim.bo[buf].modified = false
     restore_views(buf, views, lines, opts.initial)
 end
@@ -716,7 +718,6 @@ function M.read(buf)
 
     api.nvim_buf_call(buf, function()
         vim.cmd [[syntax clear]]
-        vim.cmd [[syntax match CoterieInboxUri "^acp://\S\+"]]
         vim.cmd [[syntax match CoterieInboxSection "^# .*$"]]
     end)
 
@@ -731,6 +732,13 @@ function M.read(buf)
     end
 
     local group = api.nvim_create_augroup("acp_inbox_" .. buf, { clear = true })
+    api.nvim_create_autocmd("TextChanged", {
+        group = group,
+        buffer = buf,
+        callback = function()
+            decorate_rows(buf, api.nvim_buf_get_lines(buf, 0, -1, false), snapshots[buf])
+        end,
+    })
     api.nvim_create_autocmd("BufWriteCmd", {
         group = group,
         buffer = buf,
