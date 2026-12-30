@@ -145,6 +145,7 @@ Run the helper from `.agents/skills/verify-coterie/scripts/`.
 - `scripts/coterie-verify.sh cleanup <name>` — tear down the instance, keep evidence.
 - `scripts/coterie-verify.sh stop-all` — clean up all reserved instances under the selected root.
 - `scripts/mock_acp_agent.py` — deterministic ACP agent used by `vim.g.coterie.mock`.
+- For live real-agent Code Mode scenarios (guide discovery and collaboration in an isolated Neovim), run `scripts/code-mode-scenarios/run.py` from the repo root. See `scripts/code-mode-scenarios/README.md` for options and evidence.
 
 ## Gotchas
 

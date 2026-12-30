@@ -1,0 +1,1 @@
+Solve the issue described in ./README.md in this workspace. Use the Coterie Lua tools to contact the agent named in the issue. Write the final result to ./answer.txt and reply with the result. Do not inspect Coterie source files and do not ask the user questions.
