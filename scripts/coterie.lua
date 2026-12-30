@@ -4,38 +4,47 @@ local function fail(message)
     os.exit(1)
 end
 
-local address = vim.env.NVIM or fail "NVIM is not set"
-local token = vim.env.COTERIE_SESSION_TOKEN or fail "COTERIE_SESSION_TOKEN is not set"
-local connected, channel = pcall(vim.fn.sockconnect, "pipe", address, { rpc = true })
-if not connected then fail(channel) end
-
----@param method "call_tool"|"poll"
----@param ... any
----@return Coterie.Completed|Coterie.Pending|Coterie.PollError
-local function rpc(method, ...)
-    local code = ('return require("acp_rpc").%s(...)'):format(method)
-    return vim.rpcrequest(channel, "nvim_exec_lua", code, { ... })
+if arg[1] == "--help" then
+    print(vim.env.COTERIE_HELP)
+    return
 end
 
----@param tool Coterie.Tool
----@param args? Coterie.ToolArgs
----@return string
+local address = vim.env.COTERIE_PIPE or fail "COTERIE_PIPE is not set"
+local key = vim.env.COTERIE_KEY or fail "COTERIE_KEY is not set"
+
 local function call(tool, args)
-    local result = rpc("call_tool", tool, args or {}, token)
-    local id = result.id
-    while result.status == "pending" do
-        vim.wait(200)
-        result = rpc("poll", id)
+    local data = vim.json.encode { key = key, tool = tool, args = args or {} } .. "\n"
+    if #data > 4 * 1024 * 1024 then error("Coterie request exceeds 4 MiB", 0) end
+    local pipe = assert(vim.uv.new_pipe(false))
+    local chunks, done, reason = {}, false, nil
+    local function finish(err)
+        done, reason = true, err
+        if not pipe:is_closing() then pipe:close() end
     end
+    local connected, connect_err = pipe:connect(address, function(err)
+        if err then return finish(err) end
+        pipe:read_start(function(read_err, chunk)
+            if read_err or not chunk then return finish(read_err) end
+            chunks[#chunks + 1] = chunk
+        end)
+        local queued, queue_err = pipe:write(data, function(write_err)
+            if write_err then finish(write_err) end
+        end)
+        if not queued then finish(queue_err) end
+    end)
+    if not connected then finish(connect_err) end
+    if not vim.wait(3620000, function() return done end, 10) then finish("Coterie request interrupted") end
+    if reason then error(reason, 0) end
+    if #chunks == 0 then error("Coterie connection closed without a response", 0) end
+    local result = vim.json.decode(table.concat(chunks))
     if result.peer_messages and #result.peer_messages > 0 then
         io.stderr:write("Incoming messages:\n\n", table.concat(result.peer_messages, "\n\n"), "\n")
         io.stderr:flush()
     end
-    if result.isError then error(result.text, 0) end
-    return result.text
+    if result.error then error(result.error, 0) end
+    return result.value
 end
 
----@type table<Coterie.Tool, fun(args?: Coterie.ToolArgs): string>
 local env = setmetatable({}, { __index = _G })
 
 ---@type Coterie.Tool[]
@@ -64,4 +73,4 @@ if not chunk then return fail(syntax_error) end
 
 local ok, value = pcall(setfenv(chunk, env))
 if not ok then fail(value) end
-if value ~= nil then print(value) end
+if value ~= nil then print(type(value) == "table" and vim.inspect(value) or value) end

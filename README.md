@@ -25,3 +25,21 @@ The conversation is ordinary text, and Neovim is the interface:
 - Other agents are buffers too. Workers start in the background and stay out of `:Coterie inbox`. Their `acp://` links stay in the parent chat when you reopen it. Place the cursor on a link and press `gf` to open the worker’s transcript. Agents can start workers and talk to each other inside Neovim, with no extra server in between.
 - Long work stays readable. Tool activity folds away until you need the detail. The buffer keeps the agent status in view, so you can tell at a glance whether the agent works, waits, or needs an answer.
 - A pasted screenshot becomes an attachment in the draft. The image joins the conversation in the same motion that pastes text.
+
+## Code Mode
+
+An agent can run Lua in a separate Neovim process to coordinate workers and filter their replies. Ask in chat as usual. For example, “Compare the two workers’ findings and tell me where they disagree.”
+
+The agent can use `list_agents()` to find a live conversation and `read_agent { name = link }` to read its last reply. With `all = true` it can search the transcript locally. Unsent drafts stay private. A worker can run in an existing Git worktree by passing its path as `cwd` to `launch_agent_ui`.
+
+```sh
+nvim -l "$COTERIE_CLIENT" <<'LUA'
+local results = {}
+for _, name in ipairs({ "baseline", "candidate" }) do
+    results[name] = read_agent { name = name }
+end
+return results
+LUA
+```
+
+The harness handles file edits. Coterie clears `$NVIM` and exposes agent tools over a local pipe with a per-job key. The Lua process retains the harness’s OS permissions.

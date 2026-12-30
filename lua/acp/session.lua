@@ -4442,7 +4442,7 @@ local function new_session(on_wipe, on_sessions)
         if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
         local parts = {
             "Manage named ACP sessions with Coterie tools. See the nvim-agent skill if available.",
-            'Run Lua with `nvim -l "$COTERIE_CLIENT"`, as an argument or on stdin. Tools are functions: list_agents().',
+            rpc().help,
         }
         if state.name then parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "." end
         if state.parent_address then
@@ -4943,12 +4943,15 @@ local function new_session(on_wipe, on_sessions)
             if #conn.stderr > 100 then table.remove(conn.stderr, 1) end
         end)
         local init_settled = false
+        local ready, env, revoke = pcall(rpc().job_env, state.token)
+        if not ready then return fail("could not start Coterie bridge: " .. tostring(env)) end
         local ok, job = pcall(vim.fn.jobstart, cmd, {
             cwd = state.cwd,
-            env = rpc().job_env(state.token),
+            env = env,
             on_stdout = function(_, data) on_line(data) end,
             on_stderr = function(_, data) on_err(data) end,
             on_exit = function(_, code)
+                revoke()
                 conn.job = nil
                 if state.switching == conn then
                     fail("destination exited during startup: " .. table.concat(conn.stderr, "\n"))
@@ -4965,6 +4968,7 @@ local function new_session(on_wipe, on_sessions)
             end,
         })
         if not ok or job <= 0 then
+            revoke()
             fail("could not start the ACP agent: " .. tostring(job))
             return
         end

@@ -29,93 +29,104 @@ local M = {}
 ---@field text string
 ---@field isError boolean
 
----@class Coterie.Completed : Coterie.ToolResult
----@field status "done"
----@field peer_messages? string[]
-
 ---@class Coterie.RpcContext
 ---@field session_token string
 ---@field take_peer_messages? fun(): string[]?
 
----@alias Coterie.Pending { status: "pending", id: string }
----@alias Coterie.PollError { status: "error", isError: true, text: string }
+local uv = vim.uv
+local jobs = {}
+local address
+local clients = {}
+local MAX_REQUEST = 4 * 1024 * 1024
 
----@type table<string, { result?: Coterie.ToolResult, ctx?: Coterie.RpcContext }>
-local pending = {}
-local request_seq = 0
-local cached_address = nil
-local RESULT_TTL_MS = 300000
+M.help = 'Run Lua with nvim -l "$COTERIE_CLIENT" on stdin or as an argument. Try list_agents().'
 
-function M.server_address()
-    if type(vim.v.servername) == "string" and vim.v.servername ~= "" then return vim.v.servername end
-    if cached_address then return cached_address end
-    local ok, address = pcall(vim.fn.serverstart)
-    if ok and type(address) == "string" and address ~= "" then
-        cached_address = address
-        return address
+local function dispatch(raw, client, reply)
+    local request = vim.json.decode(raw)
+    local job = assert(jobs[request.key], "Expired Coterie client")
+    local tool, args = request.tool, request.args
+    assert(type(tool) == "string" and type(args) == "table", "Invalid request")
+    local ctx = { session_token = job.token }
+    local function finish(result)
+        if not clients[client] then return end
+        if jobs[request.key] ~= job then return reply { error = "Expired Coterie client" } end
+        reply {
+            value = result.text,
+            error = result.isError and result.text or nil,
+            peer_messages = ctx.take_peer_messages and ctx.take_peer_messages(),
+        }
     end
+    local result, pending = require("acp").agent_tool(tool, args, ctx, finish)
+    if not pending then finish(result) end
 end
 
----@param session_token string
----@return { NVIM: string?, COTERIE_SESSION_TOKEN: string, COTERIE_CLIENT: string? }
+local function serve(client)
+    local timer = uv.new_timer()
+    clients[client] = true
+    local function close()
+        if not clients[client] then return end
+        clients[client] = nil
+        timer:close()
+        client:close()
+    end
+    timer:start(10000, 0, close)
+    local chunks, size, received, sent = {}, 0, false, false
+    local function reply(result)
+        if sent or not clients[client] then return end
+        sent = true
+        local ok, data = pcall(vim.json.encode, result)
+        if not ok then data = '{"error":"Cannot encode Coterie response"}' end
+        if not client:write(data, close) then close() end
+    end
+    client:read_start(function(err, chunk)
+        if err or not chunk or received then return close() end
+        size = size + #chunk
+        if size > MAX_REQUEST then return close() end
+        chunks[#chunks + 1] = chunk
+        if chunk:sub(-1) ~= "\n" then return end
+        received = true
+        timer:start(3610000, 0, close)
+        vim.schedule(function()
+            if not clients[client] then return end
+            local ok, message = pcall(dispatch, table.concat(chunks), client, reply)
+            if not ok then reply { error = tostring(message) } end
+        end)
+    end)
+end
+
+local function listen()
+    local path = vim.fn.tempname()
+    local server = assert(uv.new_pipe(false))
+    local bound, reason = server:bind(path)
+    if bound then
+        bound, reason = server:listen(32, function(err)
+            if err then return end
+            local client = uv.new_pipe(false)
+            if not client then return end
+            if not server:accept(client) or vim.tbl_count(clients) >= 32 then return client:close() end
+            serve(client)
+        end)
+    end
+    if not bound then
+        server:close()
+        error(reason)
+    end
+    return path
+end
+
 function M.job_env(session_token)
+    address = address or listen()
+    local key = vim.base64.encode(assert(uv.random(24)))
+    jobs[key] = { token = session_token }
     return {
-        NVIM = M.server_address(),
+        NVIM = "",
+        NVIM_LISTEN_ADDRESS = "",
+        COTERIE_HELP = M.help,
+        COTERIE_PIPE = address,
+        COTERIE_KEY = key,
         COTERIE_SESSION_TOKEN = session_token,
         COTERIE_CLIENT = vim.api.nvim_get_runtime_file("scripts/coterie.lua", false)[1],
-    }
-end
-
----@return Coterie.ToolResult
-local function normalize_result(result, err)
-    if err then
-        local message = type(err) == "table" and (err.message or vim.inspect(err)) or tostring(err)
-        return { isError = true, text = tostring(message) }
-    end
-    if type(result) == "table" then return { isError = result.isError == true, text = tostring(result.text or "") } end
-    return { isError = false, text = tostring(result or "") }
-end
-
----@param tool Coterie.Tool
----@param args? Coterie.ToolArgs
----@param session_token? string
----@return Coterie.Completed | Coterie.Pending | Coterie.PollError
-function M.call_tool(tool, args, session_token)
-    args = type(args) == "table" and args or {}
-    local ok_acp, acp = pcall(require, "acp")
-    if not ok_acp or type(acp.agent_tool) ~= "function" then
-        return { status = "done", isError = true, text = "ACP RPC bridge is not ready." }
-    end
-    request_seq = request_seq + 1
-    local id = ("%d-%d"):format(vim.fn.getpid(), request_seq)
-    local ctx = type(session_token) == "string" and session_token ~= "" and { session_token = session_token } or nil
-    local entry = { ctx = ctx }
-    pending[id] = entry
-    local function finish(result, err)
-        if entry.result then return end
-        entry.result = normalize_result(result, err)
-        vim.defer_fn(function() pending[id] = nil end, RESULT_TTL_MS)
-    end
-    local called, response, is_pending = pcall(acp.agent_tool, tool, args, ctx, function(resp) finish(resp, nil) end)
-    if not called then
-        finish(nil, response)
-    elseif not is_pending then
-        finish(response, nil)
-    end
-    return M.poll(id)
-end
-
----@param id string
----@return Coterie.Completed | Coterie.Pending | Coterie.PollError
-function M.poll(id)
-    if type(id) ~= "string" then return { status = "error", isError = true, text = "invalid request id" } end
-    local entry = pending[id]
-    if not entry then return { status = "error", isError = true, text = "request expired or not found" } end
-    local result = entry.result
-    if not result then return { status = "pending", id = id } end
-    pending[id] = nil
-    local take = entry.ctx and entry.ctx.take_peer_messages
-    return { status = "done", isError = result.isError, text = result.text, peer_messages = take and take() }
+    }, function() jobs[key] = nil end
 end
 
 return M
