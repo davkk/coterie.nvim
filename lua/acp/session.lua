@@ -32,6 +32,8 @@ local function clone_attachments(list)
     for _, att in ipairs(list or {}) do
         local copy = vim.tbl_extend("force", {}, att)
         copy._img_id = nil
+        copy._img_ids = nil
+        copy._img_sigs = nil
         out[#out + 1] = copy
     end
     return out
@@ -71,12 +73,6 @@ local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
     return edit.original == submitted_text or edit.original == table.concat(edit.lines, "\n")
-end
-
-local function format_size(n)
-    if n >= 1024 * 1024 then return ("%.1f MB"):format(n / (1024 * 1024)) end
-    if n >= 1024 then return ("%.1f KB"):format(n / 1024) end
-    return tostring(n) .. " B"
 end
 
 local function fit_image_cells(w, h, max_w, max_h)
@@ -147,18 +143,8 @@ local function preview_cells(att, max_w, max_h)
     return fit_image_cells(w, h, max_w, max_h)
 end
 
-local function card_lines(att, cw, ch)
-    local label = (" image · %s "):format(format_size(att.bytes or #(att.raw or "")))
-    local label_w = vim.fn.strdisplaywidth(label)
-    if label_w > cw then
-        label = " image "
-        label_w = vim.fn.strdisplaywidth(label)
-    end
-    if label_w > cw then
-        label = ""
-        label_w = 0
-    end
-    local top = "┌" .. label .. string.rep("─", cw - label_w) .. "┐"
+local function card_lines(cw, ch)
+    local top = "┌" .. string.rep("─", cw) .. "┐"
     local mid = "│" .. string.rep(" ", cw) .. "│"
     local bot = "└" .. string.rep("─", cw) .. "┘"
     local out = { top }
@@ -170,10 +156,23 @@ local function card_lines(att, cw, ch)
 end
 
 local function drop_pending_image(att)
-    if att and att._img_id then
+    if not att then return end
+    local ids = att._img_ids
+    if ids then
+        for _, id in pairs(ids) do
+            pcall(vim.ui.img.del, id)
+        end
+        att._img_ids = nil
+    end
+    att._img_sigs = nil
+    if att._img_id then
         pcall(vim.ui.img.del, att._img_id)
         att._img_id = nil
     end
+end
+
+local function image_opts_sig(opts)
+    return table.concat({ opts.row, opts.col, opts.width, opts.height, opts.zindex or "" }, ":")
 end
 
 local function clear_pending_images(list)
@@ -676,7 +675,7 @@ function H.layout_card_group(cards, max_total_w, gap)
     for _, r in ipairs(rows) do
         local row_h = 0
         for _, c in ipairs(r.cards) do
-            c.lines = card_lines(c.att, c.cw, c.ch)
+            c.lines = card_lines(c.cw, c.ch)
             if c.ch > row_h then row_h = c.ch end
         end
         for idx = 0, row_h + 1 do
@@ -730,7 +729,6 @@ local function new_session(on_wipe, on_sessions)
     ---@field undoing_inline? boolean
     ---@field undo_inline_delta? integer
     ---@field last_undo_seq? integer
-    ---@field image_geometry? string
     ---@field img_supported? boolean
     ---@field reveal_attachments_win? integer
     ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer }
@@ -882,7 +880,6 @@ local function new_session(on_wipe, on_sessions)
             drop_pending_image(att)
         end
         ui.drawn_images = {}
-        ui.image_geometry = nil
     end
 
     local function clear_all_images()
@@ -3332,13 +3329,6 @@ local function new_session(on_wipe, on_sessions)
 
     refresh_inline_images = function()
         if not has_inline_images() then return end
-        if ui.preview then
-            for att in pairs(ui.drawn_images or {}) do
-                drop_pending_image(att)
-            end
-            ui.drawn_images = {}
-            return
-        end
         local rows = {}
         for _, row in ipairs(state.pending_rows or {}) do
             if row.card then rows[#rows + 1] = row end
@@ -3360,81 +3350,134 @@ local function new_session(on_wipe, on_sessions)
             end
             return
         end
-        local win = nil
-        for _, w in ipairs(vim.fn.win_findbuf(state.buf)) do
-            if
-                vim.api.nvim_win_is_valid(w)
-                and vim.api.nvim_win_get_tabpage(w) == vim.api.nvim_get_current_tabpage()
-            then
-                win = w
-                break
+        local windows = {}
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_get_current_tabpage())) do
+            if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == state.buf then
+                local info = vim.fn.getwininfo(win)[1] or {}
+                local w0, wlast = vim.api.nvim_win_call(win, function() return vim.fn.line "w0", vim.fn.line "w$" end)
+                local wpos = vim.api.nvim_win_get_position(win)
+                windows[#windows + 1] = {
+                    win = win,
+                    width = info.width or 0,
+                    height = info.height or vim.api.nvim_win_get_height(win),
+                    textoff = info.textoff or 0,
+                    avail = math.max(1, (info.width or vim.api.nvim_win_get_width(win)) - (info.textoff or 0)),
+                    w0 = w0,
+                    wlast = wlast,
+                    pos = { wpos[1] or 0, wpos[2] or 0 },
+                }
             end
         end
-        if not win then
+        if #windows == 0 then
             for _, row in ipairs(rows) do
                 drop_pending_image(row.att)
             end
             return
         end
-        local w0, wlast = vim.api.nvim_win_call(win, function() return vim.fn.line "w0", vim.fn.line "w$" end)
-        local info = vim.fn.getwininfo(win)[1] or {}
-        local avail = math.max(1, (info.width or vim.api.nvim_win_get_width(win)) - (info.textoff or 0))
-        local wpos = vim.api.nvim_win_get_position(win)
-        local geom = table.concat({
-            win,
-            info.width or 0,
-            info.height or vim.api.nvim_win_get_height(win),
-            info.textoff or 0,
-            wpos[1] or 0,
-            wpos[2] or 0,
-            vim.o.columns,
-            vim.o.lines,
-        }, ":")
-        if ui.image_geometry ~= geom then
-            for att in pairs(ui.drawn_images or {}) do
-                drop_pending_image(att)
-            end
-            ui.drawn_images = active
-            ui.image_geometry = geom
+        -- Inline placements paint over floating previews (and their borders)
+        -- in some terminals regardless of zindex, so suppress any placement
+        -- overlapping an open preview; it returns when the preview closes.
+        local preview_rect
+        if ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
+            local pwin = ui.preview.win
+            local ppos = vim.api.nvim_win_get_position(pwin)
+            local pborder = vim.api.nvim_win_get_config(pwin).border
+            local extra = (pborder ~= nil and pborder ~= "none" and pborder ~= "" and not (type(pborder) == "table" and #pborder == 0)) and 2 or 0
+            preview_rect = {
+                top = (ppos[1] or 0) + 1,
+                left = (ppos[2] or 0) + 1,
+                bottom = (ppos[1] or 0) + vim.api.nvim_win_get_height(pwin) + extra,
+                right = (ppos[2] or 0) + vim.api.nvim_win_get_width(pwin) + extra,
+            }
         end
         local retry = false
         for _, row in ipairs(rows) do
             local att = row.att
-            local sp = nil
-            local ch = row.height
-            local cw = row.width or 0
-            local in_view = row.line >= w0 and row.line <= wlast
-            if in_view then
-                local pos = vim.fn.screenpos(win, row.line, 1)
-                if pos and pos.row and pos.row > 0 then
-                    sp = { row = pos.row, col = pos.col + (row.x or 0) + 1 }
-                    ch = math.min(ch, wlast - row.line + 1)
-                else
-                    retry = true
+            local wanted = {}
+            for _, meta in ipairs(windows) do
+                local line = row.line
+                local ch = row.height
+                local cw = row.width or 0
+                -- Show the image only when its whole card (top border at
+                -- line-1 through bottom border at line+ch) fits the window.
+                -- vim.ui.img has no crop offset: clamping width/height to the
+                -- visible remainder squishes the image, and a full-size
+                -- placement would overflow onto neighbouring windows.
+                if
+                    line
+                    and cw >= 1
+                    and ch >= 1
+                    and line - 1 >= meta.w0
+                    and line + ch <= meta.wlast
+                    and (row.x or 0) + cw + 2 <= meta.avail
+                then
+                    local pos = vim.fn.screenpos(meta.win, line, 1)
+                    if pos and pos.row and pos.row > 0 then
+                        local opts = {
+                            row = pos.row,
+                            col = pos.col + (row.x or 0) + 1,
+                            width = cw,
+                            height = ch,
+                            zindex = -1,
+                        }
+                        local overlaps_preview = preview_rect
+                            and opts.row <= preview_rect.bottom
+                            and opts.row + opts.height - 1 >= preview_rect.top
+                            and opts.col <= preview_rect.right
+                            and opts.col + opts.width - 1 >= preview_rect.left
+                        if not overlaps_preview then wanted[meta.win] = opts end
+                    else
+                        retry = true
+                    end
                 end
             end
-            if not in_view then
-                drop_pending_image(att)
-            elseif sp and ch >= 1 and cw >= 1 then
-                cw = math.min(cw, math.max(1, avail - 2))
+            local ids = att._img_ids
+            if ids then
+                local sigs = att._img_sigs
+                for win, id in pairs(ids) do
+                    if not wanted[win] then
+                        pcall(vim.ui.img.del, id)
+                        ids[win] = nil
+                        if sigs then sigs[win] = nil end
+                    end
+                end
+                if next(ids) == nil then
+                    att._img_ids = nil
+                    att._img_sigs = nil
+                elseif sigs and next(sigs) == nil then
+                    att._img_sigs = nil
+                end
+            end
+            if next(wanted) then
                 local raw = image_png_raw(att)
                 if not raw then
                     ensure_png_async(att)
                     drop_pending_image(att)
                 else
-                    local opts = {
-                        row = sp.row,
-                        col = sp.col,
-                        width = cw,
-                        height = ch,
-                        zindex = -1,
-                    }
-                    if att._img_id then
-                        local ok = pcall(vim.ui.img.set, att._img_id, opts)
-                        if not ok then drop_pending_image(att) end
-                    else
-                        local ok, id = pcall(vim.ui.img.set, raw, opts)
-                        if ok then att._img_id = id end
+                    att._img_ids = att._img_ids or {}
+                    for win, opts in pairs(wanted) do
+                        local key = image_opts_sig(opts)
+                        local id = att._img_ids[win]
+                        if id and not (att._img_sigs and att._img_sigs[win] == key) then
+                            local ok = pcall(vim.ui.img.set, id, opts)
+                            if ok then
+                                att._img_sigs = att._img_sigs or {}
+                                att._img_sigs[win] = key
+                            else
+                                pcall(vim.ui.img.del, id)
+                                att._img_ids[win] = nil
+                                if att._img_sigs then att._img_sigs[win] = nil end
+                                id = nil
+                            end
+                        end
+                        if not id then
+                            local ok, new_id = pcall(vim.ui.img.set, raw, opts)
+                            if ok then
+                                att._img_ids[win] = new_id
+                                att._img_sigs = att._img_sigs or {}
+                                att._img_sigs[win] = key
+                            end
+                        end
                     end
                 end
             end
@@ -6538,7 +6581,13 @@ local function new_session(on_wipe, on_sessions)
             if ui.preview and ui.preview.img_id then close_preview() end
         end
         vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = hide_images })
-        vim.api.nvim_create_autocmd("BufWinLeave", { group = group, buffer = buf, callback = hide_images })
+        vim.api.nvim_create_autocmd("BufWinLeave", {
+            group = group,
+            buffer = buf,
+            callback = function()
+                if has_inline_images() then schedule_inline_refresh() end
+            end,
+        })
         vim.api.nvim_create_autocmd("TabEnter", {
             group = group,
             callback = function()
@@ -6561,11 +6610,13 @@ local function new_session(on_wipe, on_sessions)
                         if not hit then return end
                     end
                 end
-                if has_inline_images() then reset_inline_images() end
                 if host_window() then
                     ui.fold_refresh_pending = true
                     M.schedule_render()
-                    if has_inline_images() then schedule_inline_refresh() end
+                    if has_inline_images() then
+                        refresh_inline_images()
+                        schedule_inline_refresh()
+                    end
                 end
             end,
         })
