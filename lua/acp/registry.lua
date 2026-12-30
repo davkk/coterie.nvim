@@ -190,8 +190,9 @@ local function session_by_address(address)
     end
     for _, session in ipairs(sessions) do
         local info = session_info(session)
-        if info and (info.name == address or info.session_id == address or info.token == address) then
-            return session, info
+        if info then
+            if info.name == address or info.session_id == address or info.token == address then return session, info end
+            if vim.startswith(address, "acp://") and agents.buffer_name(info) == address then return session, info end
         end
     end
     return nil
@@ -1036,7 +1037,8 @@ function M.agent_tool(name, args, ctx, respond)
             if info then
                 remember_harness_options(session, info.harness)
                 local prefix = (caller_session == session) and "- (you) " or "- "
-                lines[#lines + 1] = prefix .. status_line(info)
+                local uri = agents.buffer_name(info)
+                lines[#lines + 1] = prefix .. status_line(info) .. (uri and " · " .. uri or "")
             end
         end
         if #lines == 0 then return tool_result("No agents are running.", false) end
