@@ -4,8 +4,51 @@ local function fail(message)
     os.exit(1)
 end
 
-if arg[1] == "--help" then
-    print(vim.env.COTERIE_HELP)
+local HELP = [[
+Run Lua against Coterie in an isolated Neovim process:
+  nvim -l "$COTERIE_CLIENT" 'list_agents()'
+  nvim -l "$COTERIE_CLIENT" <<'LUA'
+  ...
+  LUA
+
+Each tool is a Lua function that returns a string (or raises an error):
+  list_harnesses()
+    Configured harnesses, install status, and known model/effort choices.
+  list_agents()
+    Live sessions, addresses, and status; your session is marked (you).
+  launch_agent_ui { name, harness, prompt?, cwd?, model?, effort? }
+    Start a hidden worker and return its acp:// buffer URI.
+    Names match [A-Za-z0-9_.-]+. Pass a Git worktree path as cwd for isolated edits.
+    Model and effort use fuzzy matching.
+  set_agent_model { name, model }
+    Request a model change on a live session (works during an active turn).
+  send_agent { name, message }
+    Send, steer into an active turn, or queue a message and return immediately.
+  ask_agent { name, message, timeout_seconds? }
+  ask_agent { name, request_id, timeout_seconds? }
+    Send a message and wait for the reply (default 600s, max 3600s).
+    A timeout or incoming peer message pauses the wait without stopping the worker;
+    resume with request_id (omit message) instead of resending.
+  wait_agent { names?, any?, timeout_seconds? }
+    Wait for named workers (or all other named workers if names is omitted) to become
+    idle (default 600s, max 3600s). Set any = true to return on the first idle worker.
+    A timeout ends only the wait; workers keep running.
+  read_agent { name, all? }
+    Read the latest reply, or the full transcript when all = true.
+    Works on live sessions and archived root threads (acp://... URIs with snapshots).
+    Unsent drafts stay private.
+  stop_agent { name }
+    Stop a running worker and close its buffer.
+
+Notes:
+  - Address sessions by worker name, acp:// URI, session ID, or token.
+  - Peer messages arrive prefixed with [from <address>] and print on stderr under
+    "Incoming messages:" when delivered alongside a tool call.
+  - Filter, search, or compare large transcripts in Lua before printing.
+]]
+
+if arg[1] == "--help" or arg[1] == "-h" then
+    io.write(HELP)
     return
 end
 

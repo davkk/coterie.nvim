@@ -41,7 +41,7 @@ vim.keymap.set("x", "<leader>r", "<Plug>(acp-reply)")
 
 An agent can run Lua in a separate Neovim process to coordinate workers and filter their replies. Ask in chat as usual. For example, “Compare the two workers’ findings and tell me where they disagree.”
 
-The agent can use `list_agents()` to find a live conversation and `read_agent { name = link }` to read its last reply. With `all = true` it can search the transcript locally. Unsent drafts stay private. A worker can run in an existing Git worktree by passing its path as `cwd` to `launch_agent_ui`.
+The agent can use `list_agents()` to find a live conversation and `read_agent { name = link }` to read its last reply (including saved snapshots of archived `acp://` threads from handoffs or `@@` mentions). With `all = true` it can search the transcript locally in Lua before printing. Unsent drafts stay private. A worker can run in an existing Git worktree by passing its path as `cwd` to `launch_agent_ui`. Run `nvim -l "$COTERIE_CLIENT" --help` for the full tool reference.
 
 ```sh
 nvim -l "$COTERIE_CLIENT" <<'LUA'
