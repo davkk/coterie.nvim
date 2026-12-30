@@ -7,7 +7,6 @@ local M = {}
 ---@field data string Base64-encoded image.
 ---@field raw? string
 ---@field bytes? integer
----@field thumbnail? boolean
 
 ---@class Coterie.TurnReply
 ---@field revision integer

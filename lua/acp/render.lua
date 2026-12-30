@@ -570,10 +570,9 @@ end
 
 function M.render_lines(env)
     local state = env.state
-    local width = env.rule_width()
+    local width, height = env.viewport_size()
     local preview_cells = env.preview_cells
     local layout_card_group = env.layout_card_group
-    local agent_preview_cells = env.agent_preview_cells
     local resolve_markdown_image = env.resolve_markdown_image
     local tool_images_for = env.tool_images
     local tool_run_summary = env.tool_run_summary
@@ -599,10 +598,9 @@ function M.render_lines(env)
         add_part("message", text, nil, gap)
         parts[#parts].message = block
     end
-    local max_total_w = math.max(8, math.min(72, width - 2))
-    local max_card_w, max_card_h = 5, 2
-    local agent_card_w = math.max(5, math.min(28, max_total_w - 2))
-    local agent_card_h = 10
+    local max_total_w = math.max(1, width - 2)
+    local max_card_w = math.max(1, math.floor(width / 3))
+    local max_card_h = math.max(1, math.floor(height / 3))
     local function attachment_parts(attachments)
         local cards, fallback = {}, {}
         for _, att in ipairs(attachments or {}) do
@@ -673,7 +671,7 @@ function M.render_lines(env)
                         local slot = seg_id .. ":" .. tostring(line_idx) .. ":" .. tostring(img_idx)
                         local att = resolve_markdown_image(target, slot)
                         if att then
-                            local cw, ch_cells = agent_preview_cells(att, agent_card_w, agent_card_h)
+                            local cw, ch_cells = preview_cells(att, max_card_w, max_card_h)
                             if cw and ch_cells then cards[#cards + 1] = { att = att, cw = cw, ch = ch_cells } end
                         end
                     end
@@ -778,7 +776,7 @@ function M.render_lines(env)
             end
             for _, seg in ipairs(block.segments or {}) do
                 if seg.type == "image" then
-                    local cw, ch = agent_preview_cells(seg.att, agent_card_w, agent_card_h)
+                    local cw, ch = preview_cells(seg.att, max_card_w, max_card_h)
                     if cw and ch then
                         card_key = card_key or seg
                         pending_cards[#pending_cards + 1] = { att = seg.att, cw = cw, ch = ch }
@@ -917,7 +915,7 @@ function M.render_lines(env)
             if imgs and #imgs > 0 then
                 local cards = {}
                 for _, att in ipairs(imgs) do
-                    local cw, ch = agent_preview_cells(att, agent_card_w, agent_card_h)
+                    local cw, ch = preview_cells(att, max_card_w, max_card_h)
                     if cw and ch then cards[#cards + 1] = { att = att, cw = cw, ch = ch } end
                 end
                 if #cards > 0 then

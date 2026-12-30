@@ -9,7 +9,6 @@ local function snapshot_attachment(att)
         mime = att.mime,
         data = att.data or vim.base64.encode(att.raw),
         bytes = att.bytes,
-        thumbnail = att.thumbnail,
     }
 end
 

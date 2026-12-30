@@ -142,23 +142,7 @@ end
 local function preview_cells(att, max_w, max_h)
     local w, h = image_dimensions(att)
     if not w or not h then return nil end
-    return max_w, max_h
-end
-
-local function agent_preview_cells(att, max_w, max_h)
-    local w, h = image_dimensions(att)
-    if not w or not h then return nil end
-    local cw, ch
-    if max_h * 2 * (w / h) > max_w then
-        cw = max_w
-        ch = math.max(1, math.floor(cw * (h / w) / 2 + 0.5))
-    else
-        ch = max_h
-        cw = math.max(1, math.floor(ch * 2 * (w / h) + 0.5))
-    end
-    ch = math.max(1, math.min(ch, max_h))
-    cw = math.max(1, math.min(cw, max_w))
-    return cw, ch
+    return fit_image_cells(w, h, max_w, max_h)
 end
 
 local function card_lines(att, cw, ch)
@@ -187,7 +171,6 @@ local function drop_pending_image(att)
     if att and att._img_id then
         pcall(vim.ui.img.del, att._img_id)
         att._img_id = nil
-        att._img_key = nil
     end
 end
 
@@ -321,7 +304,6 @@ function H.make_image_attachment(content)
         raw = raw,
         data = content.data,
         bytes = #raw,
-        thumbnail = false,
     }
 end
 
@@ -785,7 +767,7 @@ local function new_session(on_wipe, on_sessions)
     local handle_update
     local register_view
     local unregister_view
-    local rule_width
+    local viewport_size
 
     local function stop_activity_timer()
         if ui.activity_timer then
@@ -888,49 +870,8 @@ local function new_session(on_wipe, on_sessions)
         return cw, ch
     end
 
-    local function agent_preview_cells_for(att, max_w, max_h)
-        local cw, ch = agent_preview_cells(att, max_w, max_h)
-        if not cw then ensure_png_async(att) end
-        return cw, ch
-    end
-
     local function resolve_markdown_image(target, slot_key)
         return file_images.get(target, state.cwd, drop_pending_image, slot_key)
-    end
-
-    local thumbnail_raw
-    local function display_raw(att, cw, ch)
-        if att.thumbnail then return thumbnail_raw(att, cw, ch) end
-        local png = image_png_raw(att)
-        if not png then ensure_png_async(att) end
-        return png
-    end
-
-    thumbnail_raw = function(att, cw, ch)
-        local tw = math.max(1, cw or 5) * 40
-        local th = math.max(1, ch or 2) * 80
-        local key = tw .. "x" .. th
-        att._thumbs = att._thumbs or {}
-        if att._thumbs[key] then return att._thumbs[key] end
-        local raw = image_png_raw(att)
-        if not raw then
-            ensure_png_async(att)
-            return nil
-        end
-        att._thumb_pending = att._thumb_pending or {}
-        if not att._thumb_pending[key] then
-            att._thumb_pending[key] = true
-            local size_key = (cw or 5) .. "x" .. (ch or 2)
-            images.cover_png_async(raw, tw, th, function(thumb)
-                att._thumb_pending[key] = nil
-                att._thumbs[key] = thumb or raw
-                if thumb and not closed then
-                    if att._img_key == size_key then att._img_key = nil end
-                    schedule_inline_refresh()
-                end
-            end)
-        end
-        return raw
     end
 
     local function reset_inline_images()
@@ -1132,7 +1073,6 @@ local function new_session(on_wipe, on_sessions)
             if type(item) == "table" and item.type == "image" then
                 local att = H.make_image_attachment(item)
                 if att then
-                    att.thumbnail = true
                     block.attachments = block.attachments or {}
                     block.attachments[#block.attachments + 1] = att
                 end
@@ -1534,7 +1474,7 @@ local function new_session(on_wipe, on_sessions)
 
     local function tool_line(block, buffer)
         local link = buffer and ("  " .. buffer) or ""
-        local max_cols = math.max(20, rule_width() - 9 - vim.api.nvim_strwidth(link))
+        local max_cols = math.max(20, viewport_size() - 9 - vim.api.nvim_strwidth(link))
         local ver = block._ver or 0
         local cached = tool_line_cache[block]
         if
@@ -3249,14 +3189,16 @@ local function new_session(on_wipe, on_sessions)
         return win
     end
 
-    rule_width = function()
+    viewport_size = function()
         local win = host_window()
         if win then
             local ok, info = pcall(vim.fn.getwininfo, win)
-            if ok and info and info[1] then return math.max(1, (info[1].width or 0) - (info[1].textoff or 0)) end
-            return math.max(1, vim.api.nvim_win_get_width(win))
+            if ok and info and info[1] then
+                return math.max(1, info[1].width - info[1].textoff), info[1].height
+            end
+            return vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win)
         end
-        return math.max(40, vim.o.columns)
+        return math.max(40, vim.o.columns), vim.o.lines
     end
 
     local function has_inline_images()
@@ -3350,10 +3292,9 @@ local function new_session(on_wipe, on_sessions)
                 drop_pending_image(att)
             elseif sp and ch >= 1 and cw >= 1 then
                 cw = math.min(cw, math.max(1, avail - 2))
-                local key = att.thumbnail and (cw .. "x" .. ch) or ""
-                if att._img_id and att._img_key ~= key then drop_pending_image(att) end
-                local raw = display_raw(att, cw, ch)
+                local raw = image_png_raw(att)
                 if not raw then
+                    ensure_png_async(att)
                     drop_pending_image(att)
                 else
                     local opts = {
@@ -3368,10 +3309,7 @@ local function new_session(on_wipe, on_sessions)
                         if not ok then drop_pending_image(att) end
                     else
                         local ok, id = pcall(vim.ui.img.set, raw, opts)
-                        if ok then
-                            att._img_id = id
-                            att._img_key = key
-                        end
+                        if ok then att._img_id = id end
                     end
                 end
             end
@@ -3433,10 +3371,9 @@ local function new_session(on_wipe, on_sessions)
     local function render_lines()
         return render().render_lines {
             state = state,
-            rule_width = rule_width,
+            viewport_size = viewport_size,
             preview_cells = preview_cells_for,
             layout_card_group = H.layout_card_group,
-            agent_preview_cells = agent_preview_cells_for,
             resolve_markdown_image = resolve_markdown_image,
             tool_images = H.tool_images,
             verbosity = state.verbosity,
@@ -3650,7 +3587,8 @@ local function new_session(on_wipe, on_sessions)
             and not (type(segment) == "table" and images.has_markdown_image(segment.text))
         if streaming then
             ---@cast stream -nil
-            local lines = vim.split(render().agent_text(segment, rule_width()), "\n", { plain = true })
+            local width = viewport_size()
+            local lines = vim.split(render().agent_text(segment, width), "\n", { plain = true })
             patch_lines(buf, stream.first, stream.last, lines, before_write)
             highlight_comment_lines(buf, stream.first, stream.first + #lines)
             regions.resize(state, stream, stream.first + #lines)
@@ -4178,7 +4116,8 @@ local function new_session(on_wipe, on_sessions)
             add_system "image preview: invalid PNG"
             return false
         end
-        local cw, ch = fit_image_cells(w, h, 80, 20)
+        local width, height = viewport_size()
+        local cw, ch = fit_image_cells(w, h, width * 0.8, height * 0.8)
         local rows = {}
         for i = 1, ch do
             rows[i] = ""
@@ -5223,7 +5162,6 @@ local function new_session(on_wipe, on_sessions)
             raw = data,
             data = vim.base64.encode(data),
             bytes = #data,
-            thumbnail = true,
         })
         if vim.api.nvim_get_current_buf() == state.buf and draft_has_cursor(state.buf) then
             ui.reveal_attachments_win = vim.api.nvim_get_current_win()

@@ -250,127 +250,6 @@ function M.convert_to_png_async(raw, mime, path, on_done)
     on_done(nil)
 end
 
-function M.cover_png_async(raw, tw, th, on_done)
-    local w, h = M.png_dimensions(raw)
-    if not w or not h then return on_done(nil) end
-    local wider = w * th > h * tw
-    local crop_w = wider and math.max(1, math.min(w, math.floor(h * tw / th + 0.5))) or w
-    local crop_h = wider and h or math.max(1, math.min(h, math.floor(w * th / tw + 0.5)))
-    if crop_w == w and crop_h == h and w <= tw and h <= th then return on_done(raw) end
-    local tool = M.detect_tool()
-    if not tool then return on_done(nil) end
-    if tool == "magick" or tool == "convert" then
-        local size = ("%dx%d"):format(tw, th)
-        local ok = pcall(
-            vim.system,
-            { tool, "png:-", "-gravity", "center", "-resize", size .. "^", "-extent", size, "png:-" },
-            { stdin = raw, text = false },
-            vim.schedule_wrap(function(res)
-                if res and res.code == 0 and res.stdout and M.png_dimensions(res.stdout) then
-                    on_done(res.stdout)
-                else
-                    on_done(nil)
-                end
-            end)
-        )
-        if not ok then on_done(nil) end
-        return
-    end
-    if tool == "sips" then
-        local tmp_in = vim.fn.tempname() .. ".png"
-        local tmp_out = vim.fn.tempname() .. ".png"
-        local f = io.open(tmp_in, "wb")
-        if not f then return on_done(nil) end
-        f:write(raw)
-        f:close()
-        local function finish(data)
-            pcall(os.remove, tmp_in)
-            pcall(os.remove, tmp_out)
-            on_done(type(data) == "string" and M.png_dimensions(data) and data or nil)
-        end
-        local function read_out()
-            local rf = io.open(tmp_out, "rb")
-            if not rf then return finish(nil) end
-            local data = rf:read "*a"
-            rf:close()
-            finish(data)
-        end
-        if crop_w > tw or crop_h > th then
-            local flag = wider and "--resampleHeight" or "--resampleWidth"
-            local val = tostring(wider and th or tw)
-            local ok1 = pcall(
-                vim.system,
-                { "sips", flag, val, tmp_in, "--out", tmp_out },
-                { text = false },
-                vim.schedule_wrap(function(res1)
-                    if not res1 or res1.code ~= 0 then return finish(nil) end
-                    local ok2 = pcall(
-                        vim.system,
-                        { "sips", "-c", tostring(th), tostring(tw), tmp_out },
-                        { text = false },
-                        vim.schedule_wrap(function(res2)
-                            if res2 and res2.code == 0 then
-                                read_out()
-                            else
-                                finish(nil)
-                            end
-                        end)
-                    )
-                    if not ok2 then finish(nil) end
-                end)
-            )
-            if not ok1 then finish(nil) end
-        else
-            local ok = pcall(
-                vim.system,
-                { "sips", "-c", tostring(crop_h), tostring(crop_w), tmp_in, "--out", tmp_out },
-                { text = false },
-                vim.schedule_wrap(function(res)
-                    if res and res.code == 0 then
-                        read_out()
-                    else
-                        finish(nil)
-                    end
-                end)
-            )
-            if not ok then finish(nil) end
-        end
-        return
-    end
-    if tool == "ffmpeg" then
-        local ok = pcall(
-            vim.system,
-            {
-                "ffmpeg",
-                "-v",
-                "error",
-                "-f",
-                "png_pipe",
-                "-i",
-                "pipe:0",
-                "-vf",
-                ("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d"):format(tw, th, tw, th),
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "pipe:1",
-            },
-            { stdin = raw, text = false },
-            vim.schedule_wrap(function(res)
-                if res and res.code == 0 and res.stdout and M.png_dimensions(res.stdout) then
-                    on_done(res.stdout)
-                else
-                    on_done(nil)
-                end
-            end)
-        )
-        if not ok then on_done(nil) end
-        return
-    end
-    on_done(nil)
-end
-
 local function percent_decode(str)
     return (str:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
@@ -660,7 +539,6 @@ function M.new_file_cache()
             raw = src.raw,
             bytes = src.bytes,
             path = src.path,
-            thumbnail = false,
             _source = src,
             _png_raw = src._png_raw,
             _dims = src._dims,
