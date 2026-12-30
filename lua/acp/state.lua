@@ -164,7 +164,7 @@ function M.new()
     ---@field draft_bounds? integer[]
     ---@field shadow_lines? string[]
     ---@field inline_edit? Coterie.InlineEdit
-    ---@field rewind_pending? { cursor_id: string, rewound_to?: string }
+    ---@field rewind_pending? { cursor_id: string, rewound_to?: string, target?: table }
     local state = {
         token = M.next_token(),
         status = "idle",

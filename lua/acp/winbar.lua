@@ -2,6 +2,9 @@ local M = {}
 
 M.SHORT_WIDTH = 72
 
+local SEP = " · "
+local SEP_W = vim.api.nvim_strwidth(SEP)
+
 local function ensure_hl()
     if M._hl then return end
     M._hl = true
@@ -16,10 +19,9 @@ local function ensure_hl()
             nocombine = true,
         })
     end
-    define("AcpWinbarIdle", 0x98c379, 10)
     define("AcpWinbarBusy", 0xe5c07b, 11)
-    define("AcpWinbarAlert", 0xe06c75, 9)
     local defs = {
+        "AcpWinbarHarness",
         "AcpWinbarQueue",
         "AcpWinbarSteer",
         "AcpWinbarModel",
@@ -30,28 +32,11 @@ local function ensure_hl()
     for _, name in ipairs(defs) do
         define(name)
     end
-    local warn = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })
-    local warning = vim.api.nvim_get_hl(0, { name = "WarningMsg", link = false })
-    define("AcpWinbarEdit", warn.fg or warning.fg or 0xe5c07b)
-    define("AcpWinbarQuestion", 0xc678dd)
 end
 
 local function esc(text) return tostring(text):gsub("%%", "%%%%") end
 
 local function hl(name, text) return "%#" .. name .. "#" .. esc(text) end
-
-function M.activity(info)
-    ensure_hl()
-    info = info or {}
-    local kind = info.activity
-    local group = "AcpWinbarIdle"
-    if kind == "question" or kind == "failed" or info.question or info.agent_alert then
-        group = "AcpWinbarAlert"
-    elseif kind == "working" or kind == "thinking" or kind == "loading" then
-        group = "AcpWinbarBusy"
-    end
-    return hl(group, "▪"), group
-end
 
 local function plain_width(s) return vim.api.nvim_strwidth((s:gsub("%%#.-#", ""):gsub("%%%%", "%%"))) end
 
@@ -69,116 +54,214 @@ local function truncate_width(text, limit)
     return vim.trim(out) .. "..."
 end
 
-local SEP_W = 3 -- " · "
-
-local function config_width(parts)
-    local w = 0
-    for i, p in ipairs(parts) do
-        if i > 1 then w = w + SEP_W end
-        w = w + vim.api.nvim_strwidth(p)
+local function render_list(parts)
+    local rendered = {}
+    for _, p in ipairs(parts) do
+        rendered[#rendered + 1] = hl(p.group, p.text)
     end
-    return w
+    return table.concat(rendered, hl("AcpWinbarSep", SEP))
+end
+
+function M.ensure_mode_hl()
+    local msg = vim.api.nvim_get_hl(0, { name = "ModeMsg", link = false })
+    local rule = vim.api.nvim_get_hl(0, { name = "AcpRule", link = false })
+    local spec = vim.deepcopy(msg) --[[@as vim.api.keyset.highlight]]
+    spec.link = nil
+    spec.default = nil
+    spec.bold = false
+    if type(spec.cterm) == "table" then
+        spec.cterm = vim.deepcopy(spec.cterm)
+        spec.cterm.bold = nil
+        if not next(spec.cterm) then spec.cterm = nil end
+    end
+    spec.nocombine = true
+    if spec.bg == nil then spec.bg = rule.bg end
+    if spec.sp == nil then spec.sp = rule.sp end
+    if M._mode_hl and vim.deep_equal(M._mode_hl, spec) then return end
+    M._mode_hl = spec
+    vim.api.nvim_set_hl(0, "AcpWinbarMode", spec)
+end
+
+local function counter_entries(info)
+    local entries = {}
+    local agents = tonumber(info.agent_count) or 0
+    if agents > 0 then
+        entries[#entries + 1] = {
+            kind = "agents",
+            full = agents == 1 and "1 agent" or (agents .. " agents"),
+            compact = agents == 1 and "1a" or (agents .. "a"),
+            group = "AcpWinbarQueue",
+        }
+    end
+    local steer = tonumber(info.steer) or 0
+    local queued = tonumber(info.queued) or 0
+    local queue = math.max(0, queued - steer)
+    if steer > 0 then
+        entries[#entries + 1] = {
+            kind = "steer",
+            full = ("%d steer"):format(steer),
+            compact = ("%ds"):format(steer),
+            group = "AcpWinbarSteer",
+        }
+    end
+    if queue > 0 then
+        entries[#entries + 1] = {
+            kind = "queue",
+            full = ("%d queue"):format(queue),
+            compact = ("%dq"):format(queue),
+            group = "AcpWinbarQueue",
+        }
+    end
+    if info.turn == "cancelling" then
+        entries[#entries + 1] = {
+            kind = "cancelling",
+            full = "cancelling",
+            compact = "cancel",
+            group = "AcpWinbarBusy",
+        }
+    end
+    return entries
+end
+
+local function counter_levels(entries)
+    if #entries == 0 then return { "" } end
+    local levels, seen = {}, {}
+    local function add(parts)
+        local rendered = table.concat(parts, hl("AcpWinbarSep", SEP))
+        if not seen[rendered] then
+            seen[rendered] = true
+            levels[#levels + 1] = rendered
+        end
+    end
+    local function build(level)
+        local parts = {}
+        for _, e in ipairs(entries) do
+            local skip = level == 3 and (e.kind == "steer" or e.kind == "queue")
+            if not skip then
+                local text = (level == 2 or level == 3) and (e.compact or e.full) or e.full
+                parts[#parts + 1] = hl(e.group, text)
+            end
+        end
+        return parts
+    end
+    for level = 1, 3 do
+        add(build(level))
+    end
+    if not seen[""] then levels[#levels + 1] = "" end
+    return levels
+end
+
+local function tail_entries(info)
+    local tail = {}
+    if info.agent_name and info.agent_name ~= "" then
+        tail[#tail + 1] = { text = info.agent_name, group = "AcpWinbarHarness" }
+    end
+    local title = type(info.title) == "string" and vim.trim((info.title:gsub("%s+", " "))) or ""
+    if title ~= "" then tail[#tail + 1] = { text = title, group = "AcpWinbarContext", title = true } end
+    if info.session_id and info.session_id ~= "" then
+        tail[#tail + 1] = { text = info.session_id, group = "AcpWinbarContext" }
+    end
+    return tail
 end
 
 function M.render(info)
     ensure_hl()
     info = info or {}
     local width = info.width or 0
-    local badges = {}
-    if info.question then
-        local waiting = info.queued_forms or 0
-        local label = waiting > 0 and ("QUESTION +" .. waiting) or "QUESTION"
-        badges[#badges + 1] = hl("AcpWinbarQuestion", label)
-    end
-    if info.agent_alert then
-        badges[#badges + 1] = hl("AcpWinbarQuestion", info.agent_alert)
-    elseif (info.agent_count or 0) > 0 then
-        local label = info.agent_count == 1 and "1 agent" or (info.agent_count .. " agents")
-        badges[#badges + 1] = hl("AcpWinbarQueue", label)
-    end
-    if info.turn == "cancelling" then badges[#badges + 1] = hl("AcpWinbarBusy", "Cancelling") end
-    local steer = tonumber(info.steer) or 0
-    local queued = tonumber(info.queued) or 0
-    local queue = math.max(0, queued - steer)
-    if steer > 0 then badges[#badges + 1] = hl("AcpWinbarSteer", ("%d steer"):format(steer)) end
-    if queue > 0 then badges[#badges + 1] = hl("AcpWinbarQueue", ("%d queue"):format(queue)) end
-    if info.read_only then
-        badges[#badges + 1] = hl("AcpWinbarEdit", "READ ONLY")
-    elseif info.editing then
-        badges[#badges + 1] = hl("AcpWinbarEdit", "EDIT")
-    end
-    local badge_body = table.concat(badges, hl("AcpWinbarSep", " · "))
-    local right = #badges > 0 and ("%=" .. " " .. badge_body) or ""
-    local reserved = #badges > 0 and (1 + plain_width(badge_body)) or 0
-    local suffix = ""
-    if info.agent_name and info.agent_name ~= "" then
-        suffix = hl("AcpWinbarSep", " · ") .. hl("AcpWinbarQueue", info.agent_name)
-        reserved = reserved + plain_width(suffix)
-    end
-    local avail = width > 0 and math.max(0, width - reserved) or 0
 
-    local activity_str, activity_group = M.activity(info)
-    local activity_w = plain_width(activity_str)
+    local entries = counter_entries(info)
+    local levels = counter_levels(entries)
 
-    local model_full = info.model
-    local model_short = info.model_short or model_full
-    local attempts = {}
-    local context = info.context
-    if type(context) ~= "string" or context == "" then context = nil end
-    local function attempt(harness, model, effort, ctx)
-        local key = table.concat({ harness or "", model or "", effort or "", ctx or "" }, "\0")
-        for _, a in ipairs(attempts) do
-            if a.key == key then return end
+    local harness = type(info.harness) == "string" and info.harness or ""
+    local ro_on = info.read_only and not (width > 0 and width <= 30)
+    local function identity()
+        local out = harness ~= "" and hl("AcpWinbarHarness", harness) or ""
+        if ro_on then
+            local ro = hl("AcpWinbarHarness", "(ro)")
+            out = out ~= "" and (out .. " " .. ro) or ro
         end
-        attempts[#attempts + 1] = { key = key, harness = harness, model = model, effort = effort, context = ctx }
+        return out
     end
-    if width > 0 and width < M.SHORT_WIDTH and model_short ~= model_full then
-        attempt(info.harness, model_short, info.effort, context)
-    end
-    attempt(info.harness, model_full, info.effort, context)
-    attempt(info.harness, model_short, info.effort, context)
-    attempt(info.harness, model_short, info.effort, nil)
-    attempt(info.harness, model_short, nil, nil)
-    attempt(nil, model_short, nil, nil)
-    attempt(nil, nil, nil, nil)
 
-    local chosen
-    for _, a in ipairs(attempts) do
+    local model_full = type(info.model) == "string" and info.model ~= "" and info.model or nil
+    local model_short = type(info.model_short) == "string" and info.model_short ~= "" and info.model_short or model_full
+    local model = model_full
+    local effort = type(info.effort) == "string" and info.effort ~= "" and info.effort or nil
+    local counter_idx = 1
+
+    local function build()
+        local left = identity()
         local parts = {}
-        if a.harness and a.harness ~= "" then parts[#parts + 1] = a.harness end
-        if a.model and a.model ~= "" then parts[#parts + 1] = a.model end
-        if a.effort and a.effort ~= "" then parts[#parts + 1] = a.effort end
-        if a.context and a.context ~= "" then parts[#parts + 1] = a.context end
-        local cw = config_width(parts)
-        local left_w = activity_w + (cw > 0 and (1 + cw) or 0)
-        if width == 0 or left_w <= avail then
-            chosen = a
-            break
-        end
+        if model then parts[#parts + 1] = { text = model, group = "AcpWinbarModel" } end
+        if effort then parts[#parts + 1] = { text = effort, group = "AcpWinbarEffort" } end
+        local config = render_list(parts)
+        if config ~= "" then left = left ~= "" and (left .. hl("AcpWinbarSep", SEP) .. config) or config end
+        local counters = levels[counter_idx] or ""
+        local total = plain_width(left) + (counters ~= "" and (1 + plain_width(counters)) or 0)
+        return left, counters, total
     end
-    chosen = chosen or attempts[#attempts]
 
-    local config = {}
-    if chosen.harness and chosen.harness ~= "" then config[#config + 1] = hl(activity_group, chosen.harness) end
-    if chosen.model and chosen.model ~= "" then config[#config + 1] = hl("AcpWinbarModel", chosen.model) end
-    if chosen.effort and chosen.effort ~= "" then config[#config + 1] = hl("AcpWinbarEffort", chosen.effort) end
-    if chosen.context and chosen.context ~= "" then config[#config + 1] = hl("AcpWinbarContext", chosen.context) end
-    local left = activity_str
-    if #config > 0 then left = left .. " " .. table.concat(config, hl("AcpWinbarSep", " · ")) end
-    local id = info.session_id
-    if id and (width == 0 or plain_width(left) + SEP_W + vim.api.nvim_strwidth(id) <= avail) then
-        left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", id)
+    local chosen_left, chosen_counters
+    local function fit()
+        local left, counters, total = build()
+        if width == 0 or total <= width then
+            chosen_left, chosen_counters = left, counters
+            return true
+        end
+        return false
     end
-    local title = type(info.title) == "string" and vim.trim((info.title:gsub("%s+", " "))) or ""
-    if title ~= "" then
-        local remaining = avail - plain_width(left) - SEP_W
-        if width == 0 or remaining >= 6 then
-            local limit = width == 0 and 28 or math.min(28, remaining)
-            title = truncate_width(title, limit)
-            left = left .. hl("AcpWinbarSep", " · ") .. hl("AcpWinbarContext", title)
+
+    local function attempt(apply)
+        if chosen_left then return end
+        apply()
+        fit()
+    end
+
+    fit()
+    attempt(function()
+        if model == model_full and model_short and model_short ~= model_full then model = model_short end
+    end)
+    attempt(function() effort = nil end)
+    attempt(function()
+        while not chosen_left and counter_idx < #levels do
+            counter_idx = counter_idx + 1
+            fit()
+        end
+    end)
+    attempt(function() model = nil end)
+    if not chosen_left then
+        local left, counters = build()
+        chosen_left, chosen_counters = left, counters
+    end
+
+    for _, item in ipairs(tail_entries(info)) do
+        local text = item.text
+        local include = true
+        if item.title then
+            if width == 0 then
+                text = truncate_width(text, 28)
+            else
+                local used = plain_width(chosen_left)
+                    + (chosen_counters ~= "" and (1 + plain_width(chosen_counters)) or 0)
+                local remaining = width - used - SEP_W
+                if remaining < 6 then
+                    include = false
+                else
+                    text = truncate_width(text, math.min(28, remaining))
+                end
+            end
+        elseif width > 0 then
+            local used = plain_width(chosen_left) + (chosen_counters ~= "" and (1 + plain_width(chosen_counters)) or 0)
+            if width - used < SEP_W + vim.api.nvim_strwidth(text) then include = false end
+        end
+        if include and text ~= "" then
+            local part = hl(item.group, text)
+            chosen_left = chosen_left ~= "" and (chosen_left .. hl("AcpWinbarSep", SEP) .. part) or part
         end
     end
-    return left .. suffix .. right
+
+    local right = chosen_counters ~= "" and ("%=" .. " " .. chosen_counters) or ""
+    return chosen_left .. right
 end
 
 return M

@@ -91,30 +91,27 @@ vim.opt.statusline =
     "%#DemoStatusAccent#  coterie.nvim %#DemoStatusDim#│%#DemoStatus# %f %=%#DemoStatusDim# %{&filetype}  %l:%c  "
 
 local function style_winbar()
-    hi("AcpWinbarIdle", { fg = "#a0a0a0", bg = "#000000", bold = false })
+    hi("ModeMsg", { fg = "#f2f2f2", bg = "#000000", bold = false })
     hi("AcpWinbarBusy", { fg = "#ffffff", bg = "#000000", bold = true })
-    hi("AcpWinbarAlert", { fg = "#000000", bg = "#f2f2f2", bold = true })
-    hi(
-        { "AcpWinbarQueue", "AcpWinbarSteer", "AcpWinbarModel", "AcpWinbarEffort", "AcpWinbarContext", "AcpWinbarSep" },
-        { fg = "#cfcfcf", bg = "#000000", bold = false }
-    )
-    hi("AcpWinbarEdit", { fg = "#000000", bg = "#f2f2f2", bold = true })
-    hi("AcpWinbarQuestion", { fg = "#000000", bg = "#f2f2f2", bold = true })
+    hi({
+        "AcpWinbarHarness",
+        "AcpWinbarQueue",
+        "AcpWinbarSteer",
+        "AcpWinbarModel",
+        "AcpWinbarEffort",
+        "AcpWinbarContext",
+        "AcpWinbarSep",
+    }, { fg = "#cfcfcf", bg = "#000000", bold = false })
 end
 
 local ok, winbar = pcall(require, "acp.winbar")
 if ok then
-    local render, activity = winbar.render, winbar.activity
+    local render = winbar.render
     local wb = winbar --[[@as any]]
     wb.render = function(...)
         local out = render(...)
         style_winbar()
         return out
-    end
-    wb.activity = function(...)
-        local first, second = activity(...)
-        style_winbar()
-        return first, second
     end
     style_winbar()
 end

@@ -94,6 +94,7 @@ local function highlight_comment_lines(buf, first, last)
     end
 end
 local DOT_FRAMES = { ".  ", ".. ", "...", " ..", "  .", " ..", "...", ".. " }
+local ACTIVITY_INTERVAL_MS = 120
 
 local function edit_restored(edit, submitted_text)
     if edit.block and edit.block.kind == "question" then return false end
@@ -746,7 +747,6 @@ local function new_session(on_wipe, on_sessions)
     ---@field focus_draft_after_render? boolean
     ---@field winbar_dirty? boolean
     ---@field agent_count? integer
-    ---@field agent_alert? string
     ---@field activity_timer? uv.uv_timer_t
     ---@field normal_cursor_row? integer
     ---@field insert_queue? Coterie.Prompt
@@ -812,8 +812,8 @@ local function new_session(on_wipe, on_sessions)
                 ui.activity_frame = 0
                 ui.activity_timer = uv.new_timer()
                 ui.activity_timer:start(
-                    200,
-                    200,
+                    ACTIVITY_INTERVAL_MS,
+                    ACTIVITY_INTERVAL_MS,
                     vim.schedule_wrap(function()
                         if not ui.activity_timer then return end
                         ui.activity_frame = ui.activity_frame + 1
@@ -3615,30 +3615,23 @@ local function new_session(on_wipe, on_sessions)
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
-        local info = M.agent_info()
         local model = H.option_label(model_option())
         local agent_name = not state.read_only and state.name or nil
         local title = custom_inbox_title() or state.session_title
         if title and agent_name and title == agent_name then title = nil end
         return {
-            activity = agents.status(info),
             turn = state.turn,
             agent_name = agent_name,
             title = title,
             agent_count = ui.agent_count,
-            agent_alert = ui.agent_alert,
             queued = queued,
             steer = steered,
-            question = info.questions.active ~= nil,
-            queued_forms = info.questions.queued,
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
             effort = reasoning_label(),
             session_id = history.short_id(state.session_id),
             read_only = state.read_only,
-            editing = state.inline_edit ~= nil
-                and not (state.inline_edit.block and state.inline_edit.block.kind == "question"),
             width = width,
         }
     end
@@ -3671,11 +3664,18 @@ local function new_session(on_wipe, on_sessions)
 
     sync_rule = function(buf)
         vim.api.nvim_buf_clear_namespace(buf, NS_RULE, 0, -1)
-        local row = ui.separator and ui.separator.first
-        if not row or row < 0 or row >= vim.api.nvim_buf_line_count(buf) then return end
+        local line_count = vim.api.nvim_buf_line_count(buf)
+        local function line_is_blank(row)
+            if row < 0 or row >= line_count then return false end
+            local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+            return not line:match "%S"
+        end
+        local sep_row = ui.separator and ui.separator.first
+        if sep_row and (sep_row < 0 or sep_row >= line_count) then sep_row = nil end
         local text
-        local active_question = state._question_manager and state._question_manager.active
-        local show_dots = ui.activity_timer and not state.loading and not active_question
+        local question_mgr = state._question_manager
+        local active_question = question_mgr and question_mgr.active
+        local show_dots = sep_row and ui.activity_timer and not state.loading and not active_question
         if show_dots then
             if state.handoff then
                 show_dots = false
@@ -3689,8 +3689,72 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         if show_dots then text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1] end
-        if text then
-            vim.api.nvim_buf_set_extmark(buf, NS_RULE, row, 0, {
+
+        local marker
+        local marker_row, marker_inline
+        local marker_first
+        local edit = state.inline_edit
+        local rewinding = state.rewind_pending or state.editor == "rewinding"
+        if rewinding then
+            marker = "[Rewinding]"
+            local target = state.rewind_pending and state.rewind_pending.target
+            if target then
+                for _, range in ipairs(state.regions or {}) do
+                    if range.target == target then
+                        marker_first = range.first
+                        break
+                    end
+                end
+            end
+        elseif edit and edit.block and edit.block.kind == "question" then
+            marker = "[Answering]"
+            marker_first = edit.range and edit.range.first or edit.first
+        elseif edit and (edit.queue_item or (edit.block and edit.block.kind == "user")) then
+            marker = "[Editing]"
+            marker_first = edit.range and edit.range.first or edit.first
+        elseif active_question and active_question.block then
+            marker = "[Question]"
+            local waiting = question_mgr and question_mgr.queue and #question_mgr.queue or 0
+            if waiting > 0 then marker = marker .. " (+" .. waiting .. ")" end
+            marker_first = active_question.block.first
+        end
+        if marker then
+            local first = marker_first
+            if first then
+                local above = first - 1
+                if line_is_blank(above) then
+                    marker_row, marker_inline = above, false
+                else
+                    marker_row, marker_inline = first, true
+                end
+            elseif sep_row then
+                marker_row, marker_inline = sep_row, false
+            end
+        end
+        if marker then
+            winbar().ensure_mode_hl()
+            if marker_inline then
+                if marker_row < line_count then
+                    vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
+                        virt_text = { { marker .. " ", "AcpWinbarMode" } },
+                        virt_text_pos = "inline",
+                    })
+                end
+            elseif marker_row == sep_row and text then
+                vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
+                    virt_text = { { text, "AcpHint" }, { "  " .. marker, "AcpWinbarMode" } },
+                    virt_text_pos = "overlay",
+                })
+                text = nil
+            else
+                vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
+                    virt_text = { { marker, "AcpWinbarMode" } },
+                    virt_text_pos = "overlay",
+                })
+            end
+        end
+        if text and sep_row then
+            vim.api.nvim_buf_set_extmark(buf, NS_RULE, sep_row, 0, {
                 virt_text = { { text, "AcpHint" } },
                 virt_text_pos = "overlay",
             })
@@ -3711,9 +3775,9 @@ local function new_session(on_wipe, on_sessions)
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
     end
 
-    function M.set_agent_summary(count, alert)
-        if ui.agent_count == count and ui.agent_alert == alert then return end
-        ui.agent_count, ui.agent_alert = count, alert
+    function M.set_agent_summary(count)
+        if ui.agent_count == count then return end
+        ui.agent_count = count
         if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
     end
 
@@ -5018,7 +5082,7 @@ local function new_session(on_wipe, on_sessions)
             end
             if not ordinal then return end
         end
-        local token = { cursor_id = cursor_id }
+        local token = { cursor_id = cursor_id, target = target }
         state.rewind_pending = token
         machine().dispatch(state, "rewind_start")
         if vim.api.nvim_get_mode().mode:match "^[iR]" then vim.cmd "stopinsert" end

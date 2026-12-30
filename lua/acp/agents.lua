@@ -3,7 +3,6 @@ local view = require "acp.view"
 local M = {}
 
 local MAX_WINDOWS = 3
-local seen_failures = setmetatable({}, { __mode = "k" })
 
 local function visible_window(buf)
     if not buf then return end
@@ -75,8 +74,8 @@ local function launch_command(block)
     command = command:gsub("\\(['\"])", "%1")
     if
         command == "launch_agent"
-        or command:find("%f[%w_]launch_agent%s*[({]")
-        or command:find("['\"]launch_agent['\"]%s*,")
+        or command:find "%f[%w_]launch_agent%s*[({]"
+        or command:find "['\"]launch_agent['\"]%s*,"
     then
         return command
     end
@@ -147,7 +146,9 @@ function M.restore_worker_links(blocks, links, system_notification, live)
             local existing = system_by_text[uri]
             if live and not existing then link.prompt = #prompts end
             local launch = worker_tool(launches, link)
-            if launch then link.toolCallId, link.prompt = launch.block.id, launch.prompt end
+            if launch then
+                link.toolCallId, link.prompt = launch.block.id, launch.prompt
+            end
             local block = existing or { kind = "system", text = uri }
             block.worker_link = link
             system_by_text[uri] = block
@@ -418,26 +419,16 @@ function M.refresh(sessions)
         local info = item.info
         local asks = item.status == "question"
         local failed = item.status == "failed"
-        local hidden = (asks or failed) and not visible_window(info.buf)
-        if not failed then
-            seen_failures[item.session] = nil
-        elseif not hidden or info.replayed then
-            seen_failures[item.session] = true
-        end
         local seen = { [item] = true }
         local parent = by_address[info.parent_token] or by_address[info.parent_address]
         while parent and not seen[parent] do
             seen[parent] = true
             if not failed and (not info.read_only or info.working or asks) then parent.count = parent.count + 1 end
-            if hidden and (asks or (not parent.alert and not seen_failures[item.session])) then
-                local label = api.nvim_strwidth(item.name) <= 20 and item.name or item.word
-                parent.alert = label .. (asks and " asks" or " failed")
-            end
             parent = by_address[parent.info.parent_token] or by_address[parent.info.parent_address]
         end
     end
     for _, item in ipairs(items) do
-        item.session.set_agent_summary(item.count, item.alert)
+        item.session.set_agent_summary(item.count)
     end
 end
 

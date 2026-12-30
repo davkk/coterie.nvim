@@ -2,21 +2,26 @@
 
 ## Sub-features
 
-- Winbar shows activity first on the left, then `harness · model · effort · context` when `usage_update` supplies a positive context size (no cwd/branch).
-- Right-aligned indicators appear separated by ` · `: purple caps `QUESTION` while an agent question is active, separate `N steer` and `N queue` counters when pending, and yellow caps `EDIT` while editing a past or queued message inline. Editing an inline question keeps `QUESTION` and does not add `EDIT`.
-- Context fill renders `used/size` compactly right of effort, e.g. `12.3k/200k` or `1k/1M` (`AcpWinbarContext`); omitted when usage is missing or `size <= 0`.
-- Width-adaptive truncation keeps the winbar inside the window: narrow windows shorten the model and drop context before effort, then drop other fields, reserving space for right-side indicators.
-- Idle winbar starts blank on the left; loading/thinking/working shows the busy frame.
+- Normal winbar starts with always-neutral `harness` (with neutral `(ro)` for read-only subagent windows above 30 columns), then `model · effort` (no cwd/branch). Fields are separated by ` · `. Harness/model/effort are identity and never take a state colour; there is no dynamic state token after the harness.
+- Activity is shown by the animated spinning dots in the buffer separator instead of a winbar dot. Child question/failure state stays in its inline tool/subagent row `[...]` indicator; the parent winbar does not add alerts.
+- Session state never replaces the winbar. Buffer indicators use `AcpWinbarMode`, a copy of the colorscheme's `ModeMsg` highlight with `bold` disabled and `nocombine` set so they match Neovim's `-- INSERT --` colours without the bold `WinBar` attribute bleeding in.
+- Inline editing does not replace the winbar: `[Editing]` appears in `AcpWinbarMode` on the blank separator line immediately above the message being edited, with the normal identity/counter winbar preserved. If no blank line precedes the message (for example the first message in a thread), the indicator is shown inline before the message text. When editing a queued message while the agent is busy, the indicator shares the separator line after the activity dots.
+- Agent questions do not replace the winbar either: `[Question]` (with ` (+N)` for queued forms) appears in `AcpWinbarMode` on the blank separator line above the active question form, and changes to `[Answering]` while editing the form. If no blank line precedes the form, it displays inline before the form text.
+- A pending rewind does not replace the winbar either: `[Rewinding]` appears on the blank separator line above the target user message, using the same inline fallback for the first message. If no target range is available, it appears on the main transcript separator line.
+- Right-aligned muted counters appear separated by ` · `: `N agent(s)` for hidden agents, `N steer`, `N queue`, and `cancelling`. At narrow widths counters compact to `Na`/`Ns`/`Nq` (`cancel`), then steer/queue drop before the agent count, then counters drop. Counter words are preferred over effort at 72 columns; compact letters are for genuinely narrow windows.
+- Width-adaptive truncation degrades monotonically so content never reappears as the window shrinks: shorten model, drop effort, compact/drop counters, drop model, with `(ro)` omitted at 30 columns and below. The harness survives longest. Elastic tail appends only with leftover space in order agent name, truncated title (cap 28), then session id; title outranks session id.
+- Other app states are not modes: read-only subagent is the `(ro)` trait, working/thinking/cancelling/compaction/handoff/switch are activity/status states, queued/steer are counters, preview is a floating window, and native Neovim insert/visual modes stay with Neovim's own mode display.
+- Idle winbar has no activity animation; loading/thinking/working shows the animated spinning dots in the buffer separator (120 ms per frame).
 - Winbar updates when model/effort change (`:Coterie model`, `:Coterie effort`) or when the config option changes from the agent (`config_option_update`).
-- Thinking state shows an animated dots indicator (`.`, `...`, ` ..`, `  .`) as virtual text on the separator blank line right below the sent prompt/above the message box (no transcript row shift). It is hidden while a compaction or handoff is in progress so those status rows have no dots.
+- Thinking state shows an animated dots indicator (`.`, `..`, `...`, ` ..`, `  .` bouncing; 120 ms per frame) as virtual text on the separator blank line right below the sent prompt/above the message box (no transcript row shift). It is hidden while a compaction or handoff is in progress so those status rows have no dots.
 - Prompt background highlight changes while busy without adding indicator text.
 
 ## How to get to it (user POV)
 
-1. Start `:Coterie mock` in a TUI. Look at the winbar: `harness · model · effort` on the left (no right-side cwd/branch); context appears after effort once the agent sends `usage_update`.
-2. Send a prompt and watch the left busy indicator while the agent works.
+1. Start `:Coterie mock` in a TUI. Look at the winbar: `harness · model · effort` on the left (no state token, no right-side cwd/branch).
+2. Send a prompt and watch the animated dots in the separator while the agent works.
 3. Run `:Coterie model mock-large` or `:Coterie effort high` and watch the winbar update.
-4. With `[[mock:thinking]]` the agent waits before replying; the winbar busy state is visible during the pause.
+4. With `[[mock:thinking]]` the agent waits before replying; the separator activity animation is visible during the pause.
 
 ## Driving it with coterie-verify
 
@@ -32,14 +37,7 @@ $V send wb1 ':Coterie effort high' Enter
 $V rpc wb1 'vim.wo.winbar'
 ```
 
-Context fill: create `/tmp/coterie-verify/wb1/scenarios/usage.json` with `[{"update": {"sessionUpdate": "usage_update", "used": 12345, "size": 200000, "cost": {"amount": 0.01, "currency": "USD"}}}, {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "usage reply"}}}]`, send `[[mock:usage]] prompt`, then check:
-
-```bash
-$V rpc wb1 'vim.wo.winbar'
-$V pane wb1 /tmp/coterie-verify/wb1/evidence/context-pane.txt
-```
-
-The winbar ends with `· 12.3k/200k` and the `AcpWinbarContext` group matches the other config fields. Without any `usage_update`, `vim.wo.winbar` has no context segment. Narrow the window (for example `vim.api.nvim_win_set_width(0, 30)`) and confirm the winbar drops context/effort/harness without error or overflow.
+Width adaptation: narrow the window (for example `vim.api.nvim_win_set_width(0, 30)`) and confirm the winbar degrades monotonically and drops tail/counters/effort before the harness, without error or overflow.
 
 Activity while working: create `/tmp/coterie-verify/wb1/scenarios/slow.json` with `[{"sleep_ms": 2500}, {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late reply"}}}]`, then:
 
@@ -65,5 +63,4 @@ Pending prompt labels: write `steering.supported` into `/tmp/coterie-verify/wb1/
 - `vim.wo.winbar` is the rendered winbar string for the current window; use `$V rpc wb1 'vim.wo.winbar'` for exact text. Pane capture shows it visually at the top of the window.
 - The winbar is only visible in the TUI; a headless instance has no window/winbar to inspect.
 - Model/effort labels come from the mock's config options; the mock applies `session/set_config_option` and returns updated options. Verify with `$V rpc wb1 'require("acp").info()'` (`model`, `model_label`, `effort`, `effort_label`).
-- Context fill comes from `state.usage` set by `usage_update`; the mock scenario step must be a real `usage_update` session update. Check `vim.inspect(require("acp").info().usage)` and `vim.wo.winbar`.
-- Activity frames animate on a 200 ms timer, so capture right after sending and again later.
+- Activity frames animate on a 120 ms timer, so capture right after sending and again later.
