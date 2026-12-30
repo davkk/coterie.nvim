@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+exec nvim --clean -l "$root/scripts/pre-commit.lua"

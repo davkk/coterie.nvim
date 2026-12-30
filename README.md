@@ -92,3 +92,13 @@ LUA
 ```
 
 The harness handles file edits. Coterie clears `$NVIM` and exposes agent tools over a local pipe with a per-job key. The Lua process retains the harness’s OS permissions.
+
+## Git hooks
+
+Enable the tracked pre-commit hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+When a commit stages Lua files, the hook formats them with StyLua, runs `lua scripts/lint.lua`, and checks LuaLS diagnostics. Any LuaLS diagnostic blocks the commit.
