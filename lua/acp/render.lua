@@ -4,24 +4,22 @@ local M = {}
 
 function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
-local comment_safe = M.comment_safe
-
 local function session_message_header(state, block)
     local peer, direction = agents.linked_session(state, block)
     if peer then
         local name = agents.display_name(peer.name or peer.session_title or peer.subagent_description or "agent")
         local buffer = agents.buffer_name(peer)
-        return ("<!-- Session message %s %s  %s -->"):format(direction, comment_safe(name), buffer)
+        return ("[Session message %s %s · %s]"):format(direction, name, buffer)
     end
-    local header = "<!-- Session message"
+    local header = "[Session message"
     local function endpoint(preposition, id)
         if type(id) ~= "string" or id == state.session_id then return end
         local label = #id > 12 and ("..." .. id:sub(-12)) or id
-        header = header .. " " .. preposition .. " " .. comment_safe(label)
+        header = header .. " " .. preposition .. " " .. label
     end
     endpoint("from", block.sender)
     endpoint("to", block.recipient)
-    return header .. " -->"
+    return header .. "]"
 end
 
 local function subagent_header(block)
@@ -32,7 +30,7 @@ local function subagent_header(block)
         if vim.fn.strchars(detail) > 90 then detail = vim.fn.strcharpart(detail, 0, 87) .. "..." end
         if detail ~= "" and detail ~= name then name = name .. " - " .. detail end
     end
-    return ("<!-- [%s] %s  %s -->"):format(comment_safe(block.status), comment_safe(name), block.uri)
+    return table.concat { "[", block.status, " · ", name, " · ", block.uri, "]" }
 end
 
 function M.message_preview(block, system_notification)
@@ -120,10 +118,13 @@ function M.message_preview(block, system_notification)
         field("File", block.path)
         body = block.text or ""
         if block.status == "in_progress" then
-            body = "Writing handoff..."
+            body = "Writing handoff"
         elseif not body:find "%S" then
             body = "The agent did not provide a handoff document."
         end
+    elseif block.kind == "indicator" and block.switch then
+        title = "Switch"
+        body = block.text or ""
     end
     if body ~= "" and body ~= vim.NIL then
         if #fields > 0 then fields[#fields + 1] = "" end
@@ -585,7 +586,7 @@ function M.render_lines(env)
     local system_notification = env.system_notification
     local parts = {}
     local function is_indicator(part) return part and part.message and part.message.kind == "indicator" end
-    local function is_folded_key(key) return key == "compaction" or key == "handoff" end
+    local function is_status_key(key) return key == "compaction" or key == "handoff" end
 
     local function add_part(key, text, cards, gap)
         local previous = parts[#parts]
@@ -593,7 +594,7 @@ function M.render_lines(env)
             key = key,
             text = text,
             cards = cards,
-            gap = is_folded_key(key) or (gap ~= false and not is_indicator(previous)),
+            gap = is_status_key(key) or (gap ~= false and not is_indicator(previous)),
         }
     end
     local function add_message(block, text, gap)
@@ -696,14 +697,14 @@ function M.render_lines(env)
     end
     local active_blocks = agents.group_children(state, require("acp.conversation").blocks(state))
     if state.read_only and state.replayed and #active_blocks == 0 then
-        add_part("system", "<!-- No messages were replayed for this subagent. -->")
+        add_part("system", "[No messages were replayed for this subagent.]")
         local task = state.subagent_description
         if task and task:find "%S" then add_part("assignment", balance_markdown_fences(task)) end
     end
     local tool_count_at = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
-    local visible_count = summary_only and 0 or 4
+    local visible_count = summary_only and 0 or 2
     local function flush_tool_run()
         if #tool_run == 0 then return end
         local hidden = #tool_run - visible_count
@@ -741,7 +742,7 @@ function M.render_lines(env)
         local notice = system_notification(block)
         if block.kind ~= "tool" then prev_skill = false end
         if notice then
-            add_message(block, "<!-- " .. comment_safe(notice) .. " -->")
+            add_message(block, "[" .. notice .. "]")
             prev_tool = false
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
@@ -763,13 +764,12 @@ function M.render_lines(env)
             add_part(block, table.concat(qlines, "\n"))
             prev_tool = false
         elseif block.kind == "question_result" then
-            local gap = block.text:find("\n", 1, true) and "\n" or " "
-            add_message(block, "<!--" .. gap .. comment_safe(block.text) .. gap .. "-->")
+            add_message(block, "[" .. tostring(block.text or "") .. "]")
             prev_tool = false
         elseif block.kind == "agent" then
             if block.scope then
                 local scope_name = tostring(block.scope):gsub("^session:", "")
-                add_message(block, "<!-- Session " .. comment_safe(short_session_id(scope_name)) .. " -->")
+                add_message(block, "[Session " .. short_session_id(scope_name) .. "]")
             end
             local pending_cards = {}
             local card_key
@@ -833,7 +833,7 @@ function M.render_lines(env)
         elseif block.kind == "system" then
             local text = tostring(block.text or ""):gsub("%s+", " "):match "^%s*(.-)%s*$"
             if #text > 240 then text = text:sub(1, 237) .. "..." end
-            add_message(block, "<!-- " .. comment_safe(text) .. " -->")
+            add_message(block, "[" .. text .. "]")
             prev_tool = false
         elseif block.kind == "notice" then
             local text = tostring(block.title or "Notice")
@@ -844,43 +844,27 @@ function M.render_lines(env)
                 text = text .. " — " .. tostring(block.description)
             end
             text = one_line(text, 400)
-            add_message(block, "<!-- " .. comment_safe(text) .. " -->")
+            add_message(block, "[" .. text .. "]")
             prev_tool = false
         elseif block.kind == "compaction" then
-            local label = "Compaction " .. one_line(block.status, 40)
-            if block.status == "in_progress" then label = "Compacting context..." end
-            if block.status == "completed" then label = "Context compacted" end
-            local header = "<!-- " .. comment_safe(label) .. " -->"
-            local _, details = M.message_preview(block, system_notification)
-            local body = M.agent_text({ text = table.concat(details, "\n") }, width)
-            add_part("compaction", header .. "\n" .. body)
-            parts[#parts].message = block
+            local status = tostring(block.status or "")
+            local label
+            if status == "in_progress" then
+                label = "Compacting context"
+            elseif status == "completed" then
+                label = "Context compacted"
+            else
+                label = "Compaction " .. one_line(status ~= "" and status or "updated", 40)
+            end
+            add_message(block, "[" .. label .. "]")
             prev_tool = false
         elseif block.kind == "handoff" then
-            local label
-            if block.status == "in_progress" then
-                label = "Writing handoff to " .. tostring(block.to or "agent") .. "..."
-            elseif block.target_uri then
-                label = "Handoff to " .. tostring(block.to or "agent") .. "  " .. tostring(block.target_uri)
-            elseif block.source_uri then
-                if block.from and block.to and block.from ~= block.to then
-                    label = "Handoff from "
-                        .. tostring(block.from)
-                        .. " to "
-                        .. tostring(block.to)
-                        .. "  "
-                        .. tostring(block.source_uri)
-                else
-                    label = "Handoff from " .. tostring(block.from or "agent") .. "  " .. tostring(block.source_uri)
-                end
-            else
-                label = "Handoff from " .. tostring(block.from or "agent") .. " to " .. tostring(block.to or "agent")
-            end
-            local header = "<!-- " .. comment_safe(label) .. " -->"
-            local _, details = M.message_preview(block, system_notification)
-            local body = M.agent_text({ text = table.concat(details, "\n") }, width)
-            add_part("handoff", header .. "\n" .. body)
-            parts[#parts].message = block
+            local from = block.from ~= nil and vim.trim(tostring(block.from)) or ""
+            local to = block.to ~= nil and vim.trim(tostring(block.to)) or ""
+            local labels = { "Handoff" }
+            if from ~= "" then labels[#labels + 1] = from end
+            if to ~= "" and to ~= from then labels[#labels + 1] = to end
+            add_message(block, "[" .. table.concat(labels, " · ") .. "]")
             prev_tool = false
         elseif block.kind == "subagent" and block.uri then
             local previous = parts[#parts] and parts[#parts].message
@@ -914,7 +898,7 @@ function M.render_lines(env)
                 add_part({
                     kind = "tool_summary",
                     hidden = tool_count_at[block].hidden,
-                }, "<!-- " .. comment_safe(tool_count_at[block].text) .. " -->", nil, gap)
+                }, tool_count_at[block].text, nil, gap)
                 gap = false
             end
             local line = tool_line(block, peer and agents.buffer_name(peer))

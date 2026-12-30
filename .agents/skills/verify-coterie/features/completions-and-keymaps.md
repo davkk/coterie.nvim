@@ -36,7 +36,7 @@ $V send comp1 '<CR>'
 
 (For `<CR>` acceptance the pum uses the insert-mode `<CR>` mapping; send literal `C-n` then `Enter`.)
 
-Normal-mode tool fold check: send a prompt whose scenario emits at least 5 `tool_call` updates in one run (the hidden tool rows fold under the summary comment, e.g. `<!-- 5 execute -->`), put cursor on that summary line with `$V rpc comp1 'vim.api.nvim_win_set_cursor(0, {<row>, 0})'`, send `Enter` and verify the fold stays closed (native cursor movement), then send `za` and verify the fold opens.
+Normal-mode tool fold check: send a prompt whose scenario emits at least 5 `tool_call` updates in one run (the hidden tool rows fold under a plain summary line, e.g. `5 execute`), put cursor on that summary line with `$V rpc comp1 'vim.api.nvim_win_set_cursor(0, {<row>, 0})'`, send `Enter` and verify the fold stays closed (native cursor movement), then send `za` and verify the fold opens.
 
 Paste check: `$V rpc comp1 'vim.fn.setreg("+", "pasted text")'` then in insert mode `<Plug>(acp-paste-clipboard>` pastes `pasted text` into the draft; `<C-v>` in normal mode enters native visual-block mode and in insert mode acts as native literal-next. Sending `p` in insert mode inserts literal `p`.
 

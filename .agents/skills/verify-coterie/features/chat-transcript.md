@@ -5,8 +5,9 @@
 - Start a chat buffer with a configured ACP harness (`:Coterie mock`).
 - Type a draft in the bottom composer and submit it (buffer `:w` / `BufWriteCmd`); the user row becomes read-only transcript.
 - Stream agent text chunks into the transcript and finish the turn on `stopReason`.
-- Render tool calls as folded `<!-- [label] detail [status] -->` rows, expanding/collapsing and showing status changes.
-- Render agent-injected system notifications as `<!-- System notification · ... -->` notes.
+- Render tool calls as folded `<!-- [label] detail [status] -->` rows, expanding/collapsing and showing status changes. The fold summary line is plain counts such as `12 shell · 10 edit` without comment markers. Medium verbosity keeps the last two completed tool rows visible; low folds all completed rows; high shows all of them.
+- Render compaction, handoff, config switches, system notifications, notices, and other system indicators as `[...]` bracket indicators. Compaction and handoff are single lines, not folds, with no ellipsis or animated dots; put the cursor on the row and press `K` to preview details and the full summary or handoff document. Harness handoff rows replace the extra switch row, and config switches render only when model or effort actually changes.
+- Render agent-injected system notifications as `[System notification · ...]` notes.
 - Steer a prompt sent while a turn is active when the agent advertises `_meta.steering.supported`: send `_session/steering`, show it pending as `N steer`, then insert the local user row when injected. Fall back to the normal queue (`N queue`) when unsupported, errored, or `promptRequired`/`noRunningTurn`, and flush via `session/prompt` after the turn ends. In-flight steer rows reject edit/recall with a notice until they settle.
 
 ## How to get to it (user POV)
