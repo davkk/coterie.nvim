@@ -1,5 +1,6 @@
 local SUBCOMMANDS = {
     "new",
+    "handoff",
     "resume",
     "inbox",
     "id",
@@ -80,7 +81,8 @@ local function complete(arglead, cmdline, _)
     elseif sub == "resume" then
         local acp = loaded_acp()
         return acp and acp.complete_session(lead) or {}
-    elseif sub == "new" or sub == "harness" then
+    elseif sub == "new" or sub == "harness" or sub == "handoff" then
+        if sub == "handoff" and ((#tokens >= 2 and ends_space) or #tokens > 2) then return {} end
         local out = {}
         for _, name in ipairs(harness_names()) do
             if vim.startswith(name, lead) then out[#out + 1] = name end
@@ -111,6 +113,7 @@ local function show_help()
             ":Coterie <harness>           start a named harness",
             ":Coterie <harness> <session> resume a session with that harness",
             ":Coterie new [harness|cmd]   new thread in the current window",
+            ":Coterie handoff [harness] [note]  continue in a fresh inbox thread",
             ":Coterie resume [session]    resume a session",
             ":Coterie inbox               open the inbox",
             ":Coterie id                  show the current session ID and resume command",
@@ -170,6 +173,18 @@ local function run(args)
             end
         end
         acp.new_thread(opts)
+    elseif sub == "handoff" then
+        local harness, focus
+        if rest ~= "" then
+            local first, tail = rest:match "^(%S+)%s*(.*)$"
+            if in_list(names, first) then
+                harness = first
+                focus = vim.trim(tail or "")
+            else
+                focus = rest
+            end
+        end
+        acp.handoff { harness = harness, focus = focus ~= "" and focus or nil }
     elseif sub == "resume" then
         acp.resume(rest ~= "" and rest or nil)
     elseif sub == "inbox" then

@@ -5,9 +5,13 @@ local function directory() return history.path() .. ".handoffs" end
 
 function M.path(token, seq) return vim.fs.joinpath(directory(), ("%s-%02d.md"):format(token or "session", seq or 1)) end
 
-function M.prompt()
-    return table.concat({
-        "Write a handoff document for another coding agent in a different harness that will continue this session. The new agent has not seen this conversation.",
+function M.prompt(opts)
+    opts = type(opts) == "table" and opts or {}
+    local intro = opts.same_harness
+            and "Write a handoff document for a fresh coding agent session that will continue this work. The new session has not seen this conversation."
+        or "Write a handoff document for another coding agent in a different harness that will continue this session. The new agent has not seen this conversation."
+    local lines = {
+        intro,
         "",
         "Produce a concise, self-contained Markdown summary, like a context compaction:",
         "- Goal and task context, including explicit user requirements and preferences.",
@@ -17,9 +21,14 @@ function M.prompt()
         "- Dead ends, pitfalls, and constraints discovered.",
         "- Exact next steps.",
         "",
-        "If this session already includes a handoff from an earlier harness, carry forward what is still relevant.",
-        "Do not call tools or change files. Respond with only the Markdown handoff document, without a preamble or enclosing code fence.",
-    }, "\n")
+    }
+    if type(opts.focus) == "string" and vim.trim(opts.focus) ~= "" then
+        lines[#lines + 1] = "Focus especially on: " .. vim.trim(opts.focus)
+        lines[#lines + 1] = ""
+    end
+    lines[#lines + 1] = "If this session already includes a handoff from an earlier harness, carry forward what is still relevant."
+    lines[#lines + 1] = "Do not call tools or change files. Respond with only the Markdown handoff document, without a preamble or enclosing code fence."
+    return table.concat(lines, "\n")
 end
 
 function M.strip_fence(text)
@@ -49,17 +58,36 @@ function M.has_context(blocks, system_notification)
     return false
 end
 
+local function read_file(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    local file = io.open(path, "r")
+    if not file then return nil end
+    local content = file:read "*a"
+    file:close()
+    if type(content) ~= "string" then return nil end
+    content = vim.trim(content)
+    return content ~= "" and content or nil
+end
+
 function M.context_text(pending)
     local from = pending.from and pending.from ~= "" and (" from " .. pending.from) or ""
-    return table.concat({
+    local body = read_file(pending.path) or tostring(pending.text or "")
+    local lines = {
         "Context handoff" .. from .. " (prior conversation context, not a new request):",
         "",
-        tostring(pending.text or ""),
-        "",
-        "End of handoff. Continue with the user's message below.",
-        "",
-        "",
-    }, "\n")
+    }
+    if type(pending.source_uri) == "string" and pending.source_uri ~= "" then
+        lines[#lines + 1] = (
+            "Prior thread: %s (if you need exact earlier details omitted from this summary, inspect it with read_agent { name = %q, all = true })."
+        ):format(pending.source_uri, pending.source_uri)
+        lines[#lines + 1] = ""
+    end
+    lines[#lines + 1] = body
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "End of handoff. Continue with the user's message below."
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = ""
+    return table.concat(lines, "\n")
 end
 
 return M

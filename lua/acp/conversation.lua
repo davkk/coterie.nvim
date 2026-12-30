@@ -37,13 +37,62 @@ local function snapshot_path(name)
     return vim.fs.joinpath(directory(), name)
 end
 
-function M.archive(blocks, replace)
-    local data = vim.mpack.encode(snapshot_blocks(blocks))
+local function transcript_path(name)
+    assert(type(name) == "string" and name:match "^transcript%-[%w_%-]+$", "invalid ACP transcript cache")
+    return vim.fs.joinpath(directory(), name)
+end
+
+local function ensure_dir()
     local dir = directory()
     ---@diagnostic disable-next-line: param-type-mismatch -- :help mkdir() takes numeric permission bits (0700).
     vim.fn.mkdir(dir, "p", 448)
+    return dir
+end
+
+function M.archive(blocks, replace)
+    local data = vim.mpack.encode(snapshot_blocks(blocks))
+    local dir = ensure_dir()
     local path = history.write_file(dir .. "/segment-XXXXXX", data, replace and snapshot_path(replace))
     return vim.fs.basename(path)
+end
+
+---@param payload { last: string, full: string }
+---@param replace? string
+---@return string
+function M.save_transcript(payload, replace)
+    local data = vim.mpack.encode {
+        last = tostring(payload and payload.last or ""),
+        full = tostring(payload and payload.full or ""),
+    }
+    local dir = ensure_dir()
+    local target = replace and transcript_path(replace) or nil
+    local path = history.write_file(dir .. "/transcript-XXXXXX", data, target)
+    return vim.fs.basename(path)
+end
+
+---@param name? string
+---@return { last: string, full: string }?
+function M.read_transcript(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    local ok, path = pcall(transcript_path, name)
+    if not ok then return nil end
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local raw = file:read "*a"
+    file:close()
+    local decoded_ok, data = pcall(vim.mpack.decode, raw)
+    if not decoded_ok or type(data) ~= "table" then return nil end
+    return {
+        last = type(data.last) == "string" and data.last or "",
+        full = type(data.full) == "string" and data.full or "",
+    }
+end
+
+---@param name? string
+function M.delete_transcript(name)
+    if type(name) ~= "string" or name == "" then return end
+    local ok, path = pcall(transcript_path, name)
+    if ok then pcall(uv.fs_unlink, path) end
 end
 
 ---@param state Coterie.State

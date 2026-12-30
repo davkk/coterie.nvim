@@ -114,6 +114,8 @@ function M.message_preview(block, system_notification)
         title = "Handoff"
         field("From", block.from)
         field("To", block.to)
+        field("Source", block.source_uri)
+        field("Target", block.target_uri)
         field("Status", block.status)
         field("File", block.path)
         body = block.text or ""
@@ -853,6 +855,19 @@ function M.render_lines(env)
             local label
             if block.status == "in_progress" then
                 label = "Writing handoff to " .. tostring(block.to or "agent") .. "..."
+            elseif block.target_uri then
+                label = "Handoff to " .. tostring(block.to or "agent") .. "  " .. tostring(block.target_uri)
+            elseif block.source_uri then
+                if block.from and block.to and block.from ~= block.to then
+                    label = "Handoff from "
+                        .. tostring(block.from)
+                        .. " to "
+                        .. tostring(block.to)
+                        .. "  "
+                        .. tostring(block.source_uri)
+                else
+                    label = "Handoff from " .. tostring(block.from or "agent") .. "  " .. tostring(block.source_uri)
+                end
             else
                 label = "Handoff from " .. tostring(block.from or "agent") .. " to " .. tostring(block.to or "agent")
             end

@@ -22,6 +22,7 @@ local uv = vim.uv or vim.loop
 ---@field parentAddress? string
 ---@field workerLinks? Coterie.WorkerLink[]
 ---@field conversation? table
+---@field transcript? string
 ---@field updatedAt? number|string Epoch seconds or an ISO timestamp from the harness.
 
 local MAX_ENTRIES = 500
@@ -86,6 +87,7 @@ local function normalize(entry)
         parentAddress = text(entry.parentAddress),
         workerLinks = type(entry.workerLinks) == "table" and entry.workerLinks or nil,
         conversation = type(entry.conversation) == "table" and entry.conversation or nil,
+        transcript = text(entry.transcript),
         updatedAt = parse_time(entry.updatedAt),
     }
 end
@@ -156,6 +158,7 @@ local function merge_into(list, entry)
                 parentAddress = entry.parentAddress or existing.parentAddress,
                 workerLinks = entry.workerLinks or existing.workerLinks,
                 conversation = entry.conversation or existing.conversation,
+                transcript = entry.transcript or existing.transcript,
                 updatedAt = math.max(entry.updatedAt or 0, existing.updatedAt or 0),
             }
             return
@@ -225,7 +228,10 @@ function M.record_many(entries)
         end
         sort_entries(list)
         while #list > MAX_ENTRIES do
-            table.remove(list)
+            local dropped = table.remove(list)
+            if dropped and type(dropped.transcript) == "string" and dropped.transcript:match "^transcript%-[%w_%-]+$" then
+                pcall(uv.fs_unlink, vim.fs.joinpath(path .. ".d", dropped.transcript))
+            end
         end
         local dir = vim.fs.dirname(path)
         if dir and dir ~= "" then vim.fn.mkdir(dir, "p") end

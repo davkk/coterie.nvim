@@ -1,4 +1,5 @@
 local config = require "acp.config"
+local conversation = require "acp.conversation"
 local history = require "acp.history"
 local session_mod = require "acp.session"
 local agents = require "acp.agents"
@@ -16,6 +17,8 @@ local agents = require "acp.agents"
 ---@field name? string
 ---@field model? string
 ---@field effort? string
+---@field title? string
+---@field handoff? table
 ---@field resume? string|Coterie.HistoryEntry
 ---@field id? string
 ---@field buffer? integer
@@ -454,6 +457,56 @@ function M.switch_harness(name)
     return M.pick_harness(function(choice)
         if choice then session.switch_harness(choice.value) end
     end, "Switch ACP harness")
+end
+
+---@param opts? { harness?: string, focus?: string }
+function M.handoff(opts)
+    opts = type(opts) == "table" and opts or {}
+    local session = session_at(vim.api.nvim_get_current_buf())
+    if not session then
+        vim.notify("ACP: open a conversation to hand off", vim.log.levels.WARN)
+        return false
+    end
+    local target_harness = type(opts.harness) == "string" and opts.harness ~= "" and opts.harness or nil
+    local target_cmd
+    if target_harness then
+        target_cmd = harness_command(target_harness)
+        if not target_cmd then
+            vim.notify("ACP: unknown harness: " .. tostring(target_harness), vim.log.levels.WARN)
+            return false
+        end
+    end
+    return session.create_handoff({
+        harness = target_harness,
+        focus = opts.focus,
+    }, function(payload)
+        local dest_harness = target_harness or payload.to
+        local dest_cmd = target_cmd or (dest_harness and harness_command(dest_harness)) or session.info().cmd
+        local opened = M.open {
+            harness = dest_harness,
+            cmd = dest_cmd,
+            cwd = payload.cwd,
+            model = payload.model,
+            effort = payload.effort,
+            title = payload.title,
+            focus = true,
+            handoff = {
+                text = payload.text,
+                path = payload.path,
+                from = payload.from,
+                to = dest_harness,
+                source_uri = payload.source_uri,
+            },
+        }
+        if opened and payload.block and last then
+            local new_info = session_info(last)
+            local new_uri = new_info and agents.buffer_name(new_info)
+            if type(new_uri) == "string" and new_uri:match "^acp://%S+$" then
+                payload.block.target_uri = new_uri
+                session.schedule_render()
+            end
+        end
+    end)
 end
 
 ---@param opts? Coterie.LaunchOptions
@@ -1025,10 +1078,38 @@ function M.agent_tool(name, args, ctx, respond)
         return result
     elseif name == "read_agent" then
         local controller = session_by_address(args.name)
-        if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
-        local text = controller.transcript_text(args.all == true)
-        if text == "" then text = "(no transcript yet)" end
-        return tool_result(text, false)
+        if controller then
+            local text = controller.transcript_text(args.all == true)
+            if text == "" then text = "(no transcript yet)" end
+            return tool_result(text, false)
+        end
+        local addr = type(args.name) == "string" and args.name or ""
+        if addr ~= "" then
+            for _, entry in ipairs(history.list()) do
+                if
+                    entry.buffer == addr
+                    or M.history_uri(entry) == addr
+                    or entry.id == addr
+                    or entry.sessionId == addr
+                    or entry.name == addr
+                then
+                    local cached = conversation.read_transcript(entry.transcript)
+                    if cached then
+                        local text = args.all == true and cached.full or cached.last
+                        if text == "" then text = cached.full end
+                        if text == "" then text = "(no transcript yet)" end
+                        return tool_result(text, false)
+                    end
+                    return tool_result(
+                        "Archived agent "
+                            .. tostring(args.name)
+                            .. " has no saved transcript snapshot yet; open it in Neovim to capture one.",
+                        true
+                    )
+                end
+            end
+        end
+        return tool_result("No running or archived agent named " .. tostring(args.name) .. ".", true)
     elseif name == "list_agents" then
         local lines = {}
         for _, session in ipairs(sessions) do

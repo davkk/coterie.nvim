@@ -745,6 +745,7 @@ local function new_session(on_wipe, on_sessions)
     }
 
     local closed = false
+    local transcript_snapshot_name
     state._on_change = function()
         pcall(require("acp.events").emit, "state_changed", state)
         if state.parent_controller then state.parent_controller.schedule_render() end
@@ -2897,6 +2898,19 @@ local function new_session(on_wipe, on_sessions)
         vim.notify("ACP: could not name buffer near " .. desired, vim.log.levels.WARN)
     end
 
+    local function save_transcript_snapshot()
+        if state.read_only or (state.depth or 0) > 0 or not state.session_id then return transcript_snapshot_name end
+        if not handoff.has_context(conversation.blocks(state), H.system_notification) then
+            return transcript_snapshot_name
+        end
+        local ok, name = pcall(conversation.save_transcript, {
+            last = M.transcript_text(false),
+            full = M.transcript_text(true),
+        }, transcript_snapshot_name)
+        if ok and type(name) == "string" and name ~= "" then transcript_snapshot_name = name end
+        return transcript_snapshot_name
+    end
+
     local function history_entry()
         if state.read_only or (state.depth or 0) > 0 then return nil end
         if not state.session_id then return nil end
@@ -2917,6 +2931,7 @@ local function new_session(on_wipe, on_sessions)
             effort = H.option_text(reasoning_option()),
             parentAddress = state.parent_address,
             conversation = state.conversation,
+            transcript = save_transcript_snapshot(),
             updatedAt = os.time(),
         }
     end
@@ -4837,6 +4852,8 @@ local function new_session(on_wipe, on_sessions)
         reset_editor()
         state.parent_address = type(target) == "table" and target.parentAddress or nil
         state.parent_token = nil
+        transcript_snapshot_name = type(target) == "table" and type(target.transcript) == "string" and target.transcript
+            or nil
         state.session_id = id
         state.session_title = type(target) == "table" and type(target.title) == "string" and target.title or nil
         if type(target) == "table" and type(target.cwd) == "string" and target.cwd ~= "" then set_cwd(target.cwd) end
@@ -5139,11 +5156,36 @@ local function new_session(on_wipe, on_sessions)
         state.agent_capabilities = nil
         state.steering_supported = false
         clear_all_images()
-        state.conversation = type(opts.resume) == "table" and opts.resume.conversation or nil
-        local thread = state.conversation
-        state.archived = conversation.restore(thread and thread.segments)
-        local snapshot = thread and thread.activeSnapshot
-        session_state.reset_transcript(state, snapshot and conversation.restore { { snapshot = snapshot } })
+        transcript_snapshot_name = type(opts.resume) == "table"
+                and type(opts.resume.transcript) == "string"
+                and opts.resume.transcript
+            or nil
+        if type(opts.handoff) == "table" and not opts.resume then
+            local hblock = {
+                kind = "handoff",
+                from = opts.handoff.from,
+                to = opts.handoff.to,
+                source_uri = opts.handoff.source_uri,
+                status = "completed",
+                text = opts.handoff.text,
+                path = opts.handoff.path,
+            }
+            local ok_snap, snap = pcall(conversation.archive, { hblock })
+            state.conversation = {
+                segments = {},
+                pendingHandoff = opts.handoff,
+                activeSnapshot = ok_snap and snap or nil,
+            }
+            state.archived = {}
+            session_state.reset_transcript(state, { hblock })
+            if type(opts.title) == "string" and opts.title ~= "" then state.session_title = opts.title end
+        else
+            state.conversation = type(opts.resume) == "table" and opts.resume.conversation or nil
+            local thread = state.conversation
+            state.archived = conversation.restore(thread and thread.segments)
+            local snapshot = thread and thread.activeSnapshot
+            session_state.reset_transcript(state, snapshot and conversation.restore { { snapshot = snapshot } })
+        end
         state.prompt_queue = {}
         state.updated_at = os.time()
         state.started_at = os.time()
@@ -5688,37 +5730,180 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    function M.switch_harness(name)
-        local function warn(reason)
-            vim.notify("ACP: " .. reason, vim.log.levels.WARN)
-            return false
-        end
-        local source = state.connection
-        if not source then return warn "switch from an active root session" end
-        local function blocked()
-            if closed or state.read_only or not state.session_id then return "switch from an active root session" end
-            if state.status ~= "ready" or state.prompt_in_flight then return "wait for the current turn to finish" end
-            if #state.prompt_queue > 0 or state.steer_inflight then return "wait for queued prompts to finish" end
-            if state.inline_edit or state.rewind_pending then return "finish the current edit or rewind" end
-            if elicitation().summary(state).pending > 0 then return "answer the pending question first" end
-            if next(state.transcript.background_tasks) then return "wait for background work to finish" end
-            if state.connection ~= source then return "source session changed" end
-            for _, child_view in pairs(source.views) do
-                if child_view.state ~= state then
-                    local info = child_view.controller.agent_info()
-                    if info.working or info.requires_action or info.questions.pending > 0 then
-                        return "wait for the active subagent"
-                    end
+    local function handoff_warn(reason)
+        vim.notify("ACP: " .. reason, vim.log.levels.WARN)
+        return false
+    end
+
+    local function handoff_blocked(source)
+        if closed or state.read_only or not state.session_id then return "handoff from an active root session" end
+        if state.status ~= "ready" or state.prompt_in_flight then return "wait for the current turn to finish" end
+        if #state.prompt_queue > 0 or state.steer_inflight then return "wait for queued prompts to finish" end
+        if state.inline_edit or state.rewind_pending then return "finish the current edit or rewind" end
+        if elicitation().summary(state).pending > 0 then return "answer the pending question first" end
+        if next(state.transcript.background_tasks) then return "wait for background work to finish" end
+        if state.connection ~= source then return "source session changed" end
+        for _, child_view in pairs(source.views) do
+            if child_view.state ~= state then
+                local info = child_view.controller.agent_info()
+                if info.working or info.requires_action or info.questions.pending > 0 then
+                    return "wait for the active subagent"
                 end
             end
         end
-        local reason = blocked()
-        if reason then return warn(reason) end
-        if state.switching then return warn "a harness switch is already in progress" end
-        if state.handoff then return warn "wait for the handoff to finish" end
+    end
+
+    local function request_handoff(source, opts, on_ready)
+        local old_harness = harness_name()
+        local dest = opts.to or old_harness
+        local block = {
+            kind = "handoff",
+            from = old_harness,
+            to = dest,
+            status = "in_progress",
+            text = "",
+        }
+        table.insert(state.transcript.blocks, block)
+        local h = {
+            destination = dest,
+            source = source,
+            session_id = state.session_id,
+            block = block,
+            text = "",
+            timer = nil,
+        }
+        state.handoff = h
+        set_activity "thinking"
+        state._on_change()
+        M.schedule_render()
+
+        local function cleanup_failed(message, level)
+            if state.handoff ~= h then return false end
+            state.handoff = nil
+            stop_handoff_timer(h.timer)
+            h.timer = nil
+            for i = #state.transcript.blocks, 1, -1 do
+                if state.transcript.blocks[i] == block then
+                    table.remove(state.transcript.blocks, i)
+                    break
+                end
+            end
+            set_activity(nil)
+            state._on_change()
+            M.schedule_render()
+            if message then vim.notify("ACP: " .. message, level or vim.log.levels.WARN) end
+            return false
+        end
+
+        h.timer = vim.defer_fn(function()
+            if state.handoff ~= h then return end
+            transport().cancel_request(source, h.request_id)
+            source.prompt = nil
+            if state.session_id then notify("session/cancel", { sessionId = state.session_id }) end
+            cleanup_failed "handoff timed out; cancelled"
+        end, 180000)
+
+        h.request_id = request("session/prompt", {
+            sessionId = state.session_id,
+            prompt = {
+                {
+                    type = "text",
+                    text = handoff.prompt {
+                        same_harness = opts.same_harness == true,
+                        focus = opts.focus,
+                    },
+                },
+            },
+        }, function(err, result)
+            if state.handoff ~= h then return end
+            stop_handoff_timer(h.timer)
+            h.timer = nil
+            if err then return cleanup_failed("handoff failed: " .. H.json_text(err)) end
+            local stop_reason = type(result) == "table" and result.stopReason or nil
+            if stop_reason == "cancelled" or stop_reason == "canceled" then
+                return cleanup_failed("handoff cancelled", vim.log.levels.INFO)
+            end
+            local text = handoff.strip_fence(h.text)
+            if text == "" then return cleanup_failed "the agent returned an empty handoff; cancelled" end
+            local reason_now = handoff_blocked(source)
+            if reason_now then return cleanup_failed(reason_now) end
+            local count = #((state.conversation and state.conversation.segments) or {})
+            for _, b in ipairs(state.transcript.blocks) do
+                if b.kind == "handoff" and b.status == "completed" then count = count + 1 end
+            end
+            local seq = count + 1
+            local ok, path = pcall(handoff.write, state.token, seq, text)
+            if not ok then return cleanup_failed("could not save the handoff: " .. tostring(path)) end
+            block.status = "completed"
+            block.text = text
+            block.path = path
+            state.handoff = nil
+            set_activity(nil)
+            state._on_change()
+            M.schedule_render()
+            on_ready {
+                text = text,
+                path = path,
+                from = old_harness,
+                to = dest,
+                block = block,
+            }
+        end)
+        return true
+    end
+
+    function M.create_handoff(opts, on_done)
+        opts = type(opts) == "table" and opts or {}
+        local source = state.connection
+        if not source then return handoff_warn "handoff from an active root session" end
+        local reason = handoff_blocked(source)
+        if reason then return handoff_warn(reason) end
+        if state.switching then return handoff_warn "a harness switch is already in progress" end
+        if state.handoff then return handoff_warn "wait for the handoff to finish" end
+        if not handoff.has_context(conversation.blocks(state), H.system_notification) then
+            return handoff_warn "nothing to hand off yet"
+        end
+        local old_harness = harness_name()
+        local target_harness = opts.harness or old_harness
+        local same_harness = target_harness == old_harness
+        return request_handoff(source, {
+            to = target_harness,
+            same_harness = same_harness,
+            focus = opts.focus,
+        }, function(result)
+            record_history()
+            local buf_uri = type(state.buf) == "number"
+                    and vim.api.nvim_buf_is_valid(state.buf)
+                    and vim.api.nvim_buf_get_name(state.buf)
+                or nil
+            if type(buf_uri) ~= "string" or not buf_uri:match "^acp://%S+$" then
+                buf_uri = agents.buffer_name(M.agent_info())
+            end
+            on_done {
+                text = result.text,
+                path = result.path,
+                from = result.from,
+                to = result.to,
+                source_uri = buf_uri,
+                cwd = state.cwd,
+                model = same_harness and H.option_text(model_option()) or nil,
+                effort = same_harness and H.option_text(reasoning_option()) or nil,
+                title = state.session_title,
+                block = result.block,
+            }
+        end)
+    end
+
+    function M.switch_harness(name)
+        local source = state.connection
+        if not source then return handoff_warn "switch from an active root session" end
+        local reason = handoff_blocked(source)
+        if reason then return handoff_warn(reason) end
+        if state.switching then return handoff_warn "a harness switch is already in progress" end
+        if state.handoff then return handoff_warn "wait for the handoff to finish" end
         if state.harness == name then return true end
         local cmd = harness_command(name)
-        if not cmd then return warn("unknown harness: " .. tostring(name)) end
+        if not cmd then return handoff_warn("unknown harness: " .. tostring(name)) end
 
         local function start_connection(handoff_data, new_path, new_block)
             local function fail(message)
@@ -5739,7 +5924,7 @@ local function new_session(on_wipe, on_sessions)
                 if new_path then uv.fs_unlink(new_path) end
                 state._on_change()
                 M.schedule_render()
-                return warn(message)
+                return handoff_warn(message)
             end
             local candidate = launch_connection(cmd, name, true, fail, function(conn, init)
                 local caps = init.agentCapabilities or {}
@@ -5747,7 +5932,7 @@ local function new_session(on_wipe, on_sessions)
                 create_remote_session(conn, caps, servers, function(err, result)
                     if state.switching ~= conn then return end
                     if err then return fail("session/new error: " .. H.json_text(err)) end
-                    local reason_now = blocked()
+                    local reason_now = handoff_blocked(source)
                     if reason_now then return fail(reason_now) end
 
                     local saved, thread = pcall(
@@ -5786,89 +5971,20 @@ local function new_session(on_wipe, on_sessions)
                 text = existing.text,
                 path = existing.path,
                 from = existing.from,
+                source_uri = existing.source_uri,
             }, nil, nil)
         end
         if not handoff.has_context(state.transcript.blocks, H.system_notification) then
             return start_connection(nil, nil, nil)
         end
 
-        local old_harness = harness_name()
-        local block = {
-            kind = "handoff",
-            from = old_harness,
-            to = name,
-            status = "in_progress",
-            text = "",
-        }
-        table.insert(state.transcript.blocks, block)
-        local h = {
-            destination = name,
-            source = source,
-            session_id = state.session_id,
-            block = block,
-            text = "",
-            timer = nil,
-        }
-        state.handoff = h
-        set_activity "thinking"
-        state._on_change()
-        M.schedule_render()
-
-        local function cleanup_failed(message, level)
-            if state.handoff ~= h then return false end
-            state.handoff = nil
-            stop_handoff_timer(h.timer)
-            h.timer = nil
-            for i = #state.transcript.blocks, 1, -1 do
-                if state.transcript.blocks[i] == block then
-                    table.remove(state.transcript.blocks, i)
-                    break
-                end
-            end
-            set_activity(nil)
-            state._on_change()
-            M.schedule_render()
-            if message then vim.notify("ACP: " .. message, level or vim.log.levels.WARN) end
-            return false
-        end
-
-        h.timer = vim.defer_fn(function()
-            if state.handoff ~= h then return end
-            transport().cancel_request(source, h.request_id)
-            source.prompt = nil
-            if state.session_id then notify("session/cancel", { sessionId = state.session_id }) end
-            cleanup_failed "handoff timed out; switch cancelled"
-        end, 180000)
-
-        h.request_id = request("session/prompt", {
-            sessionId = state.session_id,
-            prompt = { { type = "text", text = handoff.prompt() } },
-        }, function(err, result)
-            if state.handoff ~= h then return end
-            stop_handoff_timer(h.timer)
-            h.timer = nil
-            if err then return cleanup_failed("handoff failed: " .. H.json_text(err)) end
-            local stop_reason = type(result) == "table" and result.stopReason or nil
-            if stop_reason == "cancelled" or stop_reason == "canceled" then
-                return cleanup_failed("handoff cancelled", vim.log.levels.INFO)
-            end
-            local text = handoff.strip_fence(h.text)
-            if text == "" then return cleanup_failed "the agent returned an empty handoff; switch cancelled" end
-            local reason_now = blocked()
-            if reason_now then return cleanup_failed(reason_now) end
-            local seq = #((state.conversation and state.conversation.segments) or {}) + 1
-            local ok, path = pcall(handoff.write, state.token, seq, text)
-            if not ok then return cleanup_failed("could not save the handoff: " .. tostring(path)) end
-            block.status = "completed"
-            block.text = text
-            block.path = path
-            state.handoff = nil
-            set_activity(nil)
-            state._on_change()
-            M.schedule_render()
-            start_connection({ text = text, path = path, from = old_harness }, path, block)
+        return request_handoff(source, { to = name, same_harness = false }, function(result)
+            start_connection(
+                { text = result.text, path = result.path, from = result.from },
+                result.path,
+                result.block
+            )
         end)
-        return true
     end
 
     local function begin_release_agent()
