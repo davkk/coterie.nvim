@@ -63,6 +63,12 @@ All drives use the same helper (run from the repo root, `$V` as above).
 
    `$V rpc <name> <lua-expr>` evaluates an expression in the running Neovim (it prepends `return` if omitted). `$V wait <name> <lua-expr> [seconds]` polls an expression until it is `true`.
 
+### ACP v2
+
+From the repository root, run `.agents/skills/verify-coterie/scripts/verify-v2.sh` to exercise a delayed response, queued prompt, inline rewind, replay, image attachment, cancellation and a v1 chat in the same Neovim. The script creates an isolated run and prints its evidence directory.
+
+For manual checks, create `scenarios/v2.supported` before the mock starts and set `protocol_version = 2` on its entry in `vim.g.coterie`. The mock defaults to v1.
+
 ### Mock scenarios
 
 Switch behavior by putting `[[mock:<name>]]` in the prompt text. Built-in scenarios: `default` (echoes `Mock reply: <prompt>`), `echo`, `thinking` (timed thought chunk), `tool` (tool_call + tool_call_update), `table` (markdown table), `markdown` (heading/bold/fence), `notification` (system_notification user chunk then reply).

@@ -58,6 +58,8 @@ _cancel_events = {}
 _write_counter = {"n": 0}
 _sessions = {}
 _active_turns = {}
+_v2 = False
+_rewind = False
 _model = "mock-small"
 _effort = "medium"
 
@@ -151,11 +153,19 @@ def turn_is_active(session_id):
 
 def reply_prompt(req_id, session_id, result):
     clear_turn_active(session_id, req_id)
-    reply(req_id, result)
+    if _v2:
+        save_turns(session_id)
+        send_update(session_id, dict(result, sessionUpdate="state_update", state="idle"))
+    else:
+        reply(req_id, result)
 
 
 def config_options():
-    return json.loads(json.dumps(DEFAULT_CONFIG))
+    options = json.loads(json.dumps(DEFAULT_CONFIG))
+    if _v2:
+        for opt in options:
+            opt.update(configId=opt.pop("id"), type="select")
+    return options
 
 
 def builtin_scenarios(prompt_text):
@@ -243,7 +253,40 @@ def load_scenario(name, prompt_text):
     return data
 
 
-def send_update(session_id, update):
+def save_turns(session_id):
+    if LOG_PATH:
+        with open(f"{LOG_PATH}.{session_id}.json", "w", encoding="utf-8") as file:
+            json.dump(_sessions[session_id]["turns"], file)
+
+
+def echo_user(session_id, chunks):
+    message_id = uuid.uuid4().hex
+    for chunk in chunks:
+        send_update(session_id, {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": chunk})
+    return message_id
+
+
+def begin_v2_prompt(req_id, session_id, chunks):
+    turns = _sessions[session_id]["turns"]
+    turns.append([])
+    send_update(session_id, {"sessionUpdate": "state_update", "state": "running"})
+    message_id = echo_user(session_id, chunks)
+    if len(turns) > 1:
+        send_update(session_id, {
+            "sessionUpdate": "cursor_update",
+            "cursorId": "before:" + message_id,
+            "anchor": {"position": "before", "type": "user_message", "messageId": message_id},
+            "capabilities": {"fork": {}, "rewind": {}} if _rewind else {"fork": {}},
+        })
+    reply(req_id, {"messageId": message_id})
+
+
+def send_update(session_id, update, replay=False):
+    if _v2 and not replay and update["sessionUpdate"] not in ("state_update", "replay_complete", "session_rewound"):
+        turns = _sessions[session_id]["turns"]
+        if update["sessionUpdate"] == "agent_message_chunk" and "messageId" not in update:
+            update = dict(update, messageId=f"answer-{len(turns)}")
+        turns[-1].append(update)
     send({"method": "session/update", "params": {"sessionId": session_id, "update": update}})
 
 
@@ -459,6 +502,8 @@ def handle_prompt(req_id, params):
     ev = threading.Event()
     _cancel_events[req_id] = ev
     mark_turn_active(session_id, req_id)
+    if _v2:
+        begin_v2_prompt(req_id, session_id, chunks)
     thread = threading.Thread(target=_prompt_thread, args=(req_id, session_id, prompt_text, scenario_name, ev), daemon=True)
     thread.start()
 
@@ -485,14 +530,27 @@ def handle_steering(req_id, params):
     if scenario_flag("steering.force_prompt_required") or not turn_is_active(session_id):
         reply(req_id, {"outcome": "promptRequired", "reason": "noRunningTurn"})
         return
+    if _v2:
+        echo_user(session_id, params["prompt"])
     reply(req_id, {"outcome": "injected"})
 
 
 def handle_request(msg):
+    global _v2, _rewind
     method = msg.get("method")
     req_id = msg.get("id")
     params = msg.get("params") or {}
     if method == "initialize":
+        _v2 = params.get("protocolVersion") == 2 and scenario_flag("v2.supported")
+        if _v2:
+            _rewind = "rewind" in params.get("capabilities", {}).get("session", {})
+            return reply(req_id, {
+                "protocolVersion": 2,
+                "info": {"name": "Mock ACP", "version": "0.2.0"},
+                "capabilities": {"session": {"prompt": {"image": {}}, "systemPrompt": {}}},
+                "_meta": {"steering": {"supported": steering_supported()}},
+                "authMethods": [],
+            })
         capabilities = {
             "loadSession": True,
             "promptCapabilities": {"image": True, "audio": False, "embeddedContext": False},
@@ -511,8 +569,18 @@ def handle_request(msg):
         )
     elif method == "session/new":
         session_id = "mock-" + uuid.uuid4().hex[:8]
-        _sessions[session_id] = {"cwd": params.get("cwd")}
+        _sessions[session_id] = {"cwd": params.get("cwd"), "turns": []}
         reply(req_id, {"sessionId": session_id, "configOptions": config_options(), "availableCommands": [{"name": "plan", "description": "Switch to plan mode"}]})
+    elif _v2 and method == "session/rewind":
+        sid, cursor = params["sessionId"], params["cursorId"]
+        turns = _sessions[sid]["turns"]
+        for index, events in enumerate(turns):
+            if _rewind and any(event.get("cursorId") == cursor for event in events):
+                del turns[index:]
+                save_turns(sid)
+                send_update(sid, {"sessionUpdate": "session_rewound", "cursorId": cursor})
+                return reply(req_id, {})
+        error(req_id, -32602, "unknown rewind point")
     elif method == "session/prompt":
         handle_prompt(req_id, params)
     elif method == "_session/steering":
@@ -523,6 +591,8 @@ def handle_request(msg):
         if req_id is not None:
             reply(req_id, {})
     elif method == "session/set_config_option":
+        if _v2 and params.get("type") != "id":
+            return error(req_id, -32602, "missing config value type")
         config_id = params.get("configId")
         value = params.get("value")
         for opt in DEFAULT_CONFIG:
@@ -534,6 +604,19 @@ def handle_request(msg):
         for sid, meta in _sessions.items():
             items.append({"sessionId": sid, "title": "Mock session", "cwd": meta.get("cwd") or "", "updatedAt": "2026-01-01T00:00:00Z"})
         reply(req_id, {"sessions": items})
+    elif _v2 and method == "session/resume":
+        sid = params["sessionId"]
+        if not re.fullmatch(r"mock-[0-9a-f]{8}", sid) or not os.path.isfile(f"{LOG_PATH}.{sid}.json"):
+            return error(req_id, -32002, "unknown session")
+        with open(f"{LOG_PATH}.{sid}.json", encoding="utf-8") as file:
+            turns = json.load(file)
+        _sessions[sid] = {"cwd": params["cwd"], "turns": turns}
+        if params.get("replayFrom") == {"type": "start"}:
+            for turn in turns:
+                for event in turn:
+                    send_update(sid, event, replay=True)
+            send_update(sid, {"sessionUpdate": "replay_complete"})
+        reply(req_id, {"configOptions": config_options()})
     elif method in ("session/load", "session/resume"):
         session_id = params.get("sessionId") or ("mock-" + uuid.uuid4().hex[:8])
         _sessions.setdefault(session_id, {"cwd": params.get("cwd")})
