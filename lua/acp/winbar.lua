@@ -40,30 +40,6 @@ local function esc(text) return tostring(text):gsub("%%", "%%%%") end
 
 local function hl(name, text) return "%#" .. name .. "#" .. esc(text) end
 
-local function compact_count(n)
-    if n < 1000 then return ("%d"):format(math.floor(n)) end
-    local value, suffix = n / 1000, "k"
-    if n >= 1000000 then
-        value, suffix = n / 1000000, "M"
-    end
-    local rounded = math.floor(value * 10 + 0.5) / 10
-    if suffix == "k" and rounded >= 1000 then
-        rounded, suffix = math.floor(value / 1000 * 10 + 0.5) / 10, "M"
-    end
-    local text = ("%.1f"):format(rounded):gsub("%.0$", "")
-    return text .. suffix
-end
-
-function M.format_context(usage)
-    if type(usage) ~= "table" then return nil end
-    local size = tonumber(usage.size)
-    if not size or size ~= size or size <= 0 or size == math.huge then return nil end
-    local used = tonumber(usage.used) or 0
-    if used ~= used or used == math.huge then used = 0 end
-    if used < 0 then used = 0 end
-    return compact_count(used) .. "/" .. compact_count(size)
-end
-
 function M.activity(info)
     ensure_hl()
     info = info or {}
