@@ -699,15 +699,12 @@ function M.render_lines(env)
     local tool_count_at = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
-    local visible_count = summary_only and 0 or 4
     local function flush_tool_run()
-        if #tool_run == 0 then return end
-        local hidden = #tool_run - visible_count
-        if hidden > 0 then
-            local folded = visible_count > 0 and vim.list_slice(tool_run, 1, hidden) or tool_run
-            tool_count_at[tool_run[1]] = {
-                text = tool_run_summary(folded),
-                hidden = hidden,
+        local first = tool_run[1]
+        if first and (#tool_run > 1 or summary_only or first.tool_kind == "execute") then
+            tool_count_at[first] = {
+                text = tool_run_summary(tool_run),
+                hidden = #tool_run,
             }
         end
         tool_run = {}
@@ -716,12 +713,14 @@ function M.render_lines(env)
         for _, block in ipairs(active_blocks) do
             if
                 block.kind == "tool"
+                and block.status == "completed"
+                and not block.backgrounded
                 and not agents.linked_session(state, block)
                 and not tool_images(block)
+                and not tool_diff(block)
                 and (summary_only or not (block.subagent or is_skill_tool(block)))
             then
                 tool_run[#tool_run + 1] = block
-                if tool_diff(block) then flush_tool_run() end
             else
                 flush_tool_run()
             end

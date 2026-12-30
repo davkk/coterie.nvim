@@ -892,11 +892,7 @@ function M.agent_tool(name, args, ctx, respond)
                     elseif outcome == "sent" then
                         finish_send("Sent message to " .. tostring(args.name) .. ".")
                     else
-                        finish_send(
-                            "Queued message for "
-                                .. tostring(args.name)
-                                .. " (steering fell back; will deliver after its current turn)."
-                        )
+                        finish_send("Queued message for " .. tostring(args.name) .. " (steering fell back).")
                     end
                 end or nil,
             })
