@@ -701,12 +701,15 @@ function M.render_lines(env)
     local tool_count_at = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
+    local visible_count = summary_only and 0 or 4
     local function flush_tool_run()
-        local first = tool_run[1]
-        if first and (#tool_run > 1 or summary_only or first.tool_kind == "execute") then
-            tool_count_at[first] = {
-                text = tool_run_summary(tool_run),
-                hidden = #tool_run,
+        if #tool_run == 0 then return end
+        local hidden = #tool_run - visible_count
+        if hidden > 0 then
+            local folded = visible_count > 0 and vim.list_slice(tool_run, 1, hidden) or tool_run
+            tool_count_at[tool_run[1]] = {
+                text = tool_run_summary(folded),
+                hidden = hidden,
             }
         end
         tool_run = {}
