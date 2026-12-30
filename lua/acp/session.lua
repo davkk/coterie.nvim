@@ -2681,9 +2681,10 @@ local function new_session(on_wipe, on_sessions)
         local edit = state.inline_edit
         if not edit then return end
         local before_nlines = edit.nlines or #edit.lines
+        local floor = edit.undo_floor or ui.undo_floor
         ui.undoing_inline = true
         ui.undo_inline_delta = 0
-        undo_changes(buf, edit.undo_floor or ui.undo_floor)
+        undo_changes(buf, floor)
         ui.undoing_inline = false
         state.shadow_lines = nil
         local internal_delta = ui.undo_inline_delta or 0
@@ -2711,6 +2712,9 @@ local function new_session(on_wipe, on_sessions)
         end
         edit.nlines = new_nlines
         if edit.first then edit.lines = vim.api.nvim_buf_get_lines(buf, edit.first, edit.first + new_nlines, false) end
+        if edit.block and edit.block.kind == "question" and undo_sequence(buf) <= floor then
+            return cancel_inline_edit()
+        end
         if edit_restored(edit) then return cancel_inline_edit() end
         state.shadow_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
         M.render()
