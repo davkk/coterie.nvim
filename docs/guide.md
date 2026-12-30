@@ -4,13 +4,15 @@ Coterie agents run as threads in hidden Neovim buffers. Agent tools run in Lua i
 
 Tools are callable tables that return strings; pass one table argument, e.g. `return send_agent { name = "peer", message = "hello" }` or `return list_agents()` for no-argument tools. `return vim.tbl_keys(getfenv())` lists their names; `return vim.inspect(getfenv())` shows their descriptions and arguments; `return guide()` returns this guide.
 
-Inside a `vim.async` task, a tool call suspends that task instead of blocking, so sibling tasks run their calls in parallel. This works for `launch_agent`, `read_agent`, `ask_agent`, `wait_agent`, and the other tools. Start one task per call and wait on all of them; outside a task each call blocks and returns directly.
+Inside a `vim.async` task, a tool call suspends that task instead of blocking, so independent calls in separate tasks can overlap. Outside a task each call blocks and returns directly. This pays off for calls that wait on agents, such as `ask_agent`; fast local calls do not need it.
 
 ```lua
 local async = vim.async
 local tasks = {}
 for _, name in ipairs { "alpha", "beta" } do
-    tasks[#tasks + 1] = async.run(function() return read_agent { name = name } end)
+    tasks[#tasks + 1] = async.run(function()
+        return ask_agent { name = name, message = "Report your findings." }
+    end)
 end
 local results = {}
 for _, task in ipairs(tasks) do results[#results + 1] = task:wait() end

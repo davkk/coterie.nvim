@@ -91,7 +91,7 @@ return results
 LUA
 ```
 
-Tool calls inside a `vim.async` task suspend that task instead of blocking, so several reads, launches, or waits can run in parallel; outside a task they return directly as above.
+Tool calls inside a `vim.async` task suspend that task instead of blocking, so calls that wait on agents, such as several `ask_agent` calls, can run in parallel; outside a task they return directly as above.
 
 The harness handles file edits. Coterie clears `$NVIM` and exposes agent tools over a local pipe with a per-job key. The Lua process retains the harness’s OS permissions.
 
