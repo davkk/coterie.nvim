@@ -13,13 +13,12 @@ function M.prompt(opts)
     local lines = {
         intro,
         "",
-        "Produce a concise, self-contained Markdown summary, like a context compaction:",
+        "Use your context-compaction ability to produce a concise, self-contained Markdown handoff covering what matters to continue the work, such as:",
         "- Goal and task context, including explicit user requirements and preferences.",
-        "- Current state: what is done and verified, and what is still in progress.",
-        "- Key decisions and the reasoning behind them.",
-        "- Important files, paths, commands, and results.",
-        "- Dead ends, pitfalls, and constraints discovered.",
-        "- Exact next steps.",
+        "- What is known, what remains uncertain, competing explanations, and what would change the current direction.",
+        "- Current state: what has been tried, what is done or verified, and what is still in progress.",
+        "- Key decisions and reasoning; important files, paths, commands, results, dead ends, pitfalls, and constraints.",
+        "- Open threads and possible next steps.",
         "",
     }
     if type(opts.focus) == "string" and vim.trim(opts.focus) ~= "" then
