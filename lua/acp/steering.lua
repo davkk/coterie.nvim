@@ -32,7 +32,7 @@ function M.demote(queue, outcome)
             local was_pending = item.steer_state ~= nil
             item.steer_state = nil
             if was_pending and type(item.on_steer_settled) == "function" then
-                local cb = item.on_steer_settled
+                local cb = item.on_steer_settled --[[@as function]]
                 item.on_steer_settled = nil
                 vim.schedule(function() pcall(cb, outcome or "queued") end)
             end

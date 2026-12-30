@@ -756,7 +756,7 @@ local function new_session(on_wipe, on_sessions)
     ---@field last_undo_seq? integer
     ---@field img_supported? boolean
     ---@field reveal_attachments_win? integer
-    ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer }
+    ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer, anchor_line?: string, anchor_screen_row?: integer }
     local ui = {
         render_pending = false,
         render_dirty = false,
@@ -3105,7 +3105,11 @@ local function new_session(on_wipe, on_sessions)
             -- User completion can replace the whole slash or thread token, including punctuation.
             local start = vim.fn.complete_info({ "mode" }).mode == "" and completion_target(buf) >= 0
             return start and "<C-x><C-u>" or "<C-n>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: complete slash command, thread, or advance completion" }))
+        end, vim.tbl_extend(
+            "force",
+            expr,
+            { desc = "acp: complete slash command, thread, or advance completion" }
+        ))
         local function in_draft() return draft_has_cursor(buf) end
         local function begin_edit_at_cursor()
             local queued = queued_at_cursor()
@@ -3239,25 +3243,30 @@ local function new_session(on_wipe, on_sessions)
                 return key
             end, vim.tbl_extend("force", expr, { desc = "acp: remove pending or queued image" }))
         end
-        vim.keymap.set({ "n", "i" }, "<C-c>", function()
-            if ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
-                close_preview()
-                return
-            end
-            local question_mgr = state._question_manager
-            local active_question = question_mgr and question_mgr.active
-            local editing_question = state.inline_edit
-                and state.inline_edit.block
-                and state.inline_edit.block.kind == "question"
-            if state.inline_edit and not (editing_question and active_question) then
-                cancel_inline_edit()
-            elseif question_mgr and active_question then
-                question_mgr:cancel_active()
-            elseif state.prompt_in_flight then
-                M.cancel()
-            end
-            if vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
-        end, vim.tbl_extend("force", opts, { desc = "acp: close preview, leave edit/question mode, or interrupt turn" }))
+        vim.keymap.set(
+            { "n", "i" },
+            "<C-c>",
+            function()
+                if ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
+                    close_preview()
+                    return
+                end
+                local question_mgr = state._question_manager
+                local active_question = question_mgr and question_mgr.active
+                local editing_question = state.inline_edit
+                    and state.inline_edit.block
+                    and state.inline_edit.block.kind == "question"
+                if state.inline_edit and not (editing_question and active_question) then
+                    cancel_inline_edit()
+                elseif question_mgr and active_question then
+                    question_mgr:cancel_active()
+                elseif state.prompt_in_flight then
+                    M.cancel()
+                end
+                if vim.fn.mode(1):match "^[iR]" then vim.cmd "stopinsert" end
+            end,
+            vim.tbl_extend("force", opts, { desc = "acp: close preview, leave edit/question mode, or interrupt turn" })
+        )
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning)", function() M.cycle_reasoning(1) end, opts)
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-cycle-reasoning-prev)", function() M.cycle_reasoning(-1) end, opts)
         vim.keymap.set("n", "<Plug>(acp-pick-reasoning)", function() M.set_reasoning() end, opts)
@@ -3340,9 +3349,7 @@ local function new_session(on_wipe, on_sessions)
         local win = host_window()
         if win then
             local ok, info = pcall(vim.fn.getwininfo, win)
-            if ok and info and info[1] then
-                return math.max(1, info[1].width - info[1].textoff), info[1].height
-            end
+            if ok and info and info[1] then return math.max(1, info[1].width - info[1].textoff), info[1].height end
             return vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win)
         end
         return math.max(40, vim.o.columns), vim.o.lines
@@ -3407,7 +3414,14 @@ local function new_session(on_wipe, on_sessions)
             local pwin = ui.preview.win
             local ppos = vim.api.nvim_win_get_position(pwin)
             local pborder = vim.api.nvim_win_get_config(pwin).border
-            local extra = (pborder ~= nil and pborder ~= "none" and pborder ~= "" and not (type(pborder) == "table" and #pborder == 0)) and 2 or 0
+            local extra = (
+                pborder ~= nil
+                and pborder ~= "none"
+                and pborder ~= ""
+                and not (type(pborder) == "table" and #pborder == 0)
+            )
+                    and 2
+                or 0
             preview_rect = {
                 top = (ppos[1] or 0) + 1,
                 left = (ppos[2] or 0) + 1,
@@ -3803,18 +3817,19 @@ local function new_session(on_wipe, on_sessions)
             ui.focus_draft_after_render = nil
             vim.fn.winrestview(saved_view)
         end
-        if not streaming and ui.preview and ui.preview.win and vim.api.nvim_win_is_valid(ui.preview.win) then
-            local p = ui.preview
+        local p = ui.preview
+        if not streaming and p and p.win and vim.api.nvim_win_is_valid(p.win) then
             local stale = false
-            if p.block and p.anchor then
-                local range = regions.at(state, p.anchor[1])
+            local anchor = p.anchor
+            if p.block and anchor then
+                local range = regions.at(state, anchor[1])
                 if not range or range.target ~= p.block then stale = true end
             end
-            if not stale and p.anchor then
-                local cur_line = vim.api.nvim_buf_get_lines(buf, p.anchor[1] - 1, p.anchor[1], false)[1]
+            if not stale and anchor then
+                local cur_line = vim.api.nvim_buf_get_lines(buf, anchor[1] - 1, anchor[1], false)[1]
                 if cur_line ~= p.anchor_line then stale = true end
                 if not stale and p.anchor_screen_row and p.source_win and vim.api.nvim_win_is_valid(p.source_win) then
-                    local sp = vim.fn.screenpos(p.source_win, p.anchor[1], p.anchor[2] + 1)
+                    local sp = vim.fn.screenpos(p.source_win, anchor[1], anchor[2] + 1)
                     if not sp or sp.row ~= p.anchor_screen_row then stale = true end
                 end
             end
@@ -4570,7 +4585,9 @@ local function new_session(on_wipe, on_sessions)
         set_activity "thinking"
         emit_turn_config_separators()
         for i, item in ipairs(items) do
-            if type(item) == "table" then item.delivered, item.reply, item.reply_revision = true, reply, 0 end
+            if type(item) == "table" then
+                item.delivered, item.reply, item.reply_revision = true, reply, 0
+            end
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
@@ -4586,7 +4603,8 @@ local function new_session(on_wipe, on_sessions)
             local text = type(item) == "table" and item.text or item
             if type(text) == "string" and text ~= "" then prompt_texts[#prompt_texts + 1] = text end
         end
-        local cur_uri = state.buf and vim.api.nvim_buf_is_valid(state.buf) and vim.api.nvim_buf_get_name(state.buf) or nil
+        local cur_uri = state.buf and vim.api.nvim_buf_is_valid(state.buf) and vim.api.nvim_buf_get_name(state.buf)
+            or nil
         if type(cur_uri) ~= "string" or not cur_uri:match "^acp://%S+$" then
             cur_uri = agents.buffer_name(M.agent_info())
         end
@@ -4630,11 +4648,7 @@ local function new_session(on_wipe, on_sessions)
                 if thread and pending_handoff and state.conversation == thread and not thread.pendingHandoff then
                     thread.pendingHandoff = pending_handoff
                 end
-                if
-                    guide_pointer_sent
-                    and state.session_id == prompt_session_id
-                    and not state.guide_pointer_pending
-                then
+                if guide_pointer_sent and state.session_id == prompt_session_id and not state.guide_pointer_pending then
                     state.guide_pointer_pending = true
                 end
                 add_system("prompt error: " .. H.json_text(err))
@@ -4659,8 +4673,8 @@ local function new_session(on_wipe, on_sessions)
             end
             record_history(links and agents.worker_links(transcript.blocks))
             local stop_reason = type(result) == "table"
-                and type(result.stopReason) == "string"
-                and result.stopReason:lower()
+                    and type(result.stopReason) == "string"
+                    and result.stopReason:lower()
                 or nil
             if err or (stop_reason ~= "cancelled" and stop_reason ~= "canceled") then
                 pcall(require("acp.inbox").wake, {
@@ -5058,7 +5072,11 @@ local function new_session(on_wipe, on_sessions)
                     text = "Switched to " .. thread.label,
                     harness_switch = true,
                 })
-            elseif method == "session/resume" and state.connection.protocol_version == 1 and #state.transcript.blocks == 0 then
+            elseif
+                method == "session/resume"
+                and state.connection.protocol_version == 1
+                and #state.transcript.blocks == 0
+            then
                 add_system "resumed session (agent does not replay history)"
             end
             if worker_links then
@@ -5158,7 +5176,7 @@ local function new_session(on_wipe, on_sessions)
     local function launch_connection(cmd, harness, switching, fail, initialized)
         local spec = config.find_harness(harness, cmd)
         if spec and spec.protocol_version ~= 1 and spec.protocol_version ~= 2 then
-            return fail("protocol_version must be 1 or 2")
+            return fail "protocol_version must be 1 or 2"
         end
         local conn = transport().new_connection(state, M)
         local on_line = transport().make_reader(function(line)
@@ -5241,23 +5259,24 @@ local function new_session(on_wipe, on_sessions)
         end
         conn.subagent_tool_id_path = spec and spec.subagent_tool_id_path
         local info = { name = "nvim-acp", version = "0.1" }
-        local params = spec and spec.protocol_version == 2 and v2.initialize(info, spec.client_meta) or {
-            protocolVersion = 1,
-            clientCapabilities = {
-                _meta = spec and spec.client_meta,
-                elicitation = { form = vim.empty_dict() },
-                session = {
-                    compaction = vim.empty_dict(),
-                    notices = vim.empty_dict(),
-                    promptSuggestions = vim.empty_dict(),
-                    cursors = vim.empty_dict(),
-                    rewind = vim.empty_dict(),
+        local params = spec and spec.protocol_version == 2 and v2.initialize(info, spec.client_meta)
+            or {
+                protocolVersion = 1,
+                clientCapabilities = {
+                    _meta = spec and spec.client_meta,
+                    elicitation = { form = vim.empty_dict() },
+                    session = {
+                        compaction = vim.empty_dict(),
+                        notices = vim.empty_dict(),
+                        promptSuggestions = vim.empty_dict(),
+                        cursors = vim.empty_dict(),
+                        rewind = vim.empty_dict(),
+                    },
+                    subagents = vim.empty_dict(),
+                    plan = vim.empty_dict(),
                 },
-                subagents = vim.empty_dict(),
-                plan = vim.empty_dict(),
-            },
-            clientInfo = info,
-        }
+                clientInfo = info,
+            }
         transport().request(conn, "initialize", params, function(err, result)
             init_settled = true
             if err or type(result) ~= "table" then
@@ -6171,13 +6190,17 @@ local function new_session(on_wipe, on_sessions)
             return start_connection(nil, nil, nil)
         end
 
-        return request_handoff(source, { to = name, same_harness = false }, function(result)
-            start_connection(
-                { text = result.text, path = result.path, from = result.from },
-                result.path,
-                result.block
-            )
-        end)
+        return request_handoff(
+            source,
+            { to = name, same_harness = false },
+            function(result)
+                start_connection(
+                    { text = result.text, path = result.path, from = result.from },
+                    result.path,
+                    result.block
+                )
+            end
+        )
     end
 
     local function begin_release_agent()

@@ -10,7 +10,7 @@ local function check(ok, message)
 end
 
 local function directory(name)
-    check(name and name:match("^[%w_][%w_.-]*$"), "Expected an instance name, e.g. chat-1")
+    check(name and name:match "^[%w_][%w_.-]*$", "Expected an instance name, e.g. chat-1")
     local path = root .. "/" .. name
     local stat = uv.fs_lstat(path)
     check(not stat or stat.type == "directory", "Invalid verification directory: " .. path)
@@ -38,7 +38,7 @@ end
 
 local function rpc(run, expr)
     check(expr, "Expected a Lua expression")
-    if not expr:match("^return%s") then expr = "return " .. expr end
+    if not expr:match "^return%s" then expr = "return " .. expr end
     return request(run .. "/nvim.sock", expr)
 end
 
@@ -46,8 +46,10 @@ local function cleanup(run)
     if not uv.fs_stat(run .. "/.verify-pty") then return end
     if uv.fs_stat(run .. "/terminal.sock") then
         terminal(run, "stop")
-        check(vim.wait(5000, function() return not uv.fs_stat(run .. "/terminal.sock") end, 30),
-            "Terminal did not exit: " .. run)
+        check(
+            vim.wait(5000, function() return not uv.fs_stat(run .. "/terminal.sock") end, 30),
+            "Terminal did not exit: " .. run
+        )
     end
     for _, name in ipairs { "cache", "data", "state", "nvim.sock", "agent.pid" } do
         fn.delete(run .. "/" .. name, "rf")
@@ -56,24 +58,40 @@ local function cleanup(run)
 end
 
 local function launch(run)
-    check(not uv.fs_stat(run .. "/terminal.sock") and not uv.fs_stat(run .. "/nvim.sock"),
-        "Instance already running or stale sockets in " .. run)
-    fn.mkdir(run, "p", 448)
+    check(
+        not uv.fs_stat(run .. "/terminal.sock") and not uv.fs_stat(run .. "/nvim.sock"),
+        "Instance already running or stale sockets in " .. run
+    )
+    fn.mkdir(run, "p", "0700")
     check(uv.fs_mkdir(run .. "/.verify-pty", 448), "Instance reserved, run cleanup first: " .. run)
     for _, name in ipairs { "cache", "data", "state", "scenarios", "evidence" } do
-        fn.mkdir(run .. "/" .. name, "p", 448)
+        fn.mkdir(run .. "/" .. name, "p", "0700")
     end
     fn.writefile({ repo }, run .. "/repo")
     local job = fn.jobstart({
-        vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE",
-        "-c", "luafile " .. fn.fnameescape(scripts .. "/terminal.lua"),
+        vim.v.progpath,
+        "--headless",
+        "-u",
+        "NONE",
+        "-i",
+        "NONE",
+        "-c",
+        "luafile " .. fn.fnameescape(scripts .. "/terminal.lua"),
     }, {
-        detach = true, cwd = repo,
+        detach = true,
+        cwd = repo,
         env = {
-            NVIM = "", NVIM_LISTEN_ADDRESS = "", NVIM_LOG_FILE = run .. "/nvim.log",
-            COTERIE_VERIFY_RUN = run, COTERIE_REPO = repo, COTERIE_MOCK = mock,
-            XDG_STATE_HOME = run .. "/state", XDG_DATA_HOME = run .. "/data", XDG_CACHE_HOME = run .. "/cache",
-            MOCK_ACP_LOG = run .. "/agent.log", MOCK_ACP_SCENARIO_DIR = run .. "/scenarios",
+            NVIM = "",
+            NVIM_LISTEN_ADDRESS = "",
+            NVIM_LOG_FILE = run .. "/nvim.log",
+            COTERIE_VERIFY_RUN = run,
+            COTERIE_REPO = repo,
+            COTERIE_MOCK = mock,
+            XDG_STATE_HOME = run .. "/state",
+            XDG_DATA_HOME = run .. "/data",
+            XDG_CACHE_HOME = run .. "/cache",
+            MOCK_ACP_LOG = run .. "/agent.log",
+            MOCK_ACP_SCENARIO_DIR = run .. "/scenarios",
             MOCK_ACP_PIDFILE = run .. "/agent.pid",
         },
     })
@@ -81,7 +99,7 @@ local function launch(run)
     local ready = vim.wait(10000, function()
         if not uv.fs_stat(run .. "/terminal.sock") or not uv.fs_stat(run .. "/nvim.sock") then return false end
         local ok, result = pcall(rpc, run, 'vim.v.vim_did_enter == 1 and vim.fn.exists(":Coterie") == 2')
-        return ok and result
+        return ok and result == true
     end, 50)
     if not ready then
         local ok, pane = pcall(terminal, run, "pane")
@@ -95,13 +113,28 @@ local function launch(run)
 end
 
 local keys = {
-    Enter = "\r", CR = "\r", Escape = "\27", Esc = "\27", Tab = "\t", Space = " ", BSpace = "\127", BS = "\127",
-    Up = "\27OA", Down = "\27OB", Right = "\27OC", Left = "\27OD", Home = "\27OH", End = "\27OF",
-    Delete = "\27[3~", PageUp = "\27[5~", PageDown = "\27[6~", ["S-Tab"] = "\27[Z",
+    Enter = "\r",
+    CR = "\r",
+    Escape = "\27",
+    Esc = "\27",
+    Tab = "\t",
+    Space = " ",
+    BSpace = "\127",
+    BS = "\127",
+    Up = "\27OA",
+    Down = "\27OB",
+    Right = "\27OC",
+    Left = "\27OD",
+    Home = "\27OH",
+    End = "\27OF",
+    Delete = "\27[3~",
+    PageUp = "\27[5~",
+    PageDown = "\27[6~",
+    ["S-Tab"] = "\27[Z",
 }
 local function key(s)
-    local name = s:match("^<(.+)>$") or s
-    local ctrl = name:match("^C%-([%a@%[\\%]%^_])$")
+    local name = s:match "^<(.+)>$" or s
+    local ctrl = name:match "^C%-([%a@%[\\%]%^_])$"
     if ctrl then return string.char(ctrl:upper():byte() % 32) end
     return keys[name] or s
 end
@@ -111,7 +144,7 @@ local function main()
     if cmd == "stop-all" then
         if not uv.fs_stat(root) then return end
         for name, kind in vim.fs.dir(root) do
-            if kind == "directory" and name:match("^[%w_][%w_.-]*$") then cleanup(directory(name)) end
+            if kind == "directory" and name:match "^[%w_][%w_.-]*$" then cleanup(directory(name)) end
         end
         return
     end
@@ -127,7 +160,7 @@ local function main()
         check(fn.executable(mock) == 1, "Mock is not executable")
         local err = rpc(run, "vim.v.errmsg")
         check(err == "", err)
-        output("ok: terminal, TUI, RPC, :Coterie, acp, mock and v:errmsg")
+        output "ok: terminal, TUI, RPC, :Coterie, acp, mock and v:errmsg"
     elseif cmd == "rpc" then
         local result = rpc(run, arg[3])
         output(type(result) == "table" and vim.inspect(result) or tostring(result))

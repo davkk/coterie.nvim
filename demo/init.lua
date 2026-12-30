@@ -54,7 +54,16 @@ hi("DiffAdd", { fg = "#ffffff", bg = "#1a1a1a" })
 hi("DiffDelete", { fg = "#7a7a7a", bg = "#0a0a0a" })
 hi("DiffChange", { fg = "#d8d8d8", bg = "#141414" })
 hi("DiffText", { fg = "#ffffff", bg = "#2a2a2a", bold = true })
-for _, group in ipairs({ "diffAdded", "diffRemoved", "diffChanged", "diffFile", "diffNewFile", "diffOldFile", "diffIndexLine", "diffLine" }) do
+for _, group in ipairs {
+    "diffAdded",
+    "diffRemoved",
+    "diffChanged",
+    "diffFile",
+    "diffNewFile",
+    "diffOldFile",
+    "diffIndexLine",
+    "diffLine",
+} do
     vim.api.nvim_set_hl(0, group, { fg = "#d8d8d8", bg = "#000000" })
 end
 vim.api.nvim_set_hl(0, "diffAdded", { fg = "#ffffff", bg = "#1a1a1a" })
@@ -96,12 +105,13 @@ end
 local ok, winbar = pcall(require, "acp.winbar")
 if ok then
     local render, activity = winbar.render, winbar.activity
-    winbar.render = function(...)
+    local wb = winbar --[[@as any]]
+    wb.render = function(...)
         local out = render(...)
         style_winbar()
         return out
     end
-    winbar.activity = function(...)
+    wb.activity = function(...)
         local first, second = activity(...)
         style_winbar()
         return first, second

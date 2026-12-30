@@ -1,4 +1,5 @@
 ---@param message any
+---@return string
 local function fail(message)
     io.stderr:write(tostring(message), "\n")
     os.exit(1)
@@ -28,7 +29,7 @@ local function call(tool, args)
         if not queued then finish(queue_err) end
     end)
     if not connected then finish(connect_err) end
-    if not vim.wait(3620000, function() return done end, 10) then finish("Coterie request interrupted") end
+    if not vim.wait(3620000, function() return done end, 10) then finish "Coterie request interrupted" end
     if reason then error(reason, 0) end
     if #chunks == 0 then error("Coterie connection closed without a response", 0) end
     local result = vim.json.decode(table.concat(chunks))

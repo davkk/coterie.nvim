@@ -659,11 +659,11 @@ function M.render_lines(env)
         for line_idx, line in ipairs(lines) do
             local ch, len, rest = fence_token(line)
             if fence_char then
-                if ch == fence_char and len >= fence_len and not rest:find "%S" then
+                if ch == fence_char and len and len >= fence_len and rest and not rest:find "%S" then
                     fence_char, fence_len = nil, 0
                 end
                 chunk[#chunk + 1] = line
-            elseif ch then
+            elseif ch and len then
                 fence_char, fence_len = ch, len
                 chunk[#chunk + 1] = line
             else
