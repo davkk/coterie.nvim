@@ -123,7 +123,7 @@ local function show_help()
             ":Coterie diff [on|off]       toggle or set inline edit diffs",
             "                             both settings affect the current and new ACP buffers",
             ":Coterie cancel-edit         cancel inline edit or clear draft",
-            ":'<,'>Coterie reply          quote selected text in the draft",
+            ":'<,'>Coterie reply          quote selected text in a chat draft",
             ":Coterie rewind              rewind to the user message under cursor",
             ":Coterie question cancel     cancel the active agent question",
             ":Coterie question decline    decline the active agent question",
@@ -137,8 +137,8 @@ local function run(args)
     local acp = require "acp"
     local trimmed = vim.trim(args.args)
     if trimmed == "reply" then
-        if args.range == 0 or not vim.b.acp_session then
-            return vim.notify("ACP: select transcript text and run :Coterie reply", vim.log.levels.WARN)
+        if args.range == 0 then
+            return vim.notify("ACP: select text and run :Coterie reply", vim.log.levels.WARN)
         end
         return acp.reply(args.line1, args.line2)
     end
@@ -222,6 +222,8 @@ local function run(args)
 end
 
 vim.api.nvim_create_user_command("Coterie", run, { nargs = "*", range = true, complete = complete })
+
+vim.keymap.set("x", "<Plug>(acp-reply)", ":Coterie reply<CR>", { silent = true, desc = "Quote selection in chat" })
 
 local function configure_treesitter_context()
     local ok, tsc = pcall(require, "treesitter-context")

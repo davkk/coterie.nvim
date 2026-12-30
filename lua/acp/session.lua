@@ -6132,28 +6132,25 @@ local function new_session(on_wipe, on_sessions)
         return M.focus(true)
     end
 
-    function M.reply(first, last)
+    function M.quote(lines, transcript_end)
         local buf = state.buf
-        if not buf or closed or state.read_only or state.rewind_pending or vim.api.nvim_get_current_buf() ~= buf then
+        if closed or not buf or not vim.api.nvim_buf_is_loaded(buf) or state.read_only or state.rewind_pending then
             return
         end
         if state.inline_edit then
             return vim.notify("ACP: finish the current edit first (C-c or :Coterie cancel-edit)", vim.log.levels.WARN)
         end
-        if last > draft_range(buf) then return vim.notify("ACP: select text above the draft", vim.log.levels.WARN) end
-        local from, to = vim.fn.getpos "'<", vim.fn.getpos "'>"
-        local lines
-        if from[2] == first and to[2] == last then
-            lines = vim.fn.getregion(from, to, { type = vim.fn.visualmode() })
-        else
-            lines = vim.api.nvim_buf_get_lines(buf, first - 1, last, true)
+        if transcript_end and transcript_end > draft_range(buf) then
+            return vim.notify("ACP: select text above the draft", vim.log.levels.WARN)
         end
-        if not table.concat(lines):match "%S" then return end
         for i, line in ipairs(lines) do
             lines[i] = line == "" and ">" or "> " .. line
         end
         vim.list_extend(lines, { "", "" })
 
+        if vim.api.nvim_get_current_buf() ~= buf and not M.focus(true) then
+            return vim.notify("Coterie: could not focus the target chat", vim.log.levels.WARN)
+        end
         focus_prompt(false)
         local row = vim.fn.line "."
         local empty = vim.api.nvim_get_current_line() == ""

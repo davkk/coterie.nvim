@@ -370,13 +370,16 @@ for _, method in ipairs {
     "rewind_at_cursor",
     "cancel_edit",
     "focus_draft",
-    "reply",
     "prev_user",
     "next_user",
     "prev_tool",
     "next_tool",
 } do
     M[method] = function(...) return selected()[method](...) end
+end
+
+function M.reply(first, finish)
+    return require("acp.reply").reply(sessions, session_at(vim.api.nvim_get_current_buf()), first, finish)
 end
 
 function M.cancel_question()

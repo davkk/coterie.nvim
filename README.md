@@ -26,6 +26,14 @@ The conversation is ordinary text, and Neovim is the interface:
 - Long work stays readable. Tool activity folds away until you need the detail. The buffer keeps the agent status in view, so you can tell at a glance whether the agent works, waits, or needs an answer.
 - A pasted screenshot becomes an attachment in the draft. The image joins the conversation in the same motion that pastes text.
 
+## Reply from another buffer
+
+Select text in a file, terminal, diff or other buffer and run `:C reply`. The selection goes into the visible chat draft in this tab. Choose a chat when several are visible or all are hidden. File selections include their path and line range. Add your question or paste an image and send as usual with `:w`. To use one visual shortcut across buffers, map it in your config.
+
+```lua
+vim.keymap.set("x", "<leader>r", "<Plug>(acp-reply)")
+```
+
 ## Code Mode
 
 An agent can run Lua in a separate Neovim process to coordinate workers and filter their replies. Ask in chat as usual. For example, “Compare the two workers’ findings and tell me where they disagree.”
