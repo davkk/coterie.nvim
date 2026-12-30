@@ -468,9 +468,7 @@ local function decorate_rows(buf, lines, snapshot)
             local spec = SIGNS[item.status] or SIGNS.idle
             api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
                 end_col = #item.uri,
-                conceal = "",
-                virt_text = { { history.short_id(item.session_id) or "(pending)", "CoterieInboxUri" } },
-                virt_text_pos = "inline",
+                hl_group = "CoterieInboxUri",
                 sign_text = spec.text,
                 sign_hl_group = spec.hl,
                 priority = 10,
@@ -510,8 +508,6 @@ local function setup_window(win, close_settled)
         vim.wo[0][0].linebreak = true
         vim.wo[0][0].breakindent = true
         vim.wo[0][0].signcolumn = "yes:1"
-        vim.wo[0][0].conceallevel = 2
-        vim.wo[0][0].concealcursor = "nvic"
         vim.wo[0][0].foldmethod = "expr"
         vim.wo[0][0].foldexpr = FOLDEXPR
         vim.wo[0][0].foldtext = "v:lua.require'acp.inbox'._foldtext()"
@@ -722,10 +718,6 @@ function M.read(buf)
     end)
 
     render(buf, { initial = true })
-    vim.keymap.set("n", "<CR>", function()
-        local uri = api.nvim_get_current_line():match "^acp://%S+"
-        if uri and snapshots[buf].by_uri[uri] then vim.cmd.edit(uri) end
-    end, { buffer = buf, desc = "Open inbox thread" })
 
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
         setup_window(win, true)
