@@ -12,10 +12,14 @@ Usage:
 
 import argparse
 import json
+import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 _agent_name = "Agent A"
 _model = "fast"
@@ -75,7 +79,7 @@ def config_options():
     ]
 
 
-def stream_text(session_id, text, delay_ms=28, chunk_size=12):
+def stream_text(session_id, text, delay_ms=20, chunk_size=14):
     """Send agent text in small chunks so the transcript visibly streams."""
     pos = 0
     while pos < len(text):
@@ -158,7 +162,7 @@ def scenario_retry(session_id, prompt_text):
         "read",
         "read lua/http.lua",
         {"path": "lua/http.lua"},
-        360,
+        280,
         result=(
             "local M = {}\n\n"
             "function M.request(opts)\n"
@@ -173,7 +177,7 @@ def scenario_retry(session_id, prompt_text):
         "edit",
         "edit lua/http.lua",
         {"path": "lua/http.lua"},
-        320,
+        260,
         diff={
             "path": "lua/http.lua",
             "old": "local function request(opts)\n  return do_request(opts)\nend",
@@ -192,7 +196,7 @@ def scenario_retry(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        900,
+        700,
         result="42 passed in 0.84s",
     )
     stream_text(
@@ -216,7 +220,7 @@ def scenario_tests(session_id, prompt_text):
         "read",
         "read tests/http_spec.lua",
         {"path": "tests/http_spec.lua"},
-        380,
+        300,
         result='describe("request", function()\n  it("retries transient errors", function()\n    ...\n  end)\nend)',
     )
     req_id, ev, box = send_client_request(
@@ -249,7 +253,7 @@ def scenario_tests(session_id, prompt_text):
         "edit",
         "edit tests/http_spec.lua",
         {"path": "tests/http_spec.lua"},
-        360,
+        280,
         diff={
             "path": "tests/http_spec.lua",
             "old": 'it("retries transient errors", function()\n  assert.equals(3, run_with_retry())\nend)',
@@ -267,7 +271,7 @@ def scenario_tests(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        6500,
+        5200,
         result="45 passed in 0.91s",
     )
     stream_text(
@@ -284,7 +288,7 @@ def scenario_changelog(session_id, prompt_text):
         "edit",
         "edit CHANGELOG.md",
         {"path": "CHANGELOG.md"},
-        420,
+        320,
         diff={
             "path": "CHANGELOG.md",
             "old": "## Unreleased\n\n",
@@ -316,7 +320,7 @@ def scenario_handoff(session_id, prompt_text):
         "- `CHANGELOG.md` has an entry under Unreleased with the default of 4 attempts.\n\n"
         "## Next\n"
         "Summarize the changes for the user.",
-        delay_ms=22,
+        delay_ms=18,
         chunk_size=16,
     )
 
@@ -335,10 +339,108 @@ def scenario_summary(session_id, prompt_text):
     )
 
 
+def scenario_doc(session_id, prompt_text):
+    stream_text(
+        session_id,
+        "Documented `M.request`:\n\n"
+        "- retries `429` and `5xx` with exponential backoff and jitter\n"
+        "- accepts `opts.retry.attempts` (default **4**)",
+    )
+
+
+def call_client(script):
+    client = os.environ.get("COTERIE_CLIENT") or str(
+        Path(__file__).resolve().parent.parent / "scripts" / "coterie.lua"
+    )
+    nvim = shutil.which("nvim") or "nvim"
+    proc = subprocess.run(
+        [nvim, "-l", client],
+        input=script,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        env=os.environ.copy(),
+    )
+    output = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not output:
+        output = (proc.stderr or output or "no response").strip()
+    return output
+
+
+def scenario_parallel(session_id, prompt_text):
+    script = (
+        'local baseline = launch_agent { name = "baseline", harness = "agent-b", '
+        'prompt = "Review the retry helper and list one risk." }\n'
+        'local candidate = launch_agent { name = "candidate", harness = "agent-b", '
+        'prompt = "Propose a stronger test for the retry helper." }\n'
+        "return { baseline = baseline, candidate = candidate }\n"
+    )
+    command = "nvim -l \"$COTERIE_CLIENT\" <<'LUA'\n" + script + "LUA"
+    send_update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "code-mode-workers",
+            "kind": "execute",
+            "title": "run Lua: launch background workers",
+            "rawInput": {"command": command},
+            "status": "in_progress",
+        },
+    )
+    pause(300)
+    output = call_client(script)
+    send_update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "code-mode-workers",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": output}}],
+        },
+    )
+    stream_text(
+        session_id,
+        "Started two background workers.\n\n"
+        "- `baseline` is reviewing the retry helper\n"
+        "- `candidate` is drafting a stronger test\n\n"
+        "Put the cursor on a link and press `gf` to read its transcript.",
+    )
+
+
+def scenario_review(session_id, prompt_text):
+    stream_text(
+        session_id,
+        "Reviewed `retry(fn, opts)`.\n\n"
+        "- Cap total backoff so a high `attempts` value cannot stall a request\n"
+        "- Apply jitter per attempt, not once for the whole retry loop",
+    )
+
+
+def scenario_testidea(session_id, prompt_text):
+    stream_text(
+        session_id,
+        "Stronger test for `tests/http_spec.lua`:\n\n"
+        "```lua\n"
+        "it('stops after 4 attempts', function()\n"
+        "  assert.equals(4, calls)\n"
+        "  assert.is_true(saw_error)\n"
+        "end)\n"
+        "```",
+    )
+
+
 def run_turn(req_id, session_id, prompt_text, cursor_id):
     lower = prompt_text.lower()
     if "write a handoff document" in lower:
         scenario_handoff(session_id, prompt_text)
+    elif "launch two workers" in lower or "parallel" in lower:
+        scenario_parallel(session_id, prompt_text)
+    elif "review the retry helper" in lower:
+        scenario_review(session_id, prompt_text)
+    elif "stronger test for the retry helper" in lower:
+        scenario_testidea(session_id, prompt_text)
+    elif "document this" in lower:
+        scenario_doc(session_id, prompt_text)
     elif "tests for the retry helper" in lower:
         scenario_tests(session_id, prompt_text)
     elif "summarize" in lower or "summary" in lower:
