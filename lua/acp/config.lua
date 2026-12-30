@@ -1,13 +1,23 @@
 local M = {}
 
 ---@alias Coterie.Verbosity "low" | "medium" | "high"
+---@class Coterie.RewindGroup
+---@field prompts integer[] Indices in ctx.prompts sent in one prompt request.
+---@field parts string[] Text content parts sent in order.
+
+---@class Coterie.RewindMessage
+---@field id string
+---@field text? string
+
 ---@class Coterie.RewindContext
 ---@field cmd string[]
 ---@field cwd string
 ---@field harness? string
 ---@field session_id string
 ---@field prompts string[]
+---@field groups Coterie.RewindGroup[]
 ---@field ordinal integer
+---@field match_history fun(messages: Coterie.RewindMessage[], join?: string): string?, string?
 ---@alias Coterie.RewindHook fun(ctx: Coterie.RewindContext, done: fun(err?: string))
 ---@alias Coterie.HarnessConfig
 --- | string

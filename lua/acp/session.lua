@@ -4675,6 +4675,7 @@ local function new_session(on_wipe, on_sessions)
         state.transcript.tools = {}
         set_activity "thinking"
         emit_turn_config_separators()
+        local prompt_blocks = {}
         for i, item in ipairs(items) do
             if type(item) == "table" then
                 item.delivered, item.reply, item.reply_revision = true, reply, 0
@@ -4684,6 +4685,7 @@ local function new_session(on_wipe, on_sessions)
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
             if i == 1 then state.transcript.turn_prompt = block end
             table.insert(state.transcript.blocks, block)
+            prompt_blocks[i] = block
         end
         local thread = state.conversation
         local pending_handoff = thread and thread.pendingHandoff
@@ -4715,6 +4717,16 @@ local function new_session(on_wipe, on_sessions)
             state.guide_pointer_pending = false
             guide_pointer_sent = true
             table.insert(prompt, 1, { type = "text", text = session_context_text() })
+        end
+        local parts = {}
+        for _, part in ipairs(prompt) do
+            if type(part) == "table" and part.type == "text" and type(part.text) == "string" then
+                parts[#parts + 1] = part.text
+            end
+        end
+        local group = { parts = parts }
+        for _, block in ipairs(prompt_blocks) do
+            block.prompt_group = group
         end
         M.schedule_render()
         request("session/prompt", {
@@ -4938,13 +4950,23 @@ local function new_session(on_wipe, on_sessions)
         if H.system_notification(target) or not vim.list_contains(state.transcript.blocks, target) then return end
         local cursor_id = target.rewind_cursor
         local hook = not cursor_id and rewind_hook() or nil
-        local prompts, ordinal
+        local prompts, groups, ordinal
         if not cursor_id then
-            prompts, ordinal = {}, nil
+            prompts, groups, ordinal = {}, {}, nil
+            local by_marker = {}
             for _, block in ipairs(state.transcript.blocks) do
                 if block.kind == "user" and not H.system_notification(block) then
-                    prompts[#prompts + 1] = block.text
-                    if block == target then ordinal = #prompts end
+                    local index = #prompts + 1
+                    prompts[index] = block.text
+                    if block == target then ordinal = index end
+                    local marker = block.prompt_group
+                    local group = marker and by_marker[marker] or nil
+                    if not group then
+                        group = { prompts = {}, parts = marker and marker.parts or { block.text or "" } }
+                        if marker then by_marker[marker] = group end
+                        groups[#groups + 1] = group
+                    end
+                    group.prompts[#group.prompts + 1] = index
                 end
             end
             if not ordinal then return end
@@ -5007,14 +5029,17 @@ local function new_session(on_wipe, on_sessions)
                 if err and err ~= "" then return finish(tostring(err)) end
                 apply_result()
             end
-            local ok, err = pcall(hook, {
+            local ctx = {
                 cmd = state.cmd,
                 cwd = state.cwd,
                 harness = state.harness,
                 session_id = state.session_id,
                 prompts = prompts,
+                groups = groups,
                 ordinal = ordinal,
-            }, on_done)
+            }
+            ctx.match_history = function(messages, join) return rewind.match_history(ctx, messages, join) end
+            local ok, err = pcall(hook, ctx, on_done)
             if not ok then on_done(tostring(err)) end
         end
     end

@@ -58,4 +58,33 @@ function M.truncate(transcript, target)
     return true
 end
 
+---Match stored user messages against the prompts sent in each request.
+---@param ctx Coterie.RewindContext
+---@param messages Coterie.RewindMessage[]
+---@param join? string
+---@return string? boundary, string? err
+function M.match_history(ctx, messages, join)
+    join = join or "\n"
+    local groups = ctx.groups or {}
+    local mismatch = "agent history no longer matches this transcript"
+    if #messages ~= #groups then return nil, mismatch end
+    local boundary
+    for index, message in ipairs(messages) do
+        if type(message) ~= "table" or type(message.id) ~= "string" or message.id == "" then return nil, mismatch end
+        local text = message.text
+        if text == nil or text == vim.NIL then text = "" end
+        if type(text) ~= "string" then return nil, mismatch end
+        local group = groups[index]
+        if table.concat(group.parts, join) ~= text then return nil, mismatch end
+        if ctx.ordinal and vim.list_contains(group.prompts, ctx.ordinal) then
+            if ctx.ordinal ~= group.prompts[1] then
+                return nil, "cannot rewind a prompt the agent combined with an earlier one"
+            end
+            boundary = message.id
+        end
+    end
+    if not boundary then return nil, mismatch end
+    return boundary
+end
+
 return M
