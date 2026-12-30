@@ -41,6 +41,31 @@ end
 
 local function normalize_cwd(path) return config.normalize_cwd(path) end
 local function harness_command(name) return config.harness_command(name) end
+
+local function is_reserved_env(name)
+    return name == "NVIM" or name == "NVIM_LISTEN_ADDRESS" or vim.startswith(name, "COTERIE_")
+end
+
+local function apply_harness_env(env, spec)
+    local harness_env = spec and spec.env
+    if not harness_env then return false, false end
+    local guide = env.COTERIE_GUIDE or vim.api.nvim_get_runtime_file("docs/guide.md", false)[1]
+    local escaped = guide and vim.json.encode(guide):sub(2, -2)
+    local applied, unresolved = false, false
+    for name, value in pairs(harness_env) do
+        if not is_reserved_env(name) then
+            applied = true
+            if escaped then
+                -- {guide} expands to JSON-string content without surrounding quotes.
+                env[name] = value:gsub("{guide}", function() return escaped end)
+            else
+                if value:find("{guide}", 1, true) then unresolved = true end
+                env[name] = value
+            end
+        end
+    end
+    return applied, unresolved
+end
 local function fallback_main_window() return buffer_view().fallback_main_window() end
 local function rightmost_normal_window(tab) return buffer_view().rightmost_normal_window(tab) end
 
@@ -4500,6 +4525,17 @@ local function new_session(on_wipe, on_sessions)
         return state.rewind_pending ~= nil
     end
 
+    local function session_context_text()
+        local parts = { bridge().help }
+        if state.name then parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "." end
+        if state.parent_address then
+            parts[#parts + 1] = "Your caller address is "
+                .. tostring(state.parent_address)
+                .. ". Reply with send_agent { name = ..., message = ... }."
+        end
+        return table.concat(parts, " ")
+    end
+
     flush_prompts = function()
         if state.status ~= "ready" or state.prompt_in_flight or state.steer_inflight then return end
         if elicitation().summary(state).pending > 0 then return end
@@ -4564,6 +4600,13 @@ local function new_session(on_wipe, on_sessions)
         if pending_handoff then
             table.insert(prompt, 1, { type = "text", text = handoff.context_text(pending_handoff) })
         end
+        local guide_pointer_sent = false
+        local prompt_session_id = state.session_id
+        if state.guide_pointer_pending then
+            state.guide_pointer_pending = false
+            guide_pointer_sent = true
+            table.insert(prompt, 1, { type = "text", text = session_context_text() })
+        end
         M.schedule_render()
         request("session/prompt", {
             sessionId = state.session_id,
@@ -4586,6 +4629,13 @@ local function new_session(on_wipe, on_sessions)
             if err then
                 if thread and pending_handoff and state.conversation == thread and not thread.pendingHandoff then
                     thread.pendingHandoff = pending_handoff
+                end
+                if
+                    guide_pointer_sent
+                    and state.session_id == prompt_session_id
+                    and not state.guide_pointer_pending
+                then
+                    state.guide_pointer_pending = true
                 end
                 add_system("prompt error: " .. H.json_text(err))
             elseif result and result.stopReason and result.stopReason ~= "end_turn" then
@@ -4624,23 +4674,17 @@ local function new_session(on_wipe, on_sessions)
         end)
     end
 
-    local function session_system_prompt(agent_caps)
+    local function supports_system_prompt(agent_caps)
         agent_caps = agent_caps or state.agent_capabilities or {}
         local session_caps = type(agent_caps.sessionCapabilities) == "table" and agent_caps.sessionCapabilities or {}
-        if session_caps.systemPrompt == nil or session_caps.systemPrompt == vim.NIL then return nil end
-        local parts = {
-            "Manage Coterie threads and workers with Lua tools. See the nvim-agent skill if available.",
-            bridge().help,
-        }
-        if state.name then parts[#parts + 1] = "Your agent name is " .. tostring(state.name) .. "." end
-        if state.parent_address then
-            parts[#parts + 1] = "Your caller address is "
-                .. tostring(state.parent_address)
-                .. ". Reply with send_agent { name = ..., message = ... }."
-        end
+        return session_caps.systemPrompt ~= nil and session_caps.systemPrompt ~= vim.NIL
+    end
+
+    local function session_system_prompt(agent_caps)
+        if not supports_system_prompt(agent_caps) then return nil end
         return {
             mode = "append",
-            content = { { type = "text", text = table.concat(parts, " ") } },
+            content = { { type = "text", text = session_context_text() } },
         }
     end
 
@@ -4978,6 +5022,7 @@ local function new_session(on_wipe, on_sessions)
         reset_editor()
         state.parent_address = type(target) == "table" and target.parentAddress or nil
         state.parent_token = nil
+        state.guide_pointer_pending = false
         transcript_snapshot_name = type(target) == "table" and type(target.transcript) == "string" and target.transcript
             or nil
         state.session_id = id
@@ -5140,6 +5185,24 @@ local function new_session(on_wipe, on_sessions)
         local init_settled = false
         local ready, env, revoke = pcall(bridge().job_env, state.token)
         if not ready then return fail("could not start Coterie bridge: " .. tostring(env)) end
+        local applied_env, unresolved_guide = apply_harness_env(env, spec)
+        local wants_guide_env = spec ~= nil and spec.guide_via_env == true
+        conn.guide_via_env = wants_guide_env and applied_env and not unresolved_guide
+        local name = tostring(spec and spec.name or harness or "harness")
+        if unresolved_guide then
+            local suffix = wants_guide_env and "; sending the first-prompt guide pointer" or ""
+            vim.notify(
+                "ACP: cannot resolve docs/guide.md; leaving {guide} unchanged in harness environment" .. suffix,
+                vim.log.levels.WARN
+            )
+        elseif wants_guide_env and not applied_env then
+            vim.notify(
+                "ACP: guide_via_env is set for "
+                    .. name
+                    .. " but no harness env was applied; sending the first-prompt guide pointer",
+                vim.log.levels.WARN
+            )
+        end
         local ok, job = pcall(vim.fn.jobstart, cmd, {
             cwd = state.cwd,
             env = env,
@@ -5213,15 +5276,19 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function create_remote_session(conn, caps, servers, callback)
+        local system_prompt = session_system_prompt(caps)
         transport().request(conn, "session/new", {
             cwd = state.cwd,
             mcpServers = servers or {},
-            systemPrompt = session_system_prompt(caps),
+            systemPrompt = system_prompt,
         }, function(err, result)
             if
                 not err and (type(result) ~= "table" or type(result.sessionId) ~= "string" or result.sessionId == "")
             then
                 err = "agent returned no session ID"
+            end
+            if not err then
+                state.guide_pointer_pending = system_prompt == nil and not (conn and conn.guide_via_env == true)
             end
             callback(err, result)
         end)
@@ -5277,6 +5344,7 @@ local function new_session(on_wipe, on_sessions)
         state.exit_failed = nil
         set_cwd(opts.cwd)
         state.session_id = nil
+        state.guide_pointer_pending = false
         state.session_title = nil
         state.agent_info = nil
         state.agent_capabilities = nil

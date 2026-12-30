@@ -252,9 +252,6 @@ local function spawn_worker(name, harness, opts)
     end
     local prompt = opts.prompt
     if type(prompt) == "string" and prompt ~= "" then
-        if type(opts.caller_address) == "string" and opts.caller_address ~= "" then
-            prompt = ("[from %s]\n%s"):format(opts.caller_address, prompt)
-        end
         controller.ask(prompt)
     end
     return controller
@@ -804,8 +801,8 @@ local function ask_agent_reply(respond, caller_session, caller_info, ask, timeou
     return wait_result(respond, timeout, predicate, on_done)
 end
 
----@param name Coterie.Tool
----@param args Coterie.ToolArgs
+---@param name string
+---@param args table<string, any>
 ---@param ctx Coterie.ToolContext?
 ---@param respond fun(result: Coterie.ToolResult)
 ---@return Coterie.ToolResult? result
@@ -822,7 +819,7 @@ function M.agent_tool(name, args, ctx, respond)
             end
         end
     end
-    if name == "launch_agent_ui" then
+    if name == "launch_agent" then
         local wname = args.name
         local harness = args.harness
         local worker_uri

@@ -17,6 +17,7 @@ function M.new_connection(state, controller)
     ---@field questions? table<string, table>
     ---@field harness? string
     ---@field subagent_tool_id_path? string[]
+    ---@field guide_via_env? boolean
     local conn = {
         protocol_version = 1,
         owner_state = state,

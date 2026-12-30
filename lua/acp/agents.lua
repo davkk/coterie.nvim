@@ -71,12 +71,12 @@ local function launch_command(block)
         command = table.concat(vim.tbl_map(tostring, command), " ")
     end
     if type(command) ~= "string" then command = block.title end
-    if type(command) ~= "string" or not command:find("launch_agent_ui", 1, true) then return end
+    if type(command) ~= "string" or not command:find("launch_agent", 1, true) then return end
     command = command:gsub("\\(['\"])", "%1")
     if
-        command == "launch_agent_ui"
-        or command:find("%f[%w_]launch_agent_ui%s*[({]")
-        or command:find("['\"]launch_agent_ui['\"]%s*,")
+        command == "launch_agent"
+        or command:find("%f[%w_]launch_agent%s*[({]")
+        or command:find("['\"]launch_agent['\"]%s*,")
     then
         return command
     end

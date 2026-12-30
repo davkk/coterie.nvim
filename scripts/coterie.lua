@@ -4,54 +4,6 @@ local function fail(message)
     os.exit(1)
 end
 
-local HELP = [[
-Run Lua against Coterie in an isolated Neovim process:
-  nvim -l "$COTERIE_CLIENT" 'list_agents()'
-  nvim -l "$COTERIE_CLIENT" <<'LUA'
-  ...
-  LUA
-
-Each tool is a Lua function that returns a string (or raises an error):
-  list_harnesses()
-    Configured harnesses, install status, and known model/effort choices.
-  list_agents()
-    Live sessions, addresses, and status; your session is marked (you).
-  launch_agent_ui { name, harness, prompt?, cwd?, model?, effort? }
-    Start a hidden worker and return its acp:// buffer URI.
-    Names match [A-Za-z0-9_.-]+. Pass a Git worktree path as cwd for isolated edits.
-    Model and effort use fuzzy matching.
-  set_agent_model { name, model }
-    Request a model change on a live session (works during an active turn).
-  send_agent { name, message }
-    Send, steer into an active turn, or queue a message and return immediately.
-  ask_agent { name, message, timeout_seconds? }
-  ask_agent { name, request_id, timeout_seconds? }
-    Send a message and wait for the reply (default 600s, max 3600s).
-    A timeout or incoming peer message pauses the wait without stopping the worker;
-    resume with request_id (omit message) instead of resending.
-  wait_agent { names?, any?, timeout_seconds? }
-    Wait for named workers (or all other named workers if names is omitted) to become
-    idle (default 600s, max 3600s). Set any = true to return on the first idle worker.
-    A timeout ends only the wait; workers keep running.
-  read_agent { name, all? }
-    Read the latest reply, or the full transcript when all = true.
-    Works on live sessions and archived root threads (acp://... URIs with snapshots).
-    Unsent drafts stay private.
-  stop_agent { name }
-    Stop a running worker and close its buffer.
-
-Notes:
-  - Address sessions by worker name, acp:// URI, session ID, or token.
-  - Peer messages arrive prefixed with [from <address>] and print on stderr under
-    "Incoming messages:" when delivered alongside a tool call.
-  - Filter, search, or compare large transcripts in Lua before printing.
-]]
-
-if arg[1] == "--help" or arg[1] == "-h" then
-    io.write(HELP)
-    return
-end
-
 local address = vim.env.COTERIE_PIPE or fail "COTERIE_PIPE is not set"
 local key = vim.env.COTERIE_KEY or fail "COTERIE_KEY is not set"
 
@@ -88,23 +40,35 @@ local function call(tool, args)
     return result.value
 end
 
-local env = setmetatable({}, { __index = _G })
+local env = setmetatable({}, {
+    __index = function(_, key) return _G[key] end,
+})
 
----@type Coterie.Tool[]
-local tools = {
-    "list_agents",
-    "list_harnesses",
-    "launch_agent_ui",
-    "set_agent_model",
-    "send_agent",
-    "ask_agent",
-    "wait_agent",
-    "read_agent",
-    "stop_agent",
-}
+local script_path = debug.getinfo(1, "S").source:sub(2)
+local root = vim.fs.dirname(vim.fs.dirname(script_path))
+local tools = dofile(root .. "/lua/acp/tools.lua")
 
-for _, tool in ipairs(tools) do
-    env[tool] = function(args) return call(tool, args) end
+local function read_guide()
+    local path = vim.env.COTERIE_GUIDE or (root .. "/docs/guide.md")
+    local file, read_err = io.open(path, "r")
+    if not file then error("Cannot read Coterie guide at " .. path .. ": " .. tostring(read_err)) end
+    local text = file:read "*a"
+    file:close()
+    return text
+end
+
+for _, spec in ipairs(tools.specs) do
+    local tool = {
+        description = spec.description,
+        args = spec.args,
+    }
+    setmetatable(tool, {
+        __call = function(_, args)
+            if spec.local_only then return read_guide() end
+            return call(spec.name, args)
+        end,
+    })
+    env[spec.name] = tool
 end
 
 local source = arg[1] or io.read "*a"
