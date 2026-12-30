@@ -85,10 +85,7 @@ local TRANSITIONS = {
         state.turn = "idle"
         state.editor = "composer"
     end,
-    attach_ok = function(state)
-        state.conn = "ready"
-        state.turn = "idle"
-    end,
+    attach_ok = function(state) state.conn = "ready" end,
     session_created = function(state)
         state.conn = "configuring"
         state.turn = "idle"

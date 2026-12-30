@@ -12,11 +12,12 @@ local M = {}
 ---@alias Coterie.HarnessConfig
 --- | string
 --- | string[]
---- | { cmd: string|string[], client_meta?: table, subagent_tool_id_path?: string[], rewind?: Coterie.RewindHook }
+--- | { cmd: string|string[], protocol_version?: 1|2, client_meta?: table, subagent_tool_id_path?: string[], rewind?: Coterie.RewindHook }
 
 ---@class Coterie.Harness
 ---@field name string
 ---@field cmd string[]
+---@field protocol_version 1|2
 ---@field client_meta? table
 ---@field subagent_tool_id_path? string[]
 ---@field rewind? Coterie.RewindHook
@@ -101,6 +102,7 @@ function M.configured_harnesses()
                 list[#list + 1] = {
                     name = name,
                     cmd = cmd,
+                    protocol_version = spec.protocol_version or 1,
                     client_meta = type(spec.client_meta) == "table" and spec.client_meta or nil,
                     subagent_tool_id_path = type(tool_id_path) == "table" and tool_id_path or nil,
                     rewind = type(spec.rewind) == "function" and spec.rewind or nil,

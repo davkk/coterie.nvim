@@ -7,6 +7,8 @@ local M = {}
 ---@return Coterie.Connection
 function M.new_connection(state, controller)
     ---@class Coterie.Connection
+    ---@field protocol_version 1|2
+    ---@field prompt? table
     ---@field job? integer
     ---@field owner_state Coterie.State
     ---@field root_controller Coterie.Session
@@ -16,6 +18,7 @@ function M.new_connection(state, controller)
     ---@field harness? string
     ---@field subagent_tool_id_path? string[]
     local conn = {
+        protocol_version = 1,
         owner_state = state,
         root_controller = controller,
         next_id = 0,

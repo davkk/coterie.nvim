@@ -11,8 +11,11 @@ Name your agents in `vim.g.coterie`. Each entry names a harness and gives the co
 ```lua
 vim.g.coterie = {
     myagent = { "my-agent", "acp" },
+    another = { cmd = { "another-agent", "acp" }, protocol_version = 2 },
 }
 ```
+
+Coterie uses ACP v1 by default. Set `protocol_version = 2` for each harness that supports v2. The setting takes effect when the agent process starts. Rewind is available on prompts the agent marks as rewindable. Edit one and use `:w` to replace that turn and everything after it.
 
 ## Features
 

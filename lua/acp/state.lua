@@ -60,6 +60,7 @@ end
 ---@field blocks table[]
 ---@field cursors table<string, table>
 ---@field tools table<string, table>
+---@field terminals table<string, string[]>
 ---@field plans table<string, table>
 ---@field session_messages table<string, table>
 ---@field compactions table<string, table>
@@ -78,6 +79,7 @@ function M.reset_transcript(state, blocks)
         blocks = blocks or {},
         cursors = {},
         tools = {},
+        terminals = {},
         plans = {},
         session_messages = {},
         compactions = {},

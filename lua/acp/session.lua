@@ -1,5 +1,6 @@
 local clipboard_image = require("acp_clipboard").read
 local rewind = require "acp_rewind"
+local v2 = require "acp.v2"
 local agents = require "acp.agents"
 local config = require "acp.config"
 local history = require "acp.history"
@@ -955,7 +956,14 @@ local function new_session(on_wipe, on_sessions)
 
     local function transport_job() return transport().job(state) end
 
-    local function request(method, params, on_result) return transport().request(state, method, params, on_result) end
+    local function request(method, params, on_result)
+        if state.connection and state.connection.protocol_version == 2 then
+            if method == "session/prompt" then return v2.prompt(state, params, on_result, handle_update) end
+            if method == "session/set_config_option" and not params.type then params.type = "id" end
+            if method == "session/resume" then params.replayFrom = { type = "start" } end
+        end
+        return transport().request(state, method, params, on_result)
+    end
 
     local function notify(method, params) return transport().notify(state, method, params) end
 
@@ -1294,9 +1302,9 @@ local function new_session(on_wipe, on_sessions)
             end
             if not detail then
                 for _, item in ipairs(type(block.content) == "table" and block.content or {}) do
-                    if type(item) == "table" and item.type == "diff" and type(item.path) == "string" then
-                        detail = item.path
-                        break
+                    if type(item) == "table" and item.type == "diff" then
+                        detail = item.path or vim.tbl_get(item, "changes", 1, "path")
+                        if type(detail) == "string" then break end
                     end
                 end
             end
@@ -1352,6 +1360,19 @@ local function new_session(on_wipe, on_sessions)
     local function tool_diff(content)
         if type(content) ~= "table" or content.type ~= "diff" then return nil end
         if diff_cache[content] ~= nil then return diff_cache[content] or nil end
+        if type(content.patch) == "table" and type(content.patch.text) == "string" then
+            local text = content.patch.text
+            local entry = { patch = text:gsub("\n*$", "") .. "\n", plus = 0, minus = 0 }
+            local in_hunk = false
+            for line in text:gmatch "[^\n]+" do
+                if line:match "^diff " then in_hunk = false end
+                if line:match "^@@" then in_hunk = true end
+                if in_hunk and line:sub(1, 1) == "+" then entry.plus = entry.plus + 1 end
+                if in_hunk and line:sub(1, 1) == "-" then entry.minus = entry.minus + 1 end
+            end
+            diff_cache[content] = entry
+            return entry
+        end
         local path, new = content.path, content.newText
         local added = content.oldText == nil or content.oldText == vim.NIL
         local old = added and "" or content.oldText
@@ -1747,6 +1768,22 @@ local function new_session(on_wipe, on_sessions)
             return
         end
         local kind = update.sessionUpdate
+        if state.connection and state.connection.protocol_version == 2 then
+            if v2.consume(state, params) then return end
+            if kind == "state_update" then
+                if state.read_only then
+                    M.apply_subagent_update { state = update }
+                elseif update.state == "running" or update.state == "requires_action" then
+                    machine().dispatch(state, "prompt_start")
+                    set_activity "working"
+                elseif update.state == "idle" and state.prompt_in_flight then
+                    machine().dispatch(state, "prompt_done")
+                    set_activity(nil)
+                    flush_prompts()
+                end
+                return
+            end
+        end
         if state.handoff and params.sessionId == state.session_id then
             if kind == "agent_message_chunk" or kind == "agent_message" then
                 if kind == "agent_message" then state.handoff.text = "" end
@@ -2170,7 +2207,9 @@ local function new_session(on_wipe, on_sessions)
             or method_l:find("confirm", 1, true) ~= nil
             or (permission_params.toolCall ~= nil and permission_options ~= nil)
         if is_permission_request then
-            if type(permission_params.toolCall) == "table" then apply_tool(permission_params.toolCall) end
+            local subject = permission_params.subject
+            local tool = permission_params.toolCall or (type(subject) == "table" and subject.toolCall)
+            if type(tool) == "table" then apply_tool(tool) end
             local choice = H.choose_permission_option(permission_options)
             if msg.method == "session/request_permission" then
                 local outcome = choice ~= nil and { outcome = "selected", optionId = choice }
@@ -4048,7 +4087,9 @@ local function new_session(on_wipe, on_sessions)
                 elseif item.type == "resource_link" then
                     parts[#parts + 1] = tostring(item.name or item.uri or "[resource]")
                 elseif item.type == "terminal" then
-                    parts[#parts + 1] = "[terminal " .. tostring(item.terminalId or "") .. "]"
+                    local output = state.transcript.terminals[item.terminalId]
+                    parts[#parts + 1] = output and table.concat(output):gsub("\r\n", "\n")
+                        or "[terminal " .. tostring(item.terminalId or "") .. "]"
                 elseif item.type == "image" then
                     parts[#parts + 1] = "[image]"
                 end
@@ -4293,13 +4334,15 @@ local function new_session(on_wipe, on_sessions)
                 front.steer_state = nil
                 front.delivered = true
                 front.reply, front.reply_revision = reply, revision
-                close_tail_agent()
-                table.insert(state.transcript.blocks, {
-                    kind = "user",
-                    text = front.text or "",
-                    attachments = front.attachments,
-                    local_prompt = true,
-                })
+                if state.connection.protocol_version == 1 then
+                    close_tail_agent()
+                    table.insert(state.transcript.blocks, {
+                        kind = "user",
+                        text = front.text or "",
+                        attachments = front.attachments,
+                        local_prompt = true,
+                    })
+                end
                 state.updated_at = os.time()
                 record_history()
                 settle_steer_callback(front, "steered")
@@ -4827,7 +4870,7 @@ local function new_session(on_wipe, on_sessions)
                     text = "Switched to " .. thread.label,
                     harness_switch = true,
                 })
-            elseif method == "session/resume" and #state.transcript.blocks == 0 then
+            elseif method == "session/resume" and state.connection.protocol_version == 1 and #state.transcript.blocks == 0 then
                 add_system "resumed session (agent does not replay history)"
             end
             if worker_links then
@@ -4909,6 +4952,11 @@ local function new_session(on_wipe, on_sessions)
         state.steer_inflight = nil
         steering.demote(state.prompt_queue)
         conn.pending = {}
+        if conn.prompt then
+            local turn = conn.prompt
+            conn.prompt = nil
+            turn.done { message = "Agent exited before completing the turn" }
+        end
         for _, view in pairs(conn.views or {}) do
             if view.state ~= state and view.on_connection_exit then pcall(view.on_connection_exit) end
         end
@@ -4920,6 +4968,10 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function launch_connection(cmd, harness, switching, fail, initialized)
+        local spec = config.find_harness(harness, cmd)
+        if spec and spec.protocol_version ~= 1 and spec.protocol_version ~= 2 then
+            return fail("protocol_version must be 1 or 2")
+        end
         local conn = transport().new_connection(state, M)
         local on_line = transport().make_reader(function(line)
             local ok, msg = pcall(vim.json.decode, line)
@@ -4981,9 +5033,9 @@ local function new_session(on_wipe, on_sessions)
         else
             state.connection = conn
         end
-        local spec = config.find_harness(harness, cmd)
         conn.subagent_tool_id_path = spec and spec.subagent_tool_id_path
-        transport().request(conn, "initialize", {
+        local info = { name = "nvim-acp", version = "0.1" }
+        local params = spec and spec.protocol_version == 2 and v2.initialize(info, spec.client_meta) or {
             protocolVersion = 1,
             clientCapabilities = {
                 _meta = spec and spec.client_meta,
@@ -4998,12 +5050,19 @@ local function new_session(on_wipe, on_sessions)
                 subagents = vim.empty_dict(),
                 plan = vim.empty_dict(),
             },
-            clientInfo = { name = "nvim-acp", version = "0.1" },
-        }, function(err, result)
+            clientInfo = info,
+        }
+        transport().request(conn, "initialize", params, function(err, result)
             init_settled = true
             if err or type(result) ~= "table" then
                 fail("initialize error: " .. H.json_text(err or result))
                 return
+            end
+            if result.protocolVersion == 2 and params.protocolVersion == 2 then
+                conn.protocol_version = 2
+                v2.normalize(result)
+            elseif result.protocolVersion ~= nil and result.protocolVersion ~= 1 then
+                return fail("unsupported ACP version: " .. tostring(result.protocolVersion))
             end
             initialized(conn, result)
         end)
@@ -5776,6 +5835,7 @@ local function new_session(on_wipe, on_sessions)
         h.timer = vim.defer_fn(function()
             if state.handoff ~= h then return end
             transport().cancel_request(source, h.request_id)
+            source.prompt = nil
             if state.session_id then notify("session/cancel", { sessionId = state.session_id }) end
             cleanup_failed "handoff timed out; switch cancelled"
         end, 180000)
@@ -5873,7 +5933,10 @@ local function new_session(on_wipe, on_sessions)
         elicitation().dismiss(state, "stop", { action = "decline" })
         state.prompt_queue = {}
         state.steer_inflight = nil
-        if not is_child then machine().dispatch(state, "stop") end
+        if not is_child then
+            if conn then conn.prompt = nil end
+            machine().dispatch(state, "stop")
+        end
         if not is_child and job and not opts.skip_release then release_agent(opts.wait_ms) end
         if is_child then
             if state.session_id then unregister_view(state.session_id) end
@@ -6080,6 +6143,7 @@ local function new_session(on_wipe, on_sessions)
             turn = state.turn,
             editor = state.editor,
             agent = state.agent_info,
+            protocol_version = state.connection and state.connection.protocol_version,
             busy = state.switching ~= nil
                 or state.handoff ~= nil
                 or state.prompt_in_flight
