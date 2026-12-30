@@ -19,6 +19,7 @@ local function buffer_view() return require "acp.view" end
 local function transport() return require "acp.transport" end
 local function rpc() return require "acp_rpc" end
 local function elicitation() return require "acp.elicitation" end
+local function registry() return require "acp.registry" end
 
 local function steer_lock_notice(action)
     vim.notify("ACP: message is being steered; wait for it to settle before " .. action, vim.log.levels.WARN)
@@ -906,36 +907,45 @@ local function new_session(on_wipe, on_sessions)
 
     local function draft_has_cursor(buf) return buffer_view().draft_has_cursor(state, NS_REGION, buf) end
 
-    local function slash_start(buf)
-        if not draft_has_cursor(buf) then return -3 end
+    local function inline_range() return buffer_view().inline_range(state) end
+
+    local function in_inline_edit(buf) return buffer_view().in_inline_edit(state, buf) end
+
+    local function completion_target(buf)
+        if not draft_has_cursor(buf) and not in_inline_edit(buf) then return -3, nil end
         local col = vim.api.nvim_win_get_cursor(0)[2]
         local line = vim.api.nvim_get_current_line()
-        if line:sub(col + 1, col + 1):match "%S" then return -3 end
+        if line:sub(col + 1, col + 1):match "%S" then return -3, nil end
         local before = line:sub(1, col)
         local start = before:match "^()/[^/%s]*$" or before:match "%s()/[^/%s]*$"
-        return start and start - 1 or -3
+        if start then return start - 1, "slash" end
+        start = before:match "^()@@[^%s]*$"
+            or before:match "[%s(%[`'\"]()@@[^%s]*$"
+            or before:match "^()acp:[^%s]*$"
+            or before:match "[%s(%[`'\"]()acp:[^%s]*$"
+            or before:match "^()acp$"
+            or before:match "[%s(%[`'\"]()acp$"
+        if start then return start - 1, "thread" end
+        return -3, nil
     end
 
     local function completion_snapshot(buf)
         if vim.api.nvim_get_current_buf() ~= buf or vim.fn.pumvisible() ~= 1 then return nil end
         local info = vim.fn.complete_info()
-        if not info.items[1] or info.items[1].user_data ~= "acp_slash" then return nil end
-        local start = slash_start(buf)
+        local kind = info.items[1] and info.items[1].user_data
+        if kind ~= "acp_slash" and kind ~= "acp_thread" then return nil end
+        local start = completion_target(buf)
         if start < 0 then return nil end
         return { start = start, items = info.items, selected = info.selected }
     end
 
     local function refresh_completion(snapshot)
-        if not vim.fn.mode():match "^i" or slash_start(state.buf) ~= snapshot.start then return end
+        if not vim.fn.mode():match "^i" or completion_target(state.buf) ~= snapshot.start then return end
         vim.fn.complete(snapshot.start + 1, snapshot.items)
         if vim.fn.complete_info({ "selected" }).selected ~= snapshot.selected then
             vim.api.nvim_select_popupmenu_item(snapshot.selected, true, false, {})
         end
     end
-
-    local function inline_range() return buffer_view().inline_range(state) end
-
-    local function in_inline_edit(buf) return buffer_view().in_inline_edit(state, buf) end
 
     local function sync_editability(buf) return buffer_view().sync_editability(state, NS_REGION, buf) end
 
@@ -2364,6 +2374,49 @@ local function new_session(on_wipe, on_sessions)
         return spans
     end
 
+    local function acp_link_spans(line)
+        local spans = {}
+        local pos = 1
+        while pos <= #line do
+            local start, finish = line:find("acp://[^%s<>`\"']+", pos)
+            if not start then break end
+            local prev = start > 1 and line:sub(start - 1, start - 1) or ""
+            if start == 1 or prev:match "%s" or prev:match "[%(%[{<`\"']" then
+                local stop = finish
+                while stop > start + 5 and line:sub(stop, stop):match "[%.,:;%)%]%}!?]" do
+                    stop = stop - 1
+                end
+                if stop > start + 5 then spans[#spans + 1] = { start - 1, stop } end
+            end
+            pos = finish + 1
+        end
+        return spans
+    end
+
+    local function decorate_input_range(buf, first, last)
+        if not first or not last or first >= last then return end
+        local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
+        for offset, line in ipairs(lines) do
+            local row = first + offset - 1
+            for _, span in ipairs(skill_token_spans(line)) do
+                vim.api.nvim_buf_set_extmark(buf, NS_INPUT, row, span[1], {
+                    end_row = row,
+                    end_col = span[2],
+                    hl_group = "AcpSkill",
+                    priority = 200,
+                })
+            end
+            for _, span in ipairs(acp_link_spans(line)) do
+                vim.api.nvim_buf_set_extmark(buf, NS_INPUT, row, span[1], {
+                    end_row = row,
+                    end_col = span[2],
+                    hl_group = "AcpLink",
+                    priority = 200,
+                })
+            end
+        end
+    end
+
     update_input_decorations = function()
         local buf = state.buf
         if closed or not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then
@@ -2371,18 +2424,9 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_INPUT, 0, -1)
         local start, finish = draft_range(buf)
-        if start >= finish then return end
-        local lines = vim.api.nvim_buf_get_lines(buf, start, finish, false)
-        for offset, line in ipairs(lines) do
-            for _, span in ipairs(skill_token_spans(line)) do
-                vim.api.nvim_buf_set_extmark(buf, NS_INPUT, start + offset - 1, span[1], {
-                    end_row = start + offset - 1,
-                    end_col = span[2],
-                    hl_group = "AcpSkill",
-                    priority = 200,
-                })
-            end
-        end
+        decorate_input_range(buf, start, finish)
+        local edit_first, edit_last = inline_range()
+        decorate_input_range(buf, edit_first, edit_last)
     end
 
     local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.changenr) end
@@ -2993,8 +3037,35 @@ local function new_session(on_wipe, on_sessions)
         vim.bo[buf].swapfile = false
         vim.bo[buf].filetype = "markdown"
         vim.bo[buf].autocomplete = false
+        local completion_kind
         vim.bo[buf].completefunc = function(findstart, base)
-            if findstart == 1 then return slash_start(buf) end
+            if findstart == 1 then
+                local start, kind = completion_target(buf)
+                completion_kind = kind
+                return start
+            end
+            local kind = completion_kind
+            if vim.startswith(base, "/") then
+                kind = "slash"
+            elseif vim.startswith(base, "@@") or vim.startswith(base, "acp") then
+                kind = "thread"
+            end
+            if kind == "thread" then
+                local query = base
+                if vim.startswith(query, "@@") then
+                    query = query:sub(3)
+                elseif vim.startswith(query, "acp") then
+                    query = query:gsub("^acp:?/?/?", "")
+                end
+                local cur_uri = vim.api.nvim_buf_get_name(buf)
+                if not cur_uri:match "^acp://%S+$" then cur_uri = agents.buffer_name(M.agent_info()) end
+                local items = registry().complete_thread(query, {
+                    current_uri = cur_uri,
+                    current_token = state.token,
+                    cwd = state.cwd,
+                })
+                return { words = items, refresh = "always" }
+            end
             local items = state.slash_items
             if base ~= "" then
                 local completeopt = vim.opt_local.completeopt:get()
@@ -3009,10 +3080,10 @@ local function new_session(on_wipe, on_sessions)
         local opts = { buffer = buf, nowait = true, silent = true }
         local expr = vim.tbl_extend("force", opts, { expr = true })
         vim.keymap.set("i", "<C-n>", function()
-            -- User completion can replace the whole slash token, including punctuation.
-            local start = vim.fn.complete_info({ "mode" }).mode == "" and slash_start(buf) >= 0
+            -- User completion can replace the whole slash or thread token, including punctuation.
+            local start = vim.fn.complete_info({ "mode" }).mode == "" and completion_target(buf) >= 0
             return start and "<C-x><C-u>" or "<C-n>"
-        end, vim.tbl_extend("force", expr, { desc = "acp: complete slash command or advance completion" }))
+        end, vim.tbl_extend("force", expr, { desc = "acp: complete slash command, thread, or advance completion" }))
         local function in_draft() return draft_has_cursor(buf) end
         local function begin_edit_at_cursor()
             local queued = queued_at_cursor()
@@ -4431,6 +4502,22 @@ local function new_session(on_wipe, on_sessions)
         local pending_handoff = thread and thread.pendingHandoff
         if pending_handoff then thread.pendingHandoff = nil end
         local prompt = steering.prompt_content(items)
+        local prompt_texts = {}
+        for _, item in ipairs(items) do
+            local text = type(item) == "table" and item.text or item
+            if type(text) == "string" and text ~= "" then prompt_texts[#prompt_texts + 1] = text end
+        end
+        local cur_uri = state.buf and vim.api.nvim_buf_is_valid(state.buf) and vim.api.nvim_buf_get_name(state.buf) or nil
+        if type(cur_uri) ~= "string" or not cur_uri:match "^acp://%S+$" then
+            cur_uri = agents.buffer_name(M.agent_info())
+        end
+        local ignore_uris = pending_handoff and pending_handoff.source_uri and { [pending_handoff.source_uri] = true }
+            or nil
+        local ref_note = registry().thread_reference_note(table.concat(prompt_texts, "\n"), {
+            current_uri = cur_uri,
+            ignore_uris = ignore_uris,
+        })
+        if ref_note then table.insert(prompt, 1, { type = "text", text = ref_note }) end
         if pending_handoff then
             table.insert(prompt, 1, { type = "text", text = handoff.context_text(pending_handoff) })
         end
