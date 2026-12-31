@@ -23,7 +23,6 @@ local M = {}
 ---@field reply? Coterie.TurnReply
 ---@field reply_revision? integer
 ---@field on_steer_settled? fun(outcome: "steered"|"sent"|"queued")
----@field block? table
 
 ---@class Coterie.InlineEdit
 ---@field block? table

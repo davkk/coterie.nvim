@@ -745,7 +745,6 @@ local function new_session(on_wipe, on_sessions)
     ---@field separator? table
     ---@field fold_refresh_pending? boolean
     ---@field focus_draft_after_render? boolean
-    ---@field reveal_after_render? table
     ---@field winbar_dirty? boolean
     ---@field agent_count? integer
     ---@field activity_timer? uv.uv_timer_t
@@ -2793,23 +2792,21 @@ local function new_session(on_wipe, on_sessions)
         local attachments = state.attachments
         -- An idle send starts a turn immediately. Never cancel that new turn.
         local interrupt = force and state.turn == "running"
+        local from_draft = vim.api.nvim_get_current_buf() == buf and draft_has_cursor(buf)
         local item = M.submit_message(text, attachments)
         if item then
             if interrupt then M.cancel() end
-            local saved_cursor
-            if vim.api.nvim_get_current_buf() == buf then
-                local cur = vim.api.nvim_win_get_cursor(0)
-                saved_cursor = { cur[1], cur[2] }
-            end
-            if rawget(item, "block") then ui.reveal_after_render = item.block end
             clear_draft { keep_cursor = true }
             ui.render_pending = false
             M.render()
-            if saved_cursor and vim.api.nvim_get_current_buf() == buf then
-                local count = vim.api.nvim_buf_line_count(buf)
-                local row = math.max(1, math.min(count, saved_cursor[1]))
-                local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
-                vim.api.nvim_win_set_cursor(0, { row, math.min(saved_cursor[2], #line) })
+            if from_draft and vim.api.nvim_get_current_buf() == buf then
+                local win = vim.api.nvim_get_current_win()
+                vim.api.nvim_win_call(win, function()
+                    local view = vim.fn.winsaveview()
+                    local offset = math.max(0, math.floor(vim.api.nvim_win_get_height(win) / 2) - 1)
+                    view.topline = math.max(1, view.lnum - offset)
+                    pcall(vim.fn.winrestview, view)
+                end)
             end
         end
     end
@@ -3972,31 +3969,6 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function reveal_target(buf, target)
-        local range
-        for i = #(state.regions or {}), 1, -1 do
-            local candidate = state.regions[i]
-            if candidate.target == target then
-                range = candidate
-                break
-            end
-        end
-        if not range then return end
-        local win = vim.api.nvim_get_current_win()
-        if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then return end
-        local top = range.first + 1
-        vim.api.nvim_win_call(win, function()
-            local view = vim.fn.winsaveview()
-            local height = vim.api.nvim_win_get_height(win)
-            local offset = math.floor(height / 3)
-            local topline = top - offset
-            if view.lnum >= topline + height then topline = view.lnum - height + 1 end
-            if view.lnum < topline then topline = view.lnum end
-            view.topline = math.max(1, topline)
-            pcall(vim.fn.winrestview, view)
-        end)
-    end
-
     function M.render(saved_view, segment)
         if closed then return end
         if ui.pending_reject or (state.read_only and not state.buf) then
@@ -4126,11 +4098,6 @@ local function new_session(on_wipe, on_sessions)
             then
                 focus_prompt(false)
             end
-        end
-        if ui.reveal_after_render and not streaming then
-            local target = ui.reveal_after_render
-            ui.reveal_after_render = nil
-            if vim.api.nvim_get_current_buf() == buf then reveal_target(buf, target) end
         end
         if
             completion
@@ -4853,7 +4820,6 @@ local function new_session(on_wipe, on_sessions)
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
-            if type(item) == "table" then item.block = block end
             if i == 1 then state.transcript.turn_prompt = block end
             table.insert(state.transcript.blocks, block)
             prompt_blocks[i] = block

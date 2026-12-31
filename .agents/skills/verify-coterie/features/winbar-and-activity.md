@@ -15,7 +15,7 @@
 - Winbar updates when model/effort change (`:Coterie model`, `:Coterie effort`) or when the config option changes from the agent (`config_option_update`).
 - Thinking state shows an animated dots indicator (`.`, `..`, `...`, ` ..`, `  .` bouncing; 120 ms per frame) as virtual text on the separator blank line right below the sent prompt/above the message box (no transcript row shift). It is hidden while a compaction or handoff is in progress so those status rows have no dots.
 - Prompt background highlight changes while busy without adding indicator text.
-- Sending (`:w`) never moves the cursor. If the message is sent immediately (not queued), the view scrolls to reveal it at about 1/3 window height. Queueing a message does not scroll the view.
+- Sending (`:w`) never strands the cursor. The cursor stays anchored to its content through the re-render: in the draft it lands in the new empty draft, ready to type the next message; in the transcript it stays on the same region it was reading. When sent from the draft, the view centers on the cursor (`zz`) after the re-render; when sent from the transcript, the view does not move for the reader. Immediate and queued sends from the draft center the same way.
 
 ## How to get to it (user POV)
 
