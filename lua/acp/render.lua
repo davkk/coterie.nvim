@@ -863,7 +863,10 @@ function M.render_lines(env)
             else
                 label = "Compaction " .. one_line(status ~= "" and status or "updated", 40)
             end
-            add_message(block, "[" .. label .. "]")
+            local _, details = M.message_preview(block, system_notification)
+            local body = M.agent_text({ text = table.concat(details, "\n") }, width)
+            add_part("compaction", "[" .. label .. "]\n" .. body)
+            parts[#parts].message = block
             prev_tool = false
         elseif block.kind == "handoff" then
             local body = tostring(block.text or "")
