@@ -738,12 +738,16 @@ function M.render_lines(env)
 
     local prev_tool = false
     local prev_skill = false
+    local prev_subagent = false
     for _, block in ipairs(active_blocks) do
         local notice = system_notification(block)
-        if block.kind ~= "tool" then prev_skill = false end
+        if block.kind ~= "tool" then
+            prev_skill, prev_subagent = false, false
+        end
         if notice then
             add_message(block, "[" .. notice .. "]")
             prev_tool = false
+            prev_subagent = false
         elseif block.kind == "user" then
             local editing = state.inline_edit and state.inline_edit.block == block
             local text = editing and table.concat(state.inline_edit.lines, "\n") or (block.text or "")
@@ -882,9 +886,13 @@ function M.render_lines(env)
             end
             prev_tool = false
         elseif block.kind == "subagent" and block.uri then
-            local previous = parts[#parts] and parts[#parts].message
-            add_message(block, subagent_header(block), not previous or previous.kind ~= "subagent")
+            local previous = parts[#parts]
+            local prev_block = previous
+                and (previous.message or (type(previous.key) == "table" and previous.key or nil))
+            local grouped = prev_block and (prev_block.kind == "subagent" or prev_block.subagent)
+            add_message(block, subagent_header(block), not grouped)
             prev_tool = false
+            prev_subagent = true
         elseif block.kind == "session_message" then
             local text = session_message_header(state, block)
             if block.text and block.text ~= "" then text = text .. "\n\n" .. M.agent_text(block, width) end
@@ -894,11 +902,14 @@ function M.render_lines(env)
             prev_tool = false
         elseif block.kind == "tool" then
             local skill = not summary_only and is_skill_tool(block)
+            local subagent = not summary_only and block.subagent
             local peer = agents.linked_session(state, block)
             local imgs = tool_images(block)
-            local standalone = peer or imgs or (not summary_only and (block.subagent or skill))
+            local standalone = peer or imgs or subagent or skill
             local gap
             if skill and prev_skill then
+                gap = false
+            elseif subagent and prev_subagent then
                 gap = false
             elseif standalone then
                 gap = true
@@ -926,11 +937,13 @@ function M.render_lines(env)
             local failed = status == "failed" or status == "error" or status == "cancelled" or status == "canceled"
             prev_tool = not standalone and not failed
             prev_skill = skill
+            prev_subagent = subagent
             local diff = tool_diff(block)
             if diff then
                 add_part({ kind = "tool_diff", block = block }, diff, nil, false)
                 prev_tool = false
                 prev_skill = false
+                prev_subagent = false
             end
             if imgs and #imgs > 0 then
                 local cards = {}
@@ -943,6 +956,7 @@ function M.render_lines(env)
                     add_part({ kind = "tool_image", block = block }, card_text, entries, false)
                     prev_tool = false
                     prev_skill = false
+                    prev_subagent = false
                 end
             end
         end
