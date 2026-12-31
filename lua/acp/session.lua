@@ -1227,14 +1227,20 @@ local function new_session(on_wipe, on_sessions)
     local function emit_turn_config_separators()
         local cfg = current_turn_config()
         local thread = state.conversation
+        local blocks = conversation.blocks(state)
+        -- A fresh conversation has no real message yet, so a model/effort/
+        -- harness change made before the first prompt is its starting
+        -- config, not a switch to announce.
+        local has_context = handoff.has_context(blocks, H.system_notification)
         if thread and not thread.label then
             local label = H.format_config_label(cfg)
             thread.label = state.harness .. (label ~= "" and (" · " .. label) or "")
-            local blocks = conversation.blocks(state)
             local last = blocks[#blocks]
-            if not (last and last.kind == "handoff") then add_switch_separator("Switched to " .. thread.label, true) end
+            if has_context and not (last and last.kind == "handoff") then
+                add_switch_separator("Switched to " .. thread.label, true)
+            end
             record_history()
-        elseif state.turn_seq > 1 then
+        elseif state.turn_seq > 1 and has_context then
             local model_changed = state.turn_model_value ~= nil
                 and cfg.model_value ~= nil
                 and state.turn_model_value ~= cfg.model_value
@@ -5327,7 +5333,12 @@ local function new_session(on_wipe, on_sessions)
             if not first_message and thread and thread.activeSnapshot then
                 local saved = saved_blocks or conversation.restore { { snapshot = thread.activeSnapshot } }
                 state.transcript.blocks = vim.list_extend(saved, state.transcript.blocks)
-            elseif thread and thread.label and not handoff_boundary then
+            elseif
+                thread
+                and thread.label
+                and not handoff_boundary
+                and handoff.has_context(archived, H.system_notification)
+            then
                 table.insert(state.transcript.blocks, first_message or 1, {
                     kind = "indicator",
                     text = "Switched to " .. thread.label,
