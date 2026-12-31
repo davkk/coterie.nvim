@@ -1,4 +1,3 @@
-
 # Coterie core principles and rules
 
 - Coterie is a harness-agnostic Neovim ACP client.
