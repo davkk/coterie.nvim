@@ -745,6 +745,7 @@ local function new_session(on_wipe, on_sessions)
     ---@field separator? table
     ---@field fold_refresh_pending? boolean
     ---@field focus_draft_after_render? boolean
+    ---@field reveal_after_render? table
     ---@field winbar_dirty? boolean
     ---@field agent_count? integer
     ---@field activity_timer? uv.uv_timer_t
@@ -2790,8 +2791,10 @@ local function new_session(on_wipe, on_sessions)
         local attachments = state.attachments
         -- An idle send starts a turn immediately. Never cancel that new turn.
         local interrupt = force and state.turn == "running"
-        if M.ask(text, attachments) then
+        local item = M.submit_message(text, attachments)
+        if item then
             if interrupt then M.cancel() end
+            ui.reveal_after_render = rawget(item, "block") or item
             clear_draft()
             ui.render_pending = false
             M.render()
@@ -3695,55 +3698,64 @@ local function new_session(on_wipe, on_sessions)
         if show_dots then text = DOT_FRAMES[ui.activity_frame % #DOT_FRAMES + 1] end
 
         local marker
-        local marker_row, marker_inline
-        local marker_first
+        local marker_row, marker_mode
+        local marker_range
         local edit = state.inline_edit
         local rewinding = state.rewind_pending or state.editor == "rewinding"
+        local function range_for(target)
+            if not target then return nil end
+            for _, range in ipairs(state.regions or {}) do
+                if range.target == target then return range end
+            end
+        end
         if rewinding then
             marker = "[Rewinding]"
-            local target = state.rewind_pending and state.rewind_pending.target
-            if target then
-                for _, range in ipairs(state.regions or {}) do
-                    if range.target == target then
-                        marker_first = range.first
-                        break
-                    end
-                end
-            end
+            marker_range = range_for(state.rewind_pending and state.rewind_pending.target)
         elseif edit and edit.block and edit.block.kind == "question" then
             marker = "[Answering]"
-            marker_first = edit.range and edit.range.first or edit.first
+            marker_range = edit.range or range_for(edit.block)
         elseif edit and (edit.queue_item or (edit.block and edit.block.kind == "user")) then
             marker = "[Editing]"
-            marker_first = edit.range and edit.range.first or edit.first
+            marker_range = edit.range or range_for(edit.block or edit.queue_item)
         elseif active_question and active_question.block then
             marker = "[Question]"
             local waiting = question_mgr and question_mgr.queue and #question_mgr.queue or 0
             if waiting > 0 then marker = marker .. " (+" .. waiting .. ")" end
-            marker_first = active_question.block.first
+            marker_range = range_for(active_question.block)
         end
         if marker then
-            local first = marker_first
-            if first then
+            if marker_range then
+                local first, last = marker_range.first, marker_range.last
+                for i = (marker_range.index or 0) + 1, #(state.regions or {}) do
+                    local next_range = state.regions[i]
+                    if next_range and (next_range.kind == "attachment" or next_range.kind == "cards") then
+                        last = next_range.last
+                    else
+                        break
+                    end
+                end
                 local above = first - 1
+                local below = last
                 if line_is_blank(above) then
-                    marker_row, marker_inline = above, false
-                else
-                    marker_row, marker_inline = first, true
+                    marker_row, marker_mode = above, "overlay"
+                elseif line_is_blank(below) then
+                    marker_row, marker_mode = below, "overlay"
+                elseif last > first then
+                    marker_row, marker_mode = last - 1, "eol"
+                elseif first >= 0 and first < line_count then
+                    marker_row, marker_mode = first, "eol"
                 end
             elseif sep_row then
-                marker_row, marker_inline = sep_row, false
+                marker_row, marker_mode = sep_row, "overlay"
             end
         end
         if marker then
             winbar().ensure_mode_hl()
-            if marker_inline then
-                if marker_row < line_count then
-                    vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
-                        virt_text = { { marker .. " ", "AcpWinbarMode" } },
-                        virt_text_pos = "inline",
-                    })
-                end
+            if marker_mode == "eol" then
+                vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
+                    virt_text = { { " " .. marker, "AcpWinbarMode" } },
+                    virt_text_pos = "eol",
+                })
             elseif marker_row == sep_row and text then
                 vim.api.nvim_buf_set_extmark(buf, NS_RULE, marker_row, 0, {
                     virt_text = { { text, "AcpHint" }, { "  " .. marker, "AcpWinbarMode" } },
@@ -3947,6 +3959,30 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
+    local function reveal_target(buf, target)
+        local range
+        for i = #(state.regions or {}), 1, -1 do
+            local candidate = state.regions[i]
+            if candidate.target == target then
+                range = candidate
+                break
+            end
+        end
+        if not range then return end
+        local win = vim.api.nvim_get_current_win()
+        if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then return end
+        local top = range.first + 1
+        vim.api.nvim_win_call(win, function()
+            local view = vim.fn.winsaveview()
+            local height = vim.api.nvim_win_get_height(win)
+            local topline = top
+            if view.lnum >= topline + height then topline = view.lnum - height + 1 end
+            if view.lnum < topline then topline = view.lnum end
+            view.topline = math.max(1, topline)
+            pcall(vim.fn.winrestview, view)
+        end)
+    end
+
     function M.render(saved_view, segment)
         if closed then return end
         if ui.pending_reject or (state.read_only and not state.buf) then
@@ -4076,6 +4112,11 @@ local function new_session(on_wipe, on_sessions)
             then
                 focus_prompt(false)
             end
+        end
+        if ui.reveal_after_render and not streaming then
+            local target = ui.reveal_after_render
+            ui.reveal_after_render = nil
+            if vim.api.nvim_get_current_buf() == buf then reveal_target(buf, target) end
         end
         if
             completion
@@ -4798,6 +4839,7 @@ local function new_session(on_wipe, on_sessions)
             local text = type(item) == "table" and item.text or item
             local attachments = type(item) == "table" and item.attachments or nil
             local block = { kind = "user", text = text or "", attachments = attachments, local_prompt = true }
+            if type(item) == "table" then item.block = block end
             if i == 1 then state.transcript.turn_prompt = block end
             table.insert(state.transcript.blocks, block)
             prompt_blocks[i] = block
