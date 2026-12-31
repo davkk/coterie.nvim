@@ -33,6 +33,7 @@ local function mark(buf, range)
         opts.hl_eol = true
     elseif range.kind == "queue" then
         opts.hl_group = "AcpHint"
+        opts.hl_eol = true
         opts.priority = 200
     end
     range.id = api.nvim_buf_set_extmark(buf, ns, range.first, 0, opts)
