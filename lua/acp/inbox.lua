@@ -307,7 +307,9 @@ local function collect_threads(root)
     end
 
     for _, record in ipairs(records) do
-        if not record.parentAddress and not replaced[record.sessionId] then
+        -- Imported session/list entries have no Coterie buffer; keep them out of the thread list.
+        local coterie_thread = record.id or record.buffer or record.conversation or record.transcript
+        if coterie_thread and not record.parentAddress and not replaced[record.sessionId] then
             local rec_root = project_root(record.cwd)
             local sid_key = (record.harness or "") .. "\0" .. record.sessionId
             local key = canonical_key(record.id, record.harness, record.sessionId)
