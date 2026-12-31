@@ -2507,7 +2507,7 @@ local function new_session(on_wipe, on_sessions)
         ui.undo_floor = undo_sequence(buf)
     end
 
-    local function replace_draft(lines, attachments)
+    local function replace_draft(lines, attachments, opts)
         local buf = state.buf
         clear_pending_images(state.attachments)
         state.attachments = attachments or {}
@@ -2520,13 +2520,15 @@ local function new_session(on_wipe, on_sessions)
         ui.render_undo = {}
         local _, new_finish = draft_range(buf)
         state.draft_bounds = { start, new_finish }
-        if vim.api.nvim_get_current_buf() == buf then vim.api.nvim_win_set_cursor(0, { start + 1, 0 }) end
+        if not (opts and opts.keep_cursor) and vim.api.nvim_get_current_buf() == buf then
+            vim.api.nvim_win_set_cursor(0, { start + 1, 0 })
+        end
         update_input_decorations()
         M.schedule_render()
     end
 
-    local function clear_draft()
-        replace_draft { "" }
+    local function clear_draft(opts)
+        replace_draft({ "" }, nil, opts)
         vim.bo[state.buf].modified = false
     end
 
@@ -2794,10 +2796,21 @@ local function new_session(on_wipe, on_sessions)
         local item = M.submit_message(text, attachments)
         if item then
             if interrupt then M.cancel() end
-            ui.reveal_after_render = rawget(item, "block") or item
-            clear_draft()
+            local saved_cursor
+            if vim.api.nvim_get_current_buf() == buf then
+                local cur = vim.api.nvim_win_get_cursor(0)
+                saved_cursor = { cur[1], cur[2] }
+            end
+            if rawget(item, "block") then ui.reveal_after_render = item.block end
+            clear_draft { keep_cursor = true }
             ui.render_pending = false
             M.render()
+            if saved_cursor and vim.api.nvim_get_current_buf() == buf then
+                local count = vim.api.nvim_buf_line_count(buf)
+                local row = math.max(1, math.min(count, saved_cursor[1]))
+                local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+                vim.api.nvim_win_set_cursor(0, { row, math.min(saved_cursor[2], #line) })
+            end
         end
     end
 
@@ -3975,7 +3988,8 @@ local function new_session(on_wipe, on_sessions)
         vim.api.nvim_win_call(win, function()
             local view = vim.fn.winsaveview()
             local height = vim.api.nvim_win_get_height(win)
-            local topline = top
+            local offset = math.floor(height / 3)
+            local topline = top - offset
             if view.lnum >= topline + height then topline = view.lnum - height + 1 end
             if view.lnum < topline then topline = view.lnum end
             view.topline = math.max(1, topline)
