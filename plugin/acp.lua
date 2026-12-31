@@ -74,7 +74,11 @@ local function complete(arglead, cmdline, _)
         return acp and acp.complete_agent(lead) or {}
     elseif sub == "model" then
         local acp = loaded_acp()
-        return acp and acp.complete_model(lead) or {}
+        if not acp then return {} end
+        if (#tokens == 2 and ends_space) or (#tokens == 3 and not ends_space) then
+            return acp.complete_reasoning(lead)
+        end
+        return acp.complete_model(lead)
     elseif sub == "effort" or sub == "reasoning" then
         local acp = loaded_acp()
         return acp and acp.complete_reasoning(lead) or {}
@@ -120,7 +124,7 @@ local function show_help()
             ":Coterie agent <name|bufnr>  switch to an agent",
             ":Coterie agents              list agent buffers and their status",
             ":Coterie harness [name]      switch harness in this conversation",
-            ":Coterie model [model]       pick or set model",
+            ":Coterie model [model] [effort]  pick or set model and effort",
             ":Coterie effort [level]      pick or set effort",
             ":Coterie verbosity [level]   show or set tool verbosity (low, medium, high)",
             ":Coterie diff [on|off]       toggle or set inline edit diffs",
@@ -140,9 +144,7 @@ local function run(args)
     local acp = require "acp"
     local trimmed = vim.trim(args.args)
     if trimmed == "reply" then
-        if args.range == 0 then
-            return vim.notify("ACP: select text and run :Coterie reply", vim.log.levels.WARN)
-        end
+        if args.range == 0 then return vim.notify("ACP: select text and run :Coterie reply", vim.log.levels.WARN) end
         return acp.reply(args.line1, args.line2)
     end
     if args.range > 0 then return vim.notify("ACP: only :Coterie reply accepts a range", vim.log.levels.WARN) end

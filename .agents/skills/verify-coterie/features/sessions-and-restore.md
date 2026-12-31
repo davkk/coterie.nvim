@@ -4,7 +4,7 @@
 
 - `:Coterie new [harness|cmd]` opens a new thread in the current window; previous sessions stay alive in hidden buffers.
 - `:Coterie <harness> <session>` resumes a recorded session using that explicit harness (overriding any different or missing harness in history); the second argument has fuzzy session completion over id/title/cwd filtered to that harness.
-- `:Coterie model [model]`, `:Coterie effort [level]`, `:Coterie diffs [on|off]`, `:Coterie reload` operate on the current session.
+- `:Coterie model [model] [effort]`, `:Coterie effort [level]`, `:Coterie diffs [on|off]`, `:Coterie reload` operate on the current session.
 - Session history records sessionId, harness, cwd, model/effort, buffer name, title; `:Coterie resume` lists/restores history sessions (agent supports `session/list`).
 - `:restart` saves active root sessions (cmd/cwd/harness/name/session_id/model/effort/window tab+geometry) to `stdpath(state)/acp-restore.json`; after restart, windows/buffers restore and root ACP sessions auto-resume, skipping read-only child sessions.
 - Connections/agents stop on Neovim exit (`VimLeavePre` shutdown) and `BufDelete`/`BufWipeout` cleanup; hidden buffers survive window close.

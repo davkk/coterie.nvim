@@ -5927,7 +5927,7 @@ local function new_session(on_wipe, on_sessions)
             end
             if err then
                 if on_result then
-                    on_result("Model change rejected: " .. H.json_text(err))
+                    on_result("Config change rejected: " .. H.json_text(err))
                     return
                 end
                 if seq == state.config_seq and opt and opt.currentValue == value then
@@ -5950,18 +5950,61 @@ local function new_session(on_wipe, on_sessions)
         return true
     end
 
+    local function set_model_and_effort(model_opt, model_item, effort_opt, effort_item)
+        return M.set_config_option(H.option_id(model_opt), model_item.value, function(err)
+            if err then
+                vim.notify("ACP: " .. err, vim.log.levels.WARN)
+                return
+            end
+            M.set_config_option(H.option_id(effort_opt), effort_item.value, function(effort_err)
+                if effort_err then vim.notify("ACP: " .. effort_err, vim.log.levels.WARN) end
+            end)
+        end)
+    end
+
     function M.set_model(model)
         local opt = model_option()
         if not opt then
             vim.notify("ACP: agent does not advertise a model option", vim.log.levels.WARN)
             return false
         end
-        return select_config_option(
-            opt,
-            model,
-            "model",
-            function(message) vim.api.nvim_echo({ { "ACP: " .. message } }, true, { err = true }) end
-        )
+        local function select()
+            return select_config_option(
+                opt,
+                model,
+                "model",
+                function(message) vim.api.nvim_echo({ { "ACP: " .. message } }, true, { err = true }) end
+            )
+        end
+        if type(model) ~= "string" or vim.trim(model) == "" or match_option_choice(H.option_choices(opt), model) then
+            return select()
+        end
+        -- "<model> <effort>": longest prefix matching a model wins, so model
+        -- names containing spaces still work without an effort.
+        local tokens = vim.split(vim.trim(model), "%s+")
+        local effort_opt = reasoning_option()
+        local bad_effort
+        for i = #tokens - 1, 1, -1 do
+            local model_item = match_option_choice(H.option_choices(opt), table.concat(tokens, " ", 1, i))
+            if model_item then
+                local suffix = table.concat(tokens, " ", i + 1)
+                local effort_item = effort_opt and match_option_choice(H.option_choices(effort_opt), suffix)
+                if effort_item then return set_model_and_effort(opt, model_item, effort_opt, effort_item) end
+                bad_effort = bad_effort or suffix
+            end
+        end
+        if bad_effort then
+            if effort_opt then
+                vim.notify(
+                    "ACP: unknown effort: " .. bad_effort .. " (use :Coterie effort to pick)",
+                    vim.log.levels.WARN
+                )
+            else
+                vim.notify("ACP: agent does not advertise an effort option", vim.log.levels.WARN)
+            end
+            return false
+        end
+        return select()
     end
 
     function M.request_model(model, reply)
