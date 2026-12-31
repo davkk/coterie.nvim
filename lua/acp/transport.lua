@@ -16,7 +16,7 @@ function M.new_connection(state, controller)
     ---@field stderr string[]
     ---@field questions? table<string, table>
     ---@field harness? string
-    ---@field subagent_tool_id_path? string[]
+    ---@field subagent_tool_call_id? Coterie.SubagentToolCallIdConfig
     ---@field guide_via_env? boolean
     local conn = {
         protocol_version = 1,

@@ -5195,9 +5195,13 @@ local function new_session(on_wipe, on_sessions)
                 return
             end
             local raw = type(result) == "table" and type(result.sessions) == "table" and result.sessions or {}
+            local spec = config.find_harness(state.harness, state.cmd)
+            local filter = spec and spec.session_list_filter
             local items = {}
             for _, item in ipairs(raw) do
-                if type(item) == "table" and type(item.sessionId) == "string" then items[#items + 1] = item end
+                if type(item) == "table" and type(item.sessionId) == "string" and (not filter or filter(item)) then
+                    items[#items + 1] = item
+                end
             end
             local entries = {}
             for _, item in ipairs(items) do
@@ -5493,7 +5497,7 @@ local function new_session(on_wipe, on_sessions)
         else
             state.connection = conn
         end
-        conn.subagent_tool_id_path = spec and spec.subagent_tool_id_path
+        conn.subagent_tool_call_id = spec and spec.subagent_tool_call_id
         local info = { name = "nvim-acp", version = "0.1" }
         local params = spec and spec.protocol_version == 2 and v2.initialize(info, spec.client_meta)
             or {

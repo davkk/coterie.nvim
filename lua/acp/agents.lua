@@ -187,8 +187,15 @@ end
 
 function M.add_child_block(state, child_id, update)
     local transcript = state.transcript
-    local path = state.connection and state.connection.subagent_tool_id_path
-    local id = update.toolCallId or (path and vim.tbl_get(update, unpack(path)))
+    local resolve = state.connection and state.connection.subagent_tool_call_id
+    local id = update.toolCallId
+    if type(id) ~= "string" or id == "" then
+        if type(resolve) == "function" then
+            id = resolve(update)
+        elseif type(resolve) == "table" then
+            id = vim.tbl_get(update, unpack(resolve))
+        end
+    end
     local block = { kind = "subagent", session_id = child_id }
     if type(id) == "string" and id ~= "" then
         local tool = transcript.tools[id]

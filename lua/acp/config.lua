@@ -19,17 +19,21 @@ local M = {}
 ---@field ordinal integer
 ---@field match_history fun(messages: Coterie.RewindMessage[], join?: string): string?, string?
 ---@alias Coterie.RewindHook fun(ctx: Coterie.RewindContext, done: fun(err?: string))
+---@alias Coterie.SubagentToolCallId fun(update: table): string?
+---@alias Coterie.SubagentToolCallIdConfig Coterie.SubagentToolCallId|string[]
+---@alias Coterie.SessionListFilter fun(item: table): boolean
 ---@alias Coterie.HarnessConfig
 --- | string
 --- | string[]
---- | { cmd: string|string[], protocol_version?: 1|2, client_meta?: table, subagent_tool_id_path?: string[], rewind?: Coterie.RewindHook, env?: table<string, string>, guide_via_env?: boolean }
+--- | { cmd: string|string[], protocol_version?: 1|2, client_meta?: table, subagent_tool_call_id?: Coterie.SubagentToolCallIdConfig, subagent_tool_id_path?: string[], session_list_filter?: Coterie.SessionListFilter, rewind?: Coterie.RewindHook, env?: table<string, string>, guide_via_env?: boolean }
 
 ---@class Coterie.Harness
 ---@field name string
 ---@field cmd string[]
 ---@field protocol_version 1|2
 ---@field client_meta? table
----@field subagent_tool_id_path? string[]
+---@field subagent_tool_call_id? Coterie.SubagentToolCallIdConfig
+---@field session_list_filter? Coterie.SessionListFilter
 ---@field rewind? Coterie.RewindHook
 ---@field env? table<string, string>
 ---@field guide_via_env boolean
@@ -105,6 +109,19 @@ local function normalize_harness_env(env)
     return next(out) ~= nil and out or nil
 end
 
+---@param value any
+---@return Coterie.SubagentToolCallIdConfig?
+local function normalize_subagent_tool_call_id(value)
+    if type(value) == "function" then return value end
+    if type(value) ~= "table" then return nil end
+    local keys = {}
+    for _, key in ipairs(value) do
+        if type(key) ~= "string" then return nil end
+        keys[#keys + 1] = key
+    end
+    return #keys > 0 and keys or nil
+end
+
 ---@return Coterie.Harness[]
 function M.configured_harnesses()
     ---@type table<string, Coterie.HarnessConfig>?
@@ -119,13 +136,16 @@ function M.configured_harnesses()
             local spec = type(entry) == "table" and entry.cmd ~= nil and entry or { cmd = entry }
             local cmd = normalize_harness_cmd(spec.cmd)
             if cmd then
-                local tool_id_path = spec.subagent_tool_id_path
+                local tool_call_id = spec.subagent_tool_call_id
+                if tool_call_id == nil then tool_call_id = spec.subagent_tool_id_path end
                 list[#list + 1] = {
                     name = name,
                     cmd = cmd,
                     protocol_version = spec.protocol_version or 1,
                     client_meta = type(spec.client_meta) == "table" and spec.client_meta or nil,
-                    subagent_tool_id_path = type(tool_id_path) == "table" and tool_id_path or nil,
+                    subagent_tool_call_id = normalize_subagent_tool_call_id(tool_call_id),
+                    session_list_filter = type(spec.session_list_filter) == "function" and spec.session_list_filter
+                        or nil,
                     rewind = type(spec.rewind) == "function" and spec.rewind or nil,
                     env = normalize_harness_env(spec.env),
                     guide_via_env = spec.guide_via_env == true,

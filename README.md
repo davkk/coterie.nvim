@@ -17,6 +17,10 @@ vim.g.coterie = {
 
 Coterie uses ACP v1 by default. Set `protocol_version = 2` for each harness that supports v2. The setting takes effect when the agent process starts. Rewind is available on prompts the agent marks as rewindable. Edit one and use `:w` to replace that turn and everything after it.
 
+Harness entries can set `session_list_filter = function(item) ... end` to drop entries returned by `session/list` before Coterie records them in history or offers them for resume completion. Return `false` for sessions the harness should not expose as top-level threads.
+
+Set `subagent_tool_call_id` when a harness reports the tool call that launched a child session somewhere other than the update's top-level `toolCallId`. It can be a function that receives the update and returns the ID, or a field path such as `{ "_meta", "myagent", "toolCallId" }`. Coterie uses the ID to link the child session to its tool row.
+
 ### Agent guide
 
 Coterie points agents at `docs/guide.md`, a short reference for the Lua tools and thread mechanics. If the harness advertises `sessionCapabilities.systemPrompt`, Coterie appends the pointer as a system prompt on `session/new`. Otherwise the first prompt of a new session starts with a short pointer unless `guide_via_env = true` suppresses it. Resumed sessions do not repeat the pointer.
