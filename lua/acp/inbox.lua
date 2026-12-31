@@ -36,9 +36,7 @@ local function ensure_hl()
     api.nvim_set_hl(0, "CoterieInboxSection", { link = "Title", default = true })
 end
 
-local function store_path()
-    return vim.g.acp_inbox_file or vim.fs.joinpath(vim.fn.stdpath "state", "coterie-inbox.json")
-end
+local function store_path() return vim.g.acp_inbox_file or vim.fs.joinpath(vim.fn.stdpath "state", "coterie-inbox.json") end
 
 local function words(text)
     if type(text) ~= "string" then return "" end
@@ -83,9 +81,7 @@ local function item_aliases(id, harness, session_id, record)
         add(canonical_key(record.id, record.harness, record.sessionId))
         add(canonical_key(nil, record.harness, record.sessionId))
         for _, seg in ipairs(record.conversation and record.conversation.segments or {}) do
-            if type(seg) == "table" then
-                add(canonical_key(nil, seg.harness, seg.sessionId))
-            end
+            if type(seg) == "table" then add(canonical_key(nil, seg.harness, seg.sessionId)) end
         end
     end
     return out
@@ -353,9 +349,7 @@ local function classify(item, mark, now)
     local settled = mark and mark.settled
     if settled == true then
         local failed = item.status == "failed"
-        if item.status == "question" or (failed and not mark.failed and not item.replayed) then
-            return false, true
-        end
+        if item.status == "question" or (failed and not mark.failed and not item.replayed) then return false, true end
         return true, false
     end
     if settled == false then return false, false end
@@ -373,9 +367,7 @@ local function build(root)
     for _, item in ipairs(items) do
         local mark = get_mark(store, item.aliases, item.raw_ids)
         local is_settled, woken = classify(item, mark, now)
-        if woken then
-            wakes[#wakes + 1] = { item = item, title = mark and mark.title or nil }
-        end
+        if woken then wakes[#wakes + 1] = { item = item, title = mark and mark.title or nil } end
         item.settled = is_settled
         local custom_title = mark and words(mark.title) or ""
         item.rendered_title = custom_title ~= "" and custom_title or item.auto_title
@@ -619,6 +611,20 @@ local function parse(lines, snapshot)
     return seen, active_order
 end
 
+local function close_settled_item(item)
+    if item.session and type(item.session.close) == "function" then
+        local ok, err = pcall(item.session.close)
+        if not ok then
+            vim.notify("Coterie: could not close settled session: " .. tostring(err), vim.log.levels.WARN)
+        end
+    end
+    for _, buf in ipairs(api.nvim_list_bufs()) do
+        if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_name(buf) == item.uri then
+            pcall(api.nvim_buf_delete, buf, { force = true })
+        end
+    end
+end
+
 local function write(buf)
     local snapshot = snapshots[buf]
     if not snapshot then return end
@@ -626,6 +632,7 @@ local function write(buf)
     if not seen then return vim.notify("Coterie: " .. tostring(active_order), vim.log.levels.ERROR) end
 
     local kept_question = {}
+    local to_close = {}
     local title_changed = false
     update_store(function(store)
         for _, item in ipairs(snapshot.items) do
@@ -651,6 +658,7 @@ local function write(buf)
                     else
                         next_mark.settled = true
                         next_mark.failed = current_status == "failed" or nil
+                        to_close[#to_close + 1] = item
                     end
                 end
             else
@@ -672,6 +680,10 @@ local function write(buf)
         store.order[snapshot.root] = #active_order > 0 and active_order or nil
         return true
     end)
+
+    for _, item in ipairs(to_close) do
+        close_settled_item(item)
+    end
 
     render(buf, { keep_undo = true })
     if title_changed then events.emit "inbox_titles_changed" end
@@ -729,9 +741,7 @@ function M.read(buf)
     api.nvim_create_autocmd("TextChanged", {
         group = group,
         buffer = buf,
-        callback = function()
-            decorate_rows(buf, api.nvim_buf_get_lines(buf, 0, -1, false), snapshots[buf])
-        end,
+        callback = function() decorate_rows(buf, api.nvim_buf_get_lines(buf, 0, -1, false), snapshots[buf]) end,
     })
     api.nvim_create_autocmd("BufWriteCmd", {
         group = group,
