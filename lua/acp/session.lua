@@ -1954,12 +1954,14 @@ local function new_session(on_wipe, on_sessions)
                 M.schedule_render()
             end
         elseif kind == "session_info_update" then
+            local old_title = state.session_title
             if update.title ~= nil then
                 state.session_title = H.scalar_text(update.title)
                 if state.read_only then state.name = state.session_title end
             end
             state.updated_at = os.time()
             record_history()
+            if state.session_title ~= old_title then state._on_change() end
             M.schedule_render()
         elseif kind == "available_commands_update" then
             if type(update.availableCommands) == "table" then
@@ -4518,17 +4520,28 @@ local function new_session(on_wipe, on_sessions)
 
     M.apply_subagent_update = function(update)
         if type(update) ~= "table" then return end
+        local changed = false
         state.replayed = state.connection.owner_state.conn == "loading"
         if update.title ~= nil then
-            state.session_title = H.scalar_text(update.title)
+            local title = H.scalar_text(update.title)
+            if title ~= state.session_title then changed = true end
+            state.session_title = title
             if state.read_only then state.name = state.session_title end
         end
-        if update.description ~= nil then state.subagent_description = H.scalar_text(update.description) end
+        if update.description ~= nil then
+            local description = H.scalar_text(update.description)
+            if description ~= state.subagent_description then changed = true end
+            state.subagent_description = description
+        end
         if update.capabilities ~= nil then
             state.subagent_capabilities = update.capabilities == vim.NIL and nil or update.capabilities
         end
-        if type(update.cwd) == "string" and update.cwd ~= "" then set_cwd(update.cwd) end
+        if type(update.cwd) == "string" and update.cwd ~= "" then
+            if update.cwd ~= state.cwd then changed = true end
+            set_cwd(update.cwd)
+        end
         if update.state ~= nil then
+            changed = true
             local snapshot = update.state
             if snapshot == vim.NIL then
                 state.subagent_state = nil
@@ -4550,6 +4563,7 @@ local function new_session(on_wipe, on_sessions)
             end
         end
         state.updated_at = os.time()
+        if changed then state._on_change() end
         M.schedule_render()
     end
 
