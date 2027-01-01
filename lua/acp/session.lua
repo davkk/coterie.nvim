@@ -4040,7 +4040,7 @@ local function new_session(on_wipe, on_sessions)
             local key = part.key
             local kind = type(key) == "table" and key.kind
             if part.message then
-                add("message", part.message, first).fold = key == "compaction"
+                add("message", part.message, first).fold = key == "compaction" or key == "handoff"
             elseif part.cards or key == "attachment" then
                 local cards = part.cards or {}
                 add(key == "attachment" and not part.queue and "attachment" or "cards", cards, first)

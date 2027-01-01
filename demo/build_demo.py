@@ -315,7 +315,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.type_text("/Handoff", 26)
     tape.enter_clear()
     tape.sleep(0.7)
-    # The handoff block is one line inline; K previews the document.
+    # The handoff block is a closed fold; K previews the document.
     tape.type_text("K", 45)
     tape.sleep(0.35)
     tape.sleep(2.6)
