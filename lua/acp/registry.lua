@@ -1817,10 +1817,31 @@ for _, method in ipairs { "complete_model", "complete_reasoning" } do
     end
 end
 
+local acp_user_hl_owned = true
+local acp_user_hl_last
+local function sync_acp_user_hl()
+    local current = vim.api.nvim_get_hl(0, { name = "AcpUser" })
+    if acp_user_hl_last then
+        if next(current) ~= nil and not vim.deep_equal(current, acp_user_hl_last) then acp_user_hl_owned = false end
+    elseif next(current) ~= nil then
+        acp_user_hl_owned = false
+    end
+    if not acp_user_hl_owned then return end
+    -- Copy only the background: linking to NormalFloat can inherit a foreground
+    -- color that overrides markdown highlights in colorschemes like Catppuccin.
+    local source = vim.api.nvim_get_hl(0, { name = "NormalFloat", link = false })
+    if source.bg == nil then source = vim.api.nvim_get_hl(0, { name = "CursorLine", link = false }) end
+    local spec = {}
+    if source.bg ~= nil then spec.bg = source.bg end
+    if source.ctermbg ~= nil then spec.ctermbg = source.ctermbg end
+    if next(spec) == nil then return end
+    vim.api.nvim_set_hl(0, "AcpUser", spec)
+    acp_user_hl_last = vim.api.nvim_get_hl(0, { name = "AcpUser" })
+end
+sync_acp_user_hl()
+
 vim.api.nvim_set_hl(0, "AcpRule", { link = "NonText", default = true })
 vim.api.nvim_set_hl(0, "AcpHint", { link = "Comment", default = true })
--- A subtle inset surface, unlike CursorLine/Pmenu which often share the statusline color.
-vim.api.nvim_set_hl(0, "AcpUser", { link = "NormalFloat", default = true })
 vim.api.nvim_set_hl(0, "AcpAttachment", { link = "Title", default = true })
 vim.api.nvim_set_hl(0, "AcpSkill", { link = "Special", default = true })
 vim.api.nvim_set_hl(0, "AcpLink", { link = "AcpSkill", default = true })
@@ -1828,6 +1849,10 @@ vim.api.nvim_set_hl(0, "AcpActivity", { link = "AcpRule", default = true })
 vim.api.nvim_create_autocmd("BufEnter", {
     group = vim.api.nvim_create_augroup("acp_sessions", { clear = true }),
     callback = function(ev) last = session_at(ev.buf) or last end,
+})
+vim.api.nvim_create_autocmd("ColorScheme", {
+    group = "acp_sessions",
+    callback = sync_acp_user_hl,
 })
 
 function M.history_uri(entry)
