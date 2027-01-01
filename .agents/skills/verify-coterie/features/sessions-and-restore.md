@@ -8,6 +8,8 @@
 - Session history records sessionId, harness, cwd, model/effort, buffer name, title; `:Coterie resume` lists/restores history sessions (agent supports `session/list`).
 - `:restart` saves active root sessions (cmd/cwd/harness/name/session_id/model/effort/window tab+geometry) to `stdpath(state)/acp-restore.json`; after restart, windows/buffers restore and root ACP sessions auto-resume, skipping read-only child sessions.
 - Connections/agents stop on Neovim exit (`VimLeavePre` shutdown) and `BufDelete`/`BufWipeout` cleanup; hidden buffers survive window close.
+- Inbox fork: yank a thread line in `coterie://inbox`, paste it, rename the pasted title, and `:w`. The duplicate line becomes a new background thread with a fresh `acp://` hash and the pasted title; an unedited paste forks as `<title> (copy)`. The fork uses `session/fork` when the harness advertises `sessionCapabilities.fork`, otherwise a new same-harness session seeded with the transcript (the transcript reaches the agent as context on the fork's first prompt). The source thread must be finished (not working or waiting on a question). Worker lines cannot be forked; fork the parent.
+- The mock advertises `sessionCapabilities.fork` only when a `fork.supported` file exists in its scenario dir (created before the mock starts); without it, inbox forks exercise the seeded-copy path. A `fork.delay_ms` file (milliseconds, read per request) slows `session/fork`/`session/new` so the inbox `[Forking]` marker can be captured mid-flight; its line stays until the fork lands.
 
 ## How to get to it (user POV)
 

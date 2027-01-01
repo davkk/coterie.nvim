@@ -127,7 +127,16 @@ def steering_delay_ms():
     try:
         with open(path, encoding="utf-8") as fh:
             return max(0, int(fh.read().strip()))
-    except Exception:  # noqa: BLE001 - missing or invalid marker means no delay
+    except (OSError, ValueError):
+        return 0
+
+
+def fork_delay_ms():
+    path = os.path.join(SCENARIO_DIR, "fork.delay_ms")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return max(0, int(fh.read().strip()))
+    except (OSError, ValueError):
         return 0
 
 
@@ -153,8 +162,8 @@ def turn_is_active(session_id):
 
 def reply_prompt(req_id, session_id, result):
     clear_turn_active(session_id, req_id)
+    save_turns(session_id)
     if _v2:
-        save_turns(session_id)
         send_update(session_id, dict(result, sessionUpdate="state_update", state="idle"))
     else:
         reply(req_id, result)
@@ -477,7 +486,7 @@ def run_steps(steps, req_id, session_id, scenario_name, ctx, cancel_event, respo
 def run_scenario(req_id, session_id, prompt_text, scenario_name):
     try:
         steps = load_scenario(scenario_name, prompt_text)
-    except Exception as exc:  # noqa: BLE001 - report scenario errors to the client log
+    except Exception as exc:  # noqa: BLE001
         log("error", {"scenario": scenario_name, "error": str(exc)})
         send_update(
             session_id,
@@ -547,7 +556,7 @@ def handle_request(msg):
             return reply(req_id, {
                 "protocolVersion": 2,
                 "info": {"name": "Mock ACP", "version": "0.2.0"},
-                "capabilities": {"session": {"prompt": {"image": {}}, "systemPrompt": {}}},
+                "capabilities": {"session": {"prompt": {"image": {}}, "systemPrompt": {}, **({"fork": {}} if scenario_flag("fork.supported") else {})}},
                 "_meta": {"steering": {"supported": steering_supported()}},
                 "authMethods": [],
             })
@@ -558,6 +567,8 @@ def handle_request(msg):
         }
         if steering_supported():
             capabilities["_meta"] = {"steering": {"supported": True}}
+        if scenario_flag("fork.supported"):
+            capabilities["sessionCapabilities"]["fork"] = {}
         reply(
             req_id,
             {
@@ -568,8 +579,27 @@ def handle_request(msg):
             },
         )
     elif method == "session/new":
+        if fork_delay_ms():
+            time.sleep(fork_delay_ms() / 1000.0)
         session_id = "mock-" + uuid.uuid4().hex[:8]
         _sessions[session_id] = {"cwd": params.get("cwd"), "turns": []}
+        reply(req_id, {"sessionId": session_id, "configOptions": config_options(), "availableCommands": [{"name": "plan", "description": "Switch to plan mode"}]})
+    elif method == "session/fork":
+        import copy as _copy
+
+        if fork_delay_ms():
+            time.sleep(fork_delay_ms() / 1000.0)
+        source_id = params.get("sessionId")
+        # Each Coterie session is its own process; like a persisted harness,
+        # fall back to the turns saved on disk for an unknown source.
+        if source_id not in _sessions and LOG_PATH and os.path.isfile(f"{LOG_PATH}.{source_id}.json"):
+            with open(f"{LOG_PATH}.{source_id}.json", encoding="utf-8") as file:
+                _sessions[source_id] = {"cwd": params.get("cwd"), "turns": json.load(file)}
+        if source_id not in _sessions:
+            return error(req_id, -32002, "unknown session")
+        session_id = "mock-" + uuid.uuid4().hex[:8]
+        _sessions[session_id] = {"cwd": params.get("cwd"), "turns": _copy.deepcopy(_sessions[source_id].get("turns", []))}
+        save_turns(session_id)
         reply(req_id, {"sessionId": session_id, "configOptions": config_options(), "availableCommands": [{"name": "plan", "description": "Switch to plan mode"}]})
     elif _v2 and method == "session/rewind":
         sid, cursor = params["sessionId"], params["cursorId"]
