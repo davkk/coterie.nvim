@@ -1571,7 +1571,11 @@ local function new_session(on_wipe, on_sessions)
     local function preview_at_cursor()
         local row = vim.api.nvim_win_get_cursor(0)[1]
         local range = regions.at(state, row)
-        if range and (range.kind == "tool" or range.kind == "message") then return range.target end
+        if range and (range.kind == "tool" or range.kind == "message") then
+            local target = range.target
+            if type(target) == "table" and target.kind == "handoff" then return nil end
+            return target
+        end
     end
 
     maybe_track_background = function(block)
@@ -3389,11 +3393,7 @@ local function new_session(on_wipe, on_sessions)
             "n",
             "K",
             function() M.preview_under_cursor() end,
-            vim.tbl_extend(
-                "force",
-                opts,
-                { desc = "acp: preview message, handoff, compaction, tool result, diff or image" }
-            )
+            vim.tbl_extend("force", opts, { desc = "acp: preview message, compaction, tool result, diff or image" })
         )
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-remove-image)", function()
             local row = pending_card_under_cursor()
