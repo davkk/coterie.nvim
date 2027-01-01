@@ -2453,7 +2453,7 @@ local function new_session(on_wipe, on_sessions)
         return spans
     end
 
-    local function decorate_input_range(buf, first, last)
+    local function decorate_range(buf, first, last)
         if not first or not last or first >= last then return end
         local lines = vim.api.nvim_buf_get_lines(buf, first, last, false)
         for offset, line in ipairs(lines) do
@@ -2484,9 +2484,15 @@ local function new_session(on_wipe, on_sessions)
         end
         vim.api.nvim_buf_clear_namespace(buf, NS_INPUT, 0, -1)
         local start, finish = draft_range(buf)
-        decorate_input_range(buf, start, finish)
+        decorate_range(buf, start, finish)
         local edit_first, edit_last = inline_range()
-        decorate_input_range(buf, edit_first, edit_last)
+        decorate_range(buf, edit_first, edit_last)
+        local editing = state.inline_edit and state.inline_edit.block
+        for _, range in ipairs(state.regions or {}) do
+            if range.kind == "user" and not (editing and range.target == editing) then
+                decorate_range(buf, range.first, range.last)
+            end
+        end
     end
 
     local function undo_sequence(buf) return vim.api.nvim_buf_call(buf, vim.fn.changenr) end
