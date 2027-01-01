@@ -12,7 +12,6 @@ local function snapshot_attachment(att)
     }
 end
 
--- Keep ACP content and discard connection-local edit points and image handles.
 local function snapshot_blocks(blocks)
     local result = {}
     for _, block in ipairs(blocks) do
@@ -86,6 +85,13 @@ function M.read_transcript(name)
         last = type(data.last) == "string" and data.last or "",
         full = type(data.full) == "string" and data.full or "",
     }
+end
+
+---@param name? string
+function M.delete_snapshot(name)
+    if type(name) ~= "string" or name == "" then return end
+    local ok, path = pcall(snapshot_path, name)
+    if ok then pcall(uv.fs_unlink, path) end
 end
 
 ---@param name? string

@@ -120,6 +120,18 @@ local function counter_entries(info)
             group = "AcpWinbarBusy",
         }
     end
+    if type(info.counts) == "table" then
+        for _, c in ipairs(info.counts) do
+            if type(c) == "table" and type(c.text) == "string" and c.text ~= "" then
+                entries[#entries + 1] = {
+                    kind = "count",
+                    full = c.text,
+                    compact = c.text,
+                    group = type(c.group) == "string" and c.group or "AcpWinbarQueue",
+                }
+            end
+        end
+    end
     return entries
 end
 
@@ -197,15 +209,15 @@ function M.render(info)
         local config = render_list(parts)
         if config ~= "" then left = left ~= "" and (left .. hl("AcpWinbarSep", SEP) .. config) or config end
         local counters = levels[counter_idx] or ""
-        local total = plain_width(left) + (counters ~= "" and (1 + plain_width(counters)) or 0)
-        return left, counters, total
+        if counters ~= "" then left = left ~= "" and (left .. hl("AcpWinbarSep", SEP) .. counters) or counters end
+        return left, plain_width(left)
     end
 
-    local chosen_left, chosen_counters
+    local chosen_left
     local function fit()
-        local left, counters, total = build()
+        local left, total = build()
         if width == 0 or total <= width then
-            chosen_left, chosen_counters = left, counters
+            chosen_left = left
             return true
         end
         return false
@@ -229,10 +241,7 @@ function M.render(info)
         end
     end)
     attempt(function() model = nil end)
-    if not chosen_left then
-        local left, counters = build()
-        chosen_left, chosen_counters = left, counters
-    end
+    if not chosen_left then chosen_left = build() end
 
     for _, item in ipairs(tail_entries(info)) do
         local text = item.text
@@ -242,7 +251,6 @@ function M.render(info)
                 text = truncate_width(text, 28)
             else
                 local used = plain_width(chosen_left)
-                    + (chosen_counters ~= "" and (1 + plain_width(chosen_counters)) or 0)
                 local remaining = width - used - SEP_W
                 if remaining < 6 then
                     include = false
@@ -251,7 +259,7 @@ function M.render(info)
                 end
             end
         elseif width > 0 then
-            local used = plain_width(chosen_left) + (chosen_counters ~= "" and (1 + plain_width(chosen_counters)) or 0)
+            local used = plain_width(chosen_left)
             if width - used < SEP_W + vim.api.nvim_strwidth(text) then include = false end
         end
         if include and text ~= "" then
@@ -260,8 +268,7 @@ function M.render(info)
         end
     end
 
-    local right = chosen_counters ~= "" and ("%=" .. " " .. chosen_counters) or ""
-    return chosen_left .. right
+    return chosen_left
 end
 
 return M

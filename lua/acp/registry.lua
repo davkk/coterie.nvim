@@ -19,6 +19,7 @@ local agents = require "acp.agents"
 ---@field effort? string
 ---@field title? string
 ---@field handoff? table
+---@field fork? { sessionId: string, snapshot?: string, label?: string, context?: table }
 ---@field resume? string|Coterie.HistoryEntry
 ---@field id? string
 ---@field buffer? integer
@@ -251,9 +252,7 @@ local function spawn_worker(name, harness, opts)
         return nil, "Could not start the ACP worker."
     end
     local prompt = opts.prompt
-    if type(prompt) == "string" and prompt ~= "" then
-        controller.ask(prompt)
-    end
+    if type(prompt) == "string" and prompt ~= "" then controller.ask(prompt) end
     return controller
 end
 
@@ -543,6 +542,130 @@ function M.open(opts)
     last = session
     if opts.name then named_sessions[opts.name] = session end
     return session.start(opts)
+end
+
+local function clip_seed_text(text)
+    local max = 262144
+    if type(text) ~= "string" or #text <= max then return text end
+    local head = 65536
+    return text:sub(1, head) .. "\n... [transcript truncated] ...\n" .. text:sub(-(max - head))
+end
+
+---Fork an inbox thread into a new background session with a fresh token.
+---Uses the harness `session/fork` when advertised; otherwise the new
+---session is seeded with a copy of the transcript and receives that
+---transcript as context on its first prompt.
+---@param item table Inbox item (`session`/`record`/`session_id`/`harness`/`uri`).
+---@param opts { title?: string, on_done: fun(err?: string, info?: table) }
+---@return boolean
+function M.fork_session(item, opts)
+    opts = type(opts) == "table" and opts or {}
+    local done = false
+    local function finish(err, info)
+        if done then return end
+        done = true
+        if type(opts.on_done) == "function" then opts.on_done(err, info) end
+    end
+    if type(item) ~= "table" then
+        finish "no thread to fork"
+        return false
+    end
+    local record = type(item.record) == "table" and item.record or nil
+    local info
+    if item.session then
+        local ok, live = pcall(item.session.info)
+        if ok and type(live) == "table" then info = live end
+    end
+    if
+        info
+        and (
+            info.busy
+            or info.status == "busy"
+            or info.status == "starting"
+            or info.status == "loading"
+            or (type(info.questions) == "table" and (tonumber(info.questions.pending) or 0) > 0)
+        )
+    then
+        finish "wait for the thread to finish before forking it"
+        return false
+    end
+    local source_id = item.session_id or (info and info.session_id) or (record and record.sessionId)
+    if type(source_id) ~= "string" or source_id == "" then
+        finish "the thread has no session ID yet"
+        return false
+    end
+    local harness = item.harness or (info and info.harness) or (record and record.harness)
+    local cmd = (info and info.cmd) or (record and record.cmd) or (harness and harness_command(harness))
+    local cwd = (info and info.cwd) or (record and record.cwd) or item.cwd
+    local model = (info and info.model) or item.model or (record and record.model)
+    local effort = (info and info.effort) or item.effort or (record and record.effort)
+
+    local seed_snapshot, seed_label, seed_text
+    if item.session and type(item.session.fork_snapshot) == "function" then
+        local ok, snap = pcall(item.session.fork_snapshot)
+        if ok and type(snap) == "table" then
+            seed_snapshot, seed_label = snap.snapshot, snap.label
+        end
+        local ok_text, text = pcall(item.session.transcript_text, true)
+        if ok_text and type(text) == "string" and text ~= "" then seed_text = text end
+    end
+    if not seed_snapshot and record and type(record.conversation) == "table" then
+        local blocks = conversation.restore(record.conversation.segments)
+        if record.conversation.activeSnapshot then
+            vim.list_extend(blocks, conversation.restore { { snapshot = record.conversation.activeSnapshot } })
+        end
+        if #blocks > 0 then
+            local ok, snap = pcall(conversation.archive, blocks)
+            if ok then seed_snapshot = snap end
+        end
+        seed_label = seed_label or record.conversation.label
+    end
+    if (not seed_text or seed_text == "") and record and record.transcript then
+        local payload = conversation.read_transcript(record.transcript)
+        if payload and type(payload.full) == "string" and payload.full ~= "" then seed_text = payload.full end
+    end
+    seed_text = clip_seed_text(seed_text)
+    seed_label = seed_label or harness
+    local context = nil
+    if type(seed_text) == "string" and seed_text ~= "" then
+        context = { text = seed_text, from = harness, to = harness, source_uri = item.uri }
+    end
+
+    local session = add_session()
+    local function cleanup()
+        remove_session(session)
+        pcall(session.stop)
+    end
+    local started = session.start {
+        cmd = cmd,
+        harness = harness,
+        cwd = cwd,
+        model = model,
+        effort = effort,
+        title = opts.title,
+        show = false,
+        focus = false,
+        fork = {
+            sessionId = source_id,
+            snapshot = seed_snapshot,
+            label = seed_label,
+            context = context,
+        },
+        on_ready = function()
+            pcall(session.render)
+            local ok, new_info = pcall(session.info)
+            finish(nil, ok and new_info or nil)
+        end,
+        on_error = function(message)
+            cleanup()
+            finish(tostring(message or "fork failed"))
+        end,
+    }
+    if not started and not done then
+        cleanup()
+        finish "could not start the fork session"
+    end
+    return started == true
 end
 
 local function tool_result(text, is_error) return { text = tostring(text or ""), isError = is_error == true } end
@@ -873,7 +996,7 @@ function M.agent_tool(name, args, ctx, respond)
                         format_choice_values(choices.effort)
                     )
             else
-                line = line .. " — models/effort unknown until a session starts"
+                line = line .. " - models/effort unknown until a session starts"
             end
             lines[#lines + 1] = line
         end
@@ -939,35 +1062,37 @@ function M.agent_tool(name, args, ctx, respond)
             local item = controller.submit_message(message, nil, {
                 steer = should_steer,
                 from_agent = caller_addr,
-                on_steer_settled = respond and function(outcome)
-                    if outcome == "steered" then
-                        finish_send("Steered into active turn for " .. tostring(args.name) .. ".")
-                    elseif outcome == "sent" then
-                        finish_send("Sent message to " .. tostring(args.name) .. ".")
-                    else
-                        finish_send("Queued message for " .. tostring(args.name) .. " (steering fell back).")
-                    end
-                end or nil,
+                on_steer_settled = respond
+                        and function(outcome)
+                            if outcome == "steered" then
+                                finish_send("Steered into active turn for " .. tostring(args.name) .. ".")
+                            elseif outcome == "sent" then
+                                finish_send("Sent message to " .. tostring(args.name) .. ".")
+                            else
+                                finish_send("Queued message for " .. tostring(args.name) .. " (steering fell back).")
+                            end
+                        end
+                    or nil,
             })
-            if not item then return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true) end
+            if not item then
+                return tool_result("Could not send the message to " .. tostring(args.name) .. ".", true)
+            end
             if item.steer_state and respond and not settled then
                 steer_timer = uv.new_timer()
                 if steer_timer then
                     steer_timer:start(
                         5000,
                         0,
-                        vim.schedule_wrap(function()
-                            finish_send("Steering request still pending for " .. tostring(args.name) .. ".")
-                        end)
+                        vim.schedule_wrap(
+                            function() finish_send("Steering request still pending for " .. tostring(args.name) .. ".") end
+                        )
                     )
                 end
                 return nil, true
             end
             if settled then return nil, true end
             settled = true
-            if item.delivered then
-                return tool_result("Sent message to " .. tostring(args.name) .. ".", false)
-            end
+            if item.delivered then return tool_result("Sent message to " .. tostring(args.name) .. ".", false) end
             return tool_result("Queued message for " .. args.name .. ".", false)
         end
         local item = controller.submit_message(message, nil, { steer = should_steer, from_agent = caller_addr })
@@ -1012,9 +1137,7 @@ function M.agent_tool(name, args, ctx, respond)
             end
             table.sort(targets, function(a, b) return a.name < b.name end)
         end
-        if #targets == 0 then
-            return tool_result("No other named agents are running.", false)
-        end
+        if #targets == 0 then return tool_result("No other named agents are running.", false) end
         if caller_session then
             for _, target in ipairs(targets) do
                 if has_wait_cycle(caller_session, target.controller) then
@@ -1220,7 +1343,8 @@ function M.complete_thread(arglead, opts)
     opts = type(opts) == "table" and opts or {}
     local query = vim.trim(arglead or "")
     local current_uri = type(opts.current_uri) == "string" and opts.current_uri ~= "" and opts.current_uri or nil
-    local current_token = type(opts.current_token) == "string" and opts.current_token ~= "" and opts.current_token or nil
+    local current_token = type(opts.current_token) == "string" and opts.current_token ~= "" and opts.current_token
+        or nil
     local current_root = project_root(opts.cwd)
     local records = history.list()
     local replaced = {}
@@ -1257,8 +1381,7 @@ function M.complete_thread(arglead, opts)
             local status = agents.status(info)
             local uri = agents.buffer_name(info)
             local sk = sid_key(info.harness, info.session_id)
-            local is_self = (current_uri and uri == current_uri)
-                or (current_token and info.token == current_token)
+            local is_self = (current_uri and uri == current_uri) or (current_token and info.token == current_token)
             local child = info.read_only == true
             local blank = not info.parent_token
                 and not info.parent_address
@@ -1270,13 +1393,11 @@ function M.complete_thread(arglead, opts)
                 if info.token then skipped_token[info.token] = true end
                 if sk then skipped_sid[sk] = true end
             elseif open and type(uri) == "string" and uri:match "^acp://%S+$" and not by_uri[uri] then
-                local title = clean_thread_title(
-                    custom_inbox_title {
-                        id = info.token,
-                        harness = info.harness,
-                        sessionId = info.session_id,
-                    } or info.title or info.session_title or info.name or info.description
-                )
+                local title = clean_thread_title(custom_inbox_title {
+                    id = info.token,
+                    harness = info.harness,
+                    sessionId = info.session_id,
+                } or info.title or info.session_title or info.name or info.description)
                 local cwd = type(info.cwd) == "string" and info.cwd or ""
                 local root = project_root(cwd)
                 local project = cwd ~= "" and vim.fs.basename(cwd) or nil
@@ -1309,9 +1430,7 @@ function M.complete_thread(arglead, opts)
             local skipped = (uri and skipped_uri[uri])
                 or (record.id and skipped_token[record.id])
                 or (sk and skipped_sid[sk])
-            local existing = (uri and by_uri[uri])
-                or (record.id and by_token[record.id])
-                or (sk and by_sid[sk])
+            local existing = (uri and by_uri[uri]) or (record.id and by_token[record.id]) or (sk and by_sid[sk])
             if existing then
                 if existing.title == "" then
                     existing.title = clean_thread_title(custom_inbox_title(record) or record.title or record.name)
@@ -1433,13 +1552,11 @@ function M.thread_reference_note(text, opts)
     for _, uri in ipairs(uris) do
         local info = live_by_uri[uri]
         if info then
-            local title = clean_thread_title(
-                custom_inbox_title {
-                    id = info.token,
-                    harness = info.harness,
-                    sessionId = info.session_id,
-                } or info.title or info.session_title or info.name
-            )
+            local title = clean_thread_title(custom_inbox_title {
+                id = info.token,
+                harness = info.harness,
+                sessionId = info.session_id,
+            } or info.title or info.session_title or info.name)
             resolved[#resolved + 1] = { uri = uri, title = title, readable = true }
         else
             local entry = find_hist(uri)
@@ -1458,9 +1575,9 @@ function M.thread_reference_note(text, opts)
     for _, ref in ipairs(resolved) do
         local label = ref.title ~= "" and (ref.uri .. " (" .. ref.title .. ")") or ref.uri
         if ref.readable then
-            lines[#lines + 1] = ('- %s — read_agent { name = %q } (or filter all = true in Lua)'):format(label, ref.uri)
+            lines[#lines + 1] = ("- %s - read_agent { name = %q } (or filter all = true in Lua)"):format(label, ref.uri)
         else
-            lines[#lines + 1] = ("- %s — archived without a saved transcript snapshot yet"):format(label)
+            lines[#lines + 1] = ("- %s - archived without a saved transcript snapshot yet"):format(label)
         end
     end
     return table.concat(lines, "\n")
@@ -1712,7 +1829,9 @@ vim.api.nvim_create_autocmd("BufReadCmd", {
                     for _, win in ipairs(vim.fn.win_findbuf(ev.buf)) do
                         if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_set_buf(win, target) end
                     end
-                    if vim.api.nvim_buf_is_valid(ev.buf) then pcall(vim.api.nvim_buf_delete, ev.buf, { force = true }) end
+                    if vim.api.nvim_buf_is_valid(ev.buf) then
+                        pcall(vim.api.nvim_buf_delete, ev.buf, { force = true })
+                    end
                 end)
             end
             return

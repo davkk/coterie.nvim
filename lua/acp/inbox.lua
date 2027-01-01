@@ -1,8 +1,10 @@
 local agents = require "acp.agents"
 local config = require "acp.config"
+local conversation = require "acp.conversation"
 local events = require "acp.events"
 local history = require "acp.history"
 local function registry() return require "acp.registry" end
+local function winbar() return require "acp.winbar" end
 
 local api = vim.api
 local uv = vim.uv or vim.loop
@@ -12,15 +14,35 @@ M.name = "coterie://inbox"
 
 local STALE = 7 * 24 * 3600
 local SIGN_NS = api.nvim_create_namespace "acp_inbox_signs"
+local SEP = " · "
+local INDENT = "    "
 
 local SIGNS = {
     question = { text = "?", hl = "CoterieInboxQuestion" },
     failed = { text = "!", hl = "CoterieInboxFailed" },
+    done = { text = "v", hl = "CoterieInboxDone" },
     working = { text = "*", hl = "CoterieInboxWorking" },
     idle = { text = "-", hl = "CoterieInboxIdle" },
 }
 
+local STATUS_RANK = {
+    idle = 1,
+    done = 2,
+    working = 3,
+    failed = 4,
+    question = 5,
+}
+
+local ATTENTION_RANK = {
+    idle = 1,
+    working = 2,
+    done = 3,
+    failed = 4,
+    question = 5,
+}
+
 local snapshots = {}
+local fork_pending = {}
 local hl_ready = false
 local refresh_pending = false
 local schedule_refresh
@@ -31,9 +53,11 @@ local function ensure_hl()
     api.nvim_set_hl(0, "CoterieInboxQuestion", { link = "DiagnosticWarn", default = true })
     api.nvim_set_hl(0, "CoterieInboxFailed", { link = "DiagnosticError", default = true })
     api.nvim_set_hl(0, "CoterieInboxWorking", { link = "DiagnosticOk", default = true })
+    api.nvim_set_hl(0, "CoterieInboxDone", { link = "DiagnosticInfo", default = true })
     api.nvim_set_hl(0, "CoterieInboxIdle", { link = "Comment", default = true })
-    api.nvim_set_hl(0, "CoterieInboxUri", { link = "Comment", default = true })
-    api.nvim_set_hl(0, "CoterieInboxSection", { link = "Title", default = true })
+    api.nvim_set_hl(0, "CoterieInboxUri", { link = "Identifier", default = true })
+    api.nvim_set_hl(0, "CoterieInboxMeta", { link = "Comment", default = true })
+    api.nvim_set_hl(0, "CoterieInboxSection", { link = "Title", bold = true, default = true })
 end
 
 local function store_path() return vim.g.acp_inbox_file or vim.fs.joinpath(vim.fn.stdpath "state", "coterie-inbox.json") end
@@ -41,6 +65,43 @@ local function store_path() return vim.g.acp_inbox_file or vim.fs.joinpath(vim.f
 local function words(text)
     if type(text) ~= "string" then return "" end
     return vim.trim((text:gsub("%s+", " ")))
+end
+
+local function sanitize(text)
+    if type(text) ~= "string" then return "" end
+    text = text:gsub("[\r\n\t]+", " ")
+    text = text:gsub("\194\183", "-")
+    text = text:gsub("\226\128\148", "-"):gsub("\226\128\147", "-")
+    text = text:gsub("[\226\128\152\226\128\153]", "'"):gsub("[\226\128\156\226\128\157]", '"')
+    text = text:gsub("\226\128\166", "...")
+    -- Collapse each non-ASCII run to one "?": Lua patterns are byte-wise,
+    -- so a per-byte replacement turned one em dash into "???".
+    text = text:gsub("[^\x20-\x7E]+", "?")
+    return words(text)
+end
+
+local function clip(text, max)
+    if #text <= max then return text end
+    return vim.trim(text:sub(1, max - 3)) .. "..."
+end
+
+local function preview_of(text)
+    if type(text) ~= "string" or text == "" then return "" end
+    local limit = 256
+    while true do
+        local rendered = sanitize(text:sub(1, limit))
+        if #rendered > 64 or limit >= #text then return clip(rendered, 64) end
+        limit = limit * 4
+    end
+end
+
+local function age_label(updated, now)
+    if type(updated) ~= "number" or updated <= 0 then return nil end
+    local delta = math.max(0, (now or os.time()) - updated)
+    if delta < 60 then return "now" end
+    if delta < 3600 then return ("%dm"):format(math.floor(delta / 60)) end
+    if delta < 86400 then return ("%dh"):format(math.floor(delta / 3600)) end
+    return ("%dd"):format(math.floor(delta / 86400))
 end
 
 local function canonical_path(p)
@@ -180,6 +241,17 @@ local function get_mark(store, aliases, raw_ids)
     return nil, nil
 end
 
+local function mark_empty(mark)
+    return not mark
+        or (
+            mark.settled == nil
+            and mark.title == nil
+            and mark.failed == nil
+            and mark.done == nil
+            and mark.status == nil
+        )
+end
+
 local function set_mark(store, key, aliases, raw_ids, mark)
     for _, alias in ipairs(aliases) do
         if alias ~= key then store.threads[alias] = nil end
@@ -187,15 +259,30 @@ local function set_mark(store, key, aliases, raw_ids, mark)
     for _, sid in ipairs(raw_ids) do
         store.legacy[sid] = nil
     end
-    if not mark or (mark.settled == nil and mark.title == nil and mark.failed == nil) then
+    if mark_empty(mark) then
         store.threads[key] = nil
     else
         store.threads[key] = {
             settled = mark.settled,
             failed = mark.failed or nil,
             title = mark.title,
+            done = mark.done == true or nil,
+            status = mark.status,
         }
     end
+end
+
+local function mark_differs(a, b)
+    a = type(a) == "table" and a or {}
+    for _, field in ipairs { "settled", "failed", "title", "done", "status" } do
+        local av, bv = a[field], b[field]
+        if field == "done" then
+            av = av == true or nil
+            bv = bv == true or nil
+        end
+        if av ~= bv then return true end
+    end
+    return false
 end
 
 ---@param ref string|{ id?: string, session_id?: string, harness?: string, record?: table }
@@ -235,8 +322,15 @@ function M.wake(ref)
     local woke = false
     update_store(function(store)
         local mark = get_mark(store, aliases, raw_ids)
-        if not mark or mark.settled ~= true then return false end
-        set_mark(store, key, aliases, raw_ids, { settled = false, title = mark.title })
+        if not mark then return false end
+        if mark.settled ~= true then return false end
+        set_mark(store, key, aliases, raw_ids, {
+            settled = false,
+            done = nil,
+            failed = nil,
+            title = mark.title,
+            status = mark.status,
+        })
         woke = true
         return true
     end)
@@ -248,8 +342,41 @@ local function sign_kind(status)
     return "idle"
 end
 
+local function session_last_text(session)
+    if type(session) ~= "table" or type(session.last_agent_text) ~= "function" then return nil end
+    local ok, text = pcall(session.last_agent_text)
+    return ok and type(text) == "string" and text ~= "" and text or nil
+end
+
+local function preview_text(item, info, status)
+    if type(info) == "table" then
+        local q = type(info.questions) == "table" and info.questions or nil
+        if q and (tonumber(q.pending) or 0) > 0 and type(q.message) == "string" and q.message ~= "" then
+            return preview_of(q.message)
+        end
+        if status == "working" then
+            if type(info.phase) == "string" and info.phase ~= "" then return preview_of(info.phase) end
+            local last = session_last_text(item.session)
+            if last then return preview_of(last) end
+            return ""
+        end
+        if type(info.error) == "string" and info.error ~= "" then return preview_of(info.error) end
+    end
+    if item.session then
+        local last = session_last_text(item.session)
+        if last then return preview_of(last) end
+    end
+    if item.record then
+        local transcript = conversation.read_transcript(item.record.transcript)
+        if transcript and type(transcript.last) == "string" and transcript.last ~= "" then
+            return preview_of(transcript.last)
+        end
+    end
+    return ""
+end
+
 local function collect_threads(root)
-    local out, by_key, by_uri, by_sid = {}, {}, {}, {}
+    local items, by_key, by_uri, by_sid = {}, {}, {}, {}
     local skipped_keys, skipped_uris, skipped_sids = {}, {}, {}
     local replaced = {}
     local records = history.list()
@@ -263,50 +390,79 @@ local function collect_threads(root)
     end
 
     local function register(item)
-        out[#out + 1] = item
-        by_key[item.key] = item
-        by_uri[item.uri] = item
+        items[#items + 1] = item
+        if item.key then by_key[item.key] = item end
+        if item.uri then by_uri[item.uri] = item end
         if item.session_id then by_sid[(item.harness or "") .. "\0" .. item.session_id] = item end
     end
 
     for _, session in ipairs(registry().all_sessions()) do
-        local info = session.info()
-        local status = agents.status(info)
-        local open = info.status ~= "dead" or info.exit_failed
-        local child = info.read_only or info.parent_token or info.parent_address
-        local blank = not child and not info.name and status == "idle" and session.is_empty()
-        local uri = agents.buffer_name(info)
-        local key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil)
-        if child or (open and blank) then
-            if key then skipped_keys[key] = true end
-            if type(uri) == "string" and uri ~= "" then skipped_uris[uri] = true end
-            if info.session_id then skipped_sids[(info.harness or "") .. "\0" .. info.session_id] = true end
-        elseif open and type(uri) == "string" and uri:match "^acp://%S+$" and not by_uri[uri] then
-            local auto_title = words(info.title or info.name or info.description)
-            local item = {
-                key = key,
-                id = info.token,
-                session_id = info.session_id,
-                harness = info.harness,
-                uri = uri,
-                auto_title = auto_title ~= "" and auto_title or "(untitled)",
-                status = sign_kind(status),
-                live = true,
-                replayed = info.replayed == true,
-                updated = info.updated_at or os.time(),
-                session = session,
-            }
-            item.aliases = item_aliases(item.id, item.harness, item.session_id)
-            item.raw_ids = legacy_ids(item.session_id)
-            register(item)
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" then
+            local status = sign_kind(agents.status(info))
+            local open = info.status ~= "dead" or info.exit_failed
+            local child_link = info.read_only or info.parent_token or info.parent_address
+            local blank = not child_link and not info.name and status == "idle" and session.is_empty()
+            local uri = agents.buffer_name(info)
+            local key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil)
+            if open and not blank and type(uri) == "string" and uri:match "^acp://%S+$" then
+                local auto_title = words(info.title or info.name or info.description)
+                local item = {
+                    key = key,
+                    id = info.token,
+                    session_id = info.session_id,
+                    harness = info.harness,
+                    name = info.name,
+                    uri = uri,
+                    auto_title = auto_title ~= "" and auto_title
+                        or (info.read_only and "subagent")
+                        or ((info.parent_token or info.parent_address) and "worker")
+                        or "(untitled)",
+                    status = status,
+                    live = true,
+                    replayed = info.replayed == true,
+                    loading = info.conn == "loading"
+                        or info.phase == "loading"
+                        or info.status == "loading"
+                        or info.status == "starting",
+                    updated = info.updated_at or os.time(),
+                    session = session,
+                    info = info,
+                    model = info.model or info.model_label,
+                    effort = info.effort or info.effort_label,
+                    visible = info.buf ~= nil and api.nvim_get_current_buf() == info.buf,
+                    is_child = child_link ~= nil,
+                    parent_ref = child_link and (info.parent_token or info.parent_address) or nil,
+                }
+                item.aliases = item_aliases(item.id, item.harness, item.session_id)
+                item.raw_ids = legacy_ids(item.session_id)
+                item.preview = preview_text(item, info, status)
+                register(item)
+            elseif blank then
+                if key then skipped_keys[key] = true end
+                if type(uri) == "string" and uri ~= "" then skipped_uris[uri] = true end
+                if info.session_id then skipped_sids[(info.harness or "") .. "\0" .. info.session_id] = true end
+            end
         end
     end
 
+    local root_cache = {}
+    local function cached_project_root(cwd)
+        if type(cwd) == "string" and cwd ~= "" then
+            local cached = root_cache[cwd]
+            if cached == nil then
+                cached = project_root(cwd) or false
+                root_cache[cwd] = cached
+            end
+            return cached or nil
+        end
+        return project_root(cwd)
+    end
+
     for _, record in ipairs(records) do
-        -- Imported session/list entries have no Coterie buffer; keep them out of the thread list.
         local coterie_thread = record.id or record.buffer or record.conversation or record.transcript
-        if coterie_thread and not record.parentAddress and not replaced[record.sessionId] then
-            local rec_root = project_root(record.cwd)
+        if coterie_thread and not replaced[record.sessionId] then
+            local rec_root = cached_project_root(record.cwd)
             local sid_key = (record.harness or "") .. "\0" .. record.sessionId
             local key = canonical_key(record.id, record.harness, record.sessionId)
             local uri = registry().history_uri(record)
@@ -320,7 +476,38 @@ local function collect_threads(root)
                 end
                 live.aliases = item_aliases(live.id, live.harness, live.session_id, live.record)
                 live.raw_ids = legacy_ids(live.session_id, live.record)
-            elseif not skipped and rec_root == root and uri and not by_uri[uri] and key and not by_key[key] then
+            elseif not skipped and record.parentAddress and uri and not by_uri[uri] and key and not by_key[key] then
+                local auto_title = words(record.title or record.name)
+                local item = {
+                    key = key,
+                    id = record.id,
+                    session_id = record.sessionId,
+                    harness = record.harness,
+                    uri = uri,
+                    auto_title = auto_title ~= "" and auto_title or "worker",
+                    status = "idle",
+                    live = false,
+                    replayed = false,
+                    updated = record.updatedAt or 0,
+                    record = record,
+                    model = record.model,
+                    effort = record.effort,
+                    is_child = true,
+                    parent_ref = record.parentAddress,
+                }
+                item.aliases = item_aliases(item.id, item.harness, item.session_id, record)
+                item.raw_ids = legacy_ids(item.session_id, record)
+                item.preview = preview_text(item, nil, "idle")
+                register(item)
+            elseif
+                not skipped
+                and not record.parentAddress
+                and rec_root == root
+                and uri
+                and not by_uri[uri]
+                and key
+                and not by_key[key]
+            then
                 local auto_title = words(record.title or record.name)
                 local item = {
                     key = key,
@@ -334,65 +521,150 @@ local function collect_threads(root)
                     replayed = false,
                     updated = record.updatedAt or 0,
                     record = record,
+                    model = record.model,
+                    effort = record.effort,
+                    is_child = false,
                 }
                 item.aliases = item_aliases(item.id, item.harness, item.session_id, record)
                 item.raw_ids = legacy_ids(item.session_id, record)
+                item.preview = preview_text(item, nil, "idle")
                 register(item)
             end
         end
     end
 
+    local lookup = {}
+    for _, item in ipairs(items) do
+        local keys = {}
+        if item.id then keys[#keys + 1] = item.id end
+        if item.name then keys[#keys + 1] = item.name end
+        if item.session_id then keys[#keys + 1] = item.session_id end
+        if item.uri then keys[#keys + 1] = item.uri end
+        for _, key in ipairs(keys) do
+            if not lookup[key] then lookup[key] = item end
+        end
+    end
+    local roots = {}
+    for _, item in ipairs(items) do
+        local parent = item.is_child and item.parent_ref and lookup[item.parent_ref] or nil
+        if parent and parent ~= item then
+            item.parent = parent
+            parent.children = parent.children or {}
+            parent.children[#parent.children + 1] = item
+        else
+            roots[#roots + 1] = item
+        end
+    end
+    return roots
+end
+
+local function advance_mark(mark, item)
+    local m = {
+        settled = mark.settled,
+        failed = mark.failed,
+        title = mark.title,
+        done = mark.done == true or nil,
+        status = mark.status,
+    }
+    local cur = item.status
+    local transient = item.replayed == true or item.loading == true
+    local new_failure = cur == "failed" and not mark.failed and not transient
+    local completed = item.live and mark.status == "working" and cur == "idle" and not transient
+
+    if not transient and m.settled == true and (cur == "question" or new_failure) then m.settled = false end
+
+    if not transient then
+        if cur == "working" or cur == "question" or cur == "failed" then
+            m.done = nil
+        elseif cur == "idle" then
+            if completed and not m.settled and not item.visible then m.done = true end
+        end
+        if m.settled == true then m.done = nil end
+    end
+
+    if item.live and not transient then
+        m.status = cur
+        m.failed = cur == "failed" or nil
+    end
+
+    item.settled = m.settled == true
+    item.done = (not item.settled) and m.done == true
+
+    local own = cur
+    if cur == "idle" and item.done then own = "done" end
+    item.own_status = own
+    local aggregate = own
+    for _, child in ipairs(item.children or {}) do
+        if STATUS_RANK[child.sign] > STATUS_RANK[aggregate] then aggregate = child.sign end
+    end
+    item.sign = aggregate
+    item.unseen = item.done
+    for _, child in ipairs(item.children or {}) do
+        if child.unseen then item.unseen = true end
+    end
+    return m
+end
+
+local function process_item(item, changed, store)
+    for _, child in ipairs(item.children or {}) do
+        process_item(child, changed, store)
+    end
+    local mark = get_mark(store, item.aliases, item.raw_ids) or {}
+    local next_mark = advance_mark(mark, item)
+    if mark_differs(mark, next_mark) then changed[#changed + 1] = { item = item, mark = next_mark } end
+    if not item.live and not item.settled and item.updated > 0 and os.time() - item.updated > STALE then
+        item.settled = true
+        item.done = false
+        item.unseen = false
+    end
+end
+
+local function sort_children(children)
+    local out = {}
+    for _, child in ipairs(children or {}) do
+        out[#out + 1] = child
+    end
+    table.sort(out, function(a, b)
+        local ar, br = ATTENTION_RANK[a.sign] or 0, ATTENTION_RANK[b.sign] or 0
+        if ar ~= br then return ar > br end
+        if a.updated ~= b.updated then return a.updated > b.updated end
+        return a.key < b.key
+    end)
     return out
 end
 
-local function classify(item, mark, now)
-    local settled = mark and mark.settled
-    if settled == true then
-        local failed = item.status == "failed"
-        if item.status == "question" or (failed and not mark.failed and not item.replayed) then return false, true end
-        return true, false
-    end
-    if settled == false then return false, false end
-    if not item.live and now - (item.updated or 0) > STALE then return true, false end
-    return false, false
+local function meta_for_line(item, now)
+    local parts = {}
+    local age = age_label(item.updated, now)
+    if age then parts[#parts + 1] = age end
+    local preview = sanitize(item.preview or "")
+    if preview ~= "" then parts[#parts + 1] = clip(preview, 64) end
+    if #parts == 0 then return nil end
+    return table.concat(parts, SEP)
 end
 
 local function build(root)
     local store = load_store()
     local now = os.time()
-    local wakes = {}
-    local active, settled = {}, {}
-    local items = collect_threads(root)
+    local roots = collect_threads(root)
+    local changed = {}
 
-    for _, item in ipairs(items) do
-        local mark = get_mark(store, item.aliases, item.raw_ids)
-        local is_settled, woken = classify(item, mark, now)
-        if woken then wakes[#wakes + 1] = { item = item, title = mark and mark.title or nil } end
-        item.settled = is_settled
-        local custom_title = mark and words(mark.title) or ""
-        item.rendered_title = custom_title ~= "" and custom_title or item.auto_title
-        if is_settled then
-            settled[#settled + 1] = item
-        else
-            active[#active + 1] = item
-        end
+    for _, item in ipairs(roots) do
+        process_item(item, changed, store)
     end
 
-    if #wakes > 0 then
+    if #changed > 0 then
         update_store(function(fresh)
-            for _, wake in ipairs(wakes) do
-                local current = get_mark(fresh, wake.item.aliases, wake.item.raw_ids)
-                set_mark(fresh, wake.item.key, wake.item.aliases, wake.item.raw_ids, {
-                    settled = false,
-                    title = current and current.title or wake.title,
-                })
+            for _, entry in ipairs(changed) do
+                local item = entry.item
+                set_mark(fresh, item.key, item.aliases, item.raw_ids, entry.mark)
             end
             return true
         end)
     end
 
-    local saved_order = type(store.order[root]) == "table" and store.order[root] or {}
     local rank = {}
+    local saved_order = type(store.order[root]) == "table" and store.order[root] or {}
     for i, key in ipairs(saved_order) do
         if type(key) == "string" and not rank[key] then rank[key] = i end
     end
@@ -402,17 +674,19 @@ local function build(root)
         end
     end
 
-    local unranked, ranked = {}, {}
-    for _, item in ipairs(active) do
-        local r = item_rank(item)
-        if r then
-            item._rank = r
-            ranked[#ranked + 1] = item
-        else
-            unranked[#unranked + 1] = item
+    local active, ranked = {}, {}
+    for _, item in ipairs(roots) do
+        if not item.settled then
+            local r = item_rank(item)
+            if r then
+                item._rank = r
+                ranked[#ranked + 1] = item
+            else
+                active[#active + 1] = item
+            end
         end
     end
-    table.sort(unranked, function(a, b)
+    table.sort(active, function(a, b)
         if a.updated ~= b.updated then return a.updated > b.updated end
         return a.key < b.key
     end)
@@ -421,81 +695,297 @@ local function build(root)
         return a.key < b.key
     end)
     local ordered_active = {}
-    vim.list_extend(ordered_active, unranked)
+    vim.list_extend(ordered_active, active)
     vim.list_extend(ordered_active, ranked)
-
-    table.sort(settled, function(a, b)
-        if a.updated ~= b.updated then return a.updated > b.updated end
-        return a.key < b.key
-    end)
-
-    local lines, by_uri = {}, {}
-    local function append_item(item)
-        lines[#lines + 1] = item.uri .. "  " .. item.rendered_title
-        by_uri[item.uri] = item
+    for i, item in ipairs(ordered_active) do
+        item._seq = i
     end
 
-    for _, item in ipairs(ordered_active) do
-        append_item(item)
-    end
-    if #settled > 0 then
-        if #ordered_active > 0 then lines[#lines + 1] = "" end
-        lines[#lines + 1] = "# settled"
-        for _, item in ipairs(settled) do
-            append_item(item)
+    local unsettled, settled_items = {}, {}
+    local counts = { needs = 0, failed = 0, working = 0 }
+    for _, item in ipairs(roots) do
+        if item.settled then
+            settled_items[#settled_items + 1] = item
+        else
+            unsettled[#unsettled + 1] = item
+            if item.sign == "question" or item.sign == "done" then
+                counts.needs = counts.needs + 1
+            elseif item.sign == "failed" then
+                counts.failed = counts.failed + 1
+            else
+                counts.working = counts.working + 1
+            end
         end
     end
 
-    return lines, {
-        root = root,
-        items = items,
-        by_uri = by_uri,
-    }
+    local function attach_mark_titles()
+        local store_now = load_store()
+        local function set_titles(item)
+            local mark = get_mark(store_now, item.aliases, item.raw_ids)
+            local title = mark and words(mark.title) or ""
+            item.mark_title = title ~= "" and title or nil
+            item.rendered_title = item.mark_title or item.auto_title
+            for _, child in ipairs(item.children or {}) do
+                set_titles(child)
+            end
+        end
+        for _, item in ipairs(roots) do
+            set_titles(item)
+        end
+    end
+    attach_mark_titles()
+
+    local function sort_group(list)
+        table.sort(list, function(a, b)
+            local as, bs = a._seq or math.huge, b._seq or math.huge
+            if as ~= bs then return as < bs end
+            if a.updated ~= b.updated then return a.updated > b.updated end
+            return a.key < b.key
+        end)
+    end
+    table.sort(unsettled, function(a, b)
+        local ar, br = ATTENTION_RANK[a.sign] or 0, ATTENTION_RANK[b.sign] or 0
+        if ar ~= br then return ar > br end
+        if a.updated ~= b.updated then return a.updated > b.updated end
+        local arn, brn = a._rank or math.huge, b._rank or math.huge
+        if arn ~= brn then return arn < brn end
+        return a.key < b.key
+    end)
+    sort_group(settled_items)
+
+    local lines, rows, by_uri, all_by_uri = {}, {}, {}, {}
+    local function add(text, meta)
+        lines[#lines + 1] = text
+        if meta then rows[#lines] = meta end
+    end
+
+    local function render_item(item, depth)
+        local indent = string.rep(INDENT, depth)
+        local title = sanitize(item.rendered_title or "")
+        if title == "" then title = "(untitled)" end
+        local line = indent .. item.uri .. "  " .. title
+        local spec = SIGNS[item.sign] or SIGNS.idle
+        local meta = {
+            item = item,
+            sign = spec.text,
+            sign_hl = spec.hl,
+            uri_start = #indent + 1,
+            uri_end = #indent + #item.uri,
+        }
+        add(line, meta)
+        all_by_uri[item.uri] = item
+        if depth == 0 then by_uri[item.uri] = item end
+        for _, child in ipairs(sort_children(item.children)) do
+            render_item(child, depth + 1)
+        end
+    end
+
+    local function add_section(name, list)
+        if #list == 0 then return end
+        if #lines > 0 then add "" end
+        add("# " .. name)
+        for _, item in ipairs(list) do
+            render_item(item, 0)
+        end
+    end
+    for _, item in ipairs(unsettled) do
+        render_item(item, 0)
+    end
+    add_section("settled", settled_items)
+
+    return lines,
+        {
+            root = root,
+            items = roots,
+            top_items = roots,
+            by_uri = by_uri,
+            all_by_uri = all_by_uri,
+            rows = rows,
+            lines = lines,
+            counts = counts,
+            now = now,
+        }
 end
 
-local function decorate_rows(buf, lines, snapshot)
+local function decorate_rows(buf, snapshot)
     ensure_hl()
     api.nvim_buf_clear_namespace(buf, SIGN_NS, 0, -1)
+    if not snapshot then return end
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    local fork_rows = {}
+    local pending = fork_pending[buf]
+    if pending then
+        local function line_title(rest)
+            local text = vim.trim(rest or "")
+            local idx = text:find(SEP, 1, true)
+            if idx then text = vim.trim(text:sub(1, idx - 1)) end
+            return words(text)
+        end
+        local grouped = {}
+        for row, line in ipairs(lines) do
+            if not line:match "^%s*$" and not line:match "^%s+%S" then
+                local uri, rest = line:match "^(acp://%S+)%s*(.*)$"
+                if uri then
+                    local group = grouped[uri] or {}
+                    group[#group + 1] = { row = row, title = line_title(rest) }
+                    grouped[uri] = group
+                end
+            end
+        end
+        for _, fork in ipairs(pending.forks or {}) do
+            local group = grouped[fork.uri]
+            local row
+            if group then
+                for _, entry in ipairs(group) do
+                    if entry.title == fork.title or entry.row == fork.row then
+                        row = entry.row
+                        break
+                    end
+                end
+                if not row then
+                    local item = snapshot.by_uri and snapshot.by_uri[fork.uri] or nil
+                    local rendered = item and item.rendered_title or ""
+                    local differing = {}
+                    for _, entry in ipairs(group) do
+                        if entry.title ~= rendered then differing[#differing + 1] = entry end
+                    end
+                    row = (#differing == 1 and differing[1].row) or (group[2] and group[2].row)
+                end
+            end
+            if row then fork_rows[row] = true end
+        end
+    end
+    if next(fork_rows) ~= nil then winbar().ensure_mode_hl() end
     for row, line in ipairs(lines) do
-        local item = snapshot.by_uri[line:match "^acp://%S+"]
+        local indent, uri = line:match "^(%s*)(acp://%S+)"
+        local item = uri and snapshot.all_by_uri and snapshot.all_by_uri[uri]
         if item then
-            local spec = SIGNS[item.status] or SIGNS.idle
+            local spec = SIGNS[item.sign] or SIGNS.idle
             api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
-                end_col = #item.uri,
-                hl_group = "CoterieInboxUri",
                 sign_text = spec.text,
                 sign_hl_group = spec.hl,
                 priority = 10,
             })
+            local start_col = #indent
+            local end_col = start_col + #uri
+            if end_col <= #line then
+                api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, start_col, {
+                    end_col = end_col,
+                    hl_group = "CoterieInboxUri",
+                    priority = 10,
+                })
+            end
+            local meta = meta_for_line(item, snapshot.now)
+            if meta then
+                -- EOL virtual text sits right of the title on the same
+                -- screen line and truncates at the window edge instead
+                -- of wrapping when there is no room for it.
+                api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
+                    virt_text = { { "  " .. meta, "CoterieInboxMeta" } },
+                    virt_text_pos = "eol",
+                    priority = 10,
+                })
+            end
+            if fork_rows[row] then
+                api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
+                    virt_text = { { " [Forking]", "AcpWinbarMode" } },
+                    virt_text_pos = "eol",
+                    priority = 11,
+                })
+            end
         end
     end
 end
 
+local function update_winbar(buf)
+    local snapshot = snapshots[buf]
+    if not snapshot or not snapshot.counts then return end
+    local counts = {}
+    local function add(n, label)
+        if n and n > 0 then counts[#counts + 1] = { text = ("%d %s"):format(n, label), group = "AcpWinbarQueue" } end
+    end
+    add(snapshot.counts.needs, "need feedback")
+    add(snapshot.counts.failed, "failed")
+    add(snapshot.counts.working, "working")
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+        if api.nvim_win_is_valid(win) then
+            vim.wo[win].winbar = winbar().render {
+                harness = "coterie",
+                counts = counts,
+                width = api.nvim_win_get_width(win),
+            }
+        end
+    end
+end
+
+local function line_indent(text)
+    if text == nil or text == "" then return -1 end
+    local ws = text:match "^%s*" or ""
+    return #ws
+end
+
+local function folded_section_name(line)
+    local header = line:match "^#%s+(.-)%s*$"
+    if not header then return nil end
+    local name = vim.trim(header):lower()
+    if name == "settled" then return name end
+end
+
 function M._foldexpr(lnum)
     local line = vim.fn.getline(lnum)
-    if line:match "^#%s+settled%s*$" then return ">1" end
+    local section = folded_section_name(line)
+    if section then return ">1" end
+    if line:match "^#%s+" then return "0" end
+    if line:match "^%s*$" then return "0" end
+    local indent = #(line:match "^%s*" or "")
+    local folded = false
     for row = lnum - 1, 1, -1 do
-        if vim.fn.getline(row):match "^#%s+settled%s*$" then return "1" end
+        local prev = vim.fn.getline(row)
+        local header = prev:match "^#%s+(.-)%s*$"
+        if header then
+            local name = vim.trim(header):lower()
+            folded = name == "settled"
+            break
+        end
     end
-    return "0"
+    local base = folded and 1 or 0
+    local level = base + math.floor(indent / #INDENT)
+    local next_line = vim.fn.getline(lnum + 1)
+    local next_indent = line_indent(next_line)
+    if next_indent > indent and not next_line:match "^#%s+" then return ">" .. tostring(level + 1) end
+    if level == 0 then return "0" end
+    return tostring(level)
 end
 
 function M._foldtext()
-    local count = math.max(0, vim.v.foldend - vim.v.foldstart)
-    return ("+-- %d settled"):format(count)
-end
-
-local function settled_header_line(buf)
-    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-    for i, line in ipairs(lines) do
-        if line:match "^#%s+settled%s*$" then return i end
+    local first = vim.fn.getline(vim.v.foldstart)
+    local header = first:match "^#%s+(.-)%s*$"
+    local name = header and vim.trim(header):lower() or nil
+    if name == "settled" then
+        local count = 0
+        for row = vim.v.foldstart + 1, vim.v.foldend do
+            if vim.fn.getline(row):match "^acp://%S+" then count = count + 1 end
+        end
+        return ("+-- %d %s"):format(count, name)
     end
+    local hidden = vim.v.foldend - vim.v.foldstart
+    return first .. ("  (+%d lines)"):format(hidden)
 end
 
 local FOLDEXPR = "v:lua.require'acp.inbox'._foldexpr(v:lnum)"
 
-local function setup_window(win, close_settled)
+local function folded_headers(buf)
+    local out = {}
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    for i, line in ipairs(lines) do
+        if folded_section_name(line) then out[#out + 1] = i end
+    end
+    return out
+end
+
+local function setup_window(win, close_sections)
     if not api.nvim_win_is_valid(win) then return end
+    local buf = api.nvim_win_get_buf(win)
     api.nvim_win_call(win, function()
         local fresh = vim.wo[0][0].foldexpr ~= FOLDEXPR
         vim.wo[0][0].wrap = true
@@ -506,30 +996,48 @@ local function setup_window(win, close_settled)
         vim.wo[0][0].foldexpr = FOLDEXPR
         vim.wo[0][0].foldtext = "v:lua.require'acp.inbox'._foldtext()"
         vim.wo[0][0].foldenable = true
-        if fresh or close_settled then
-            vim.wo[0][0].foldlevel = 0
+        if fresh or close_sections then
+            vim.wo[0][0].foldlevel = 99
             vim.cmd "silent! normal! zx"
-            local header = settled_header_line(api.nvim_win_get_buf(win))
-            if header and header < vim.fn.line "$" then vim.cmd(("silent! %dfoldclose"):format(header)) end
+            for _, header in ipairs(folded_headers(buf)) do
+                if header < vim.fn.line "$" then vim.cmd(("silent! %dfoldclose"):format(header)) end
+            end
         end
     end)
+    update_winbar(buf)
 end
 
-local function capture_views(buf)
+local function snapshot_has_fold_header(snapshot, name)
+    if not snapshot or type(snapshot.lines) ~= "table" then return false end
+    for _, line in ipairs(snapshot.lines) do
+        if folded_section_name(line) == name then return true end
+    end
+    return false
+end
+
+local function capture_views(buf, previous_snapshot)
     local views = {}
-    local old_header = settled_header_line(buf)
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    local headers = {}
+    for i, line in ipairs(lines) do
+        local name = folded_section_name(line)
+        if name then headers[name] = i end
+    end
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
         if api.nvim_win_is_valid(win) then
             api.nvim_win_call(win, function()
                 local pos = api.nvim_win_get_cursor(win)
                 local line = api.nvim_buf_get_lines(buf, pos[1] - 1, pos[1], false)[1] or ""
-                local settled_open = false
-                if old_header then settled_open = vim.fn.foldclosed(old_header) == -1 end
+                local folded_open = {}
+                for name, row in pairs(headers) do
+                    folded_open[name] = snapshot_has_fold_header(previous_snapshot, name)
+                        and vim.fn.foldclosed(row) == -1
+                end
                 views[win] = {
                     row = pos[1],
                     col = pos[2],
-                    uri = line:match "^(acp://%S+)",
-                    settled_open = settled_open,
+                    uri = line:match "^%s*(acp://%S+)",
+                    folded_open = folded_open,
                 }
             end)
         end
@@ -538,23 +1046,27 @@ local function capture_views(buf)
 end
 
 local function restore_views(buf, views, lines, force_close)
+    local headers = {}
     local uri_row = {}
-    local new_header
     for i, line in ipairs(lines) do
-        local uri = line:match "^(acp://%S+)"
+        local name = folded_section_name(line)
+        if name then headers[name] = i end
+        local uri = line:match "^%s*(acp://%S+)"
         if uri then uri_row[uri] = i end
-        if not new_header and line:match "^#%s+settled%s*$" then new_header = i end
     end
     local max_row = math.max(1, #lines)
     for win, view in pairs(views) do
         if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
             api.nvim_win_call(win, function()
-                if new_header and new_header < max_row then
-                    vim.cmd "silent! normal! zx"
-                    if not force_close and view.settled_open then
-                        vim.cmd(("silent! %dfoldopen"):format(new_header))
-                    else
-                        vim.cmd(("silent! %dfoldclose"):format(new_header))
+                vim.cmd "silent! normal! zx"
+                for name, row in pairs(headers) do
+                    if row and row < vim.fn.line "$" then
+                        local open = not force_close and view.folded_open and view.folded_open[name]
+                        if open then
+                            vim.cmd(("silent! %dfoldopen"):format(row))
+                        else
+                            vim.cmd(("silent! %dfoldclose"):format(row))
+                        end
                     end
                 end
                 local target_row = (view.uri and uri_row[view.uri]) or math.min(view.row, max_row)
@@ -570,17 +1082,19 @@ local function render(buf, opts)
     opts = opts or {}
     if not api.nvim_buf_is_valid(buf) then return end
     local root = project_root(vim.fn.getcwd())
+    local old_snapshot = snapshots[buf]
     local lines, snapshot = build(root)
     snapshots[buf] = snapshot
 
     local current = api.nvim_buf_get_lines(buf, 0, -1, false)
     if vim.deep_equal(lines, current) then
-        decorate_rows(buf, lines, snapshot)
+        decorate_rows(buf, snapshot)
         vim.bo[buf].modified = false
+        update_winbar(buf)
         return
     end
 
-    local views = capture_views(buf)
+    local views = capture_views(buf, old_snapshot)
     local levels = vim.bo[buf].undolevels
     if opts.initial then
         vim.bo[buf].undolevels = -1
@@ -589,29 +1103,144 @@ local function render(buf, opts)
     end
     api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     if opts.initial then vim.bo[buf].undolevels = levels end
-    decorate_rows(buf, lines, snapshot)
+    decorate_rows(buf, snapshot)
     vim.bo[buf].modified = false
+    update_winbar(buf)
     restore_views(buf, views, lines, opts.initial)
 end
 
-local function parse(lines, snapshot)
-    local seen, active_order, in_settled = {}, {}, false
-    for row, line in ipairs(lines) do
-        if line:match "^#%s+settled%s*$" then
-            in_settled = true
-        elseif line:match "%S" then
-            local uri, rest = line:match "^(acp://%S+)%s*(.*)$"
-            local item = uri and snapshot.by_uri[uri] or nil
-            if not item then return nil, ("line %d is not a known thread"):format(row) end
-            if seen[uri] then return nil, ("line %d duplicates %s"):format(row, uri) end
-            seen[uri] = { settled = in_settled, title = words(rest) }
-            if not in_settled then active_order[#active_order + 1] = item.key end
-        end
-    end
-    return seen, active_order
+local function split_title_rest(rest)
+    local idx = rest:find(SEP, 1, true)
+    if not idx then return vim.trim(rest), "" end
+    return vim.trim(rest:sub(1, idx - 1)), rest:sub(idx + #SEP)
 end
 
-local function close_settled_item(item)
+local function parse(lines, snapshot)
+    local entries, grouped = {}, {}
+    local section = "active"
+    for row, line in ipairs(lines) do
+        local header = line:match "^#%s+(.-)%s*$"
+        if header then
+            local h = vim.trim(header):lower()
+            if h:match "^settled" then
+                section = "settled"
+            else
+                section = "active"
+            end
+        elseif not line:match "^%s*$" and not line:match "^%s+%S" then
+            local uri, rest = line:match "^(acp://%S+)%s*(.*)$"
+            local item = uri and snapshot.by_uri[uri] or nil
+            if not item then
+                if uri and snapshot.all_by_uri and snapshot.all_by_uri[uri] then
+                    return nil, ("line %d is a worker thread; fork its parent instead"):format(row)
+                end
+                return nil, ("line %d is not a known thread"):format(row)
+            end
+            local group = grouped[uri] or {}
+            if #group >= 2 then return nil, ("line %d duplicates %s"):format(row, uri) end
+            local entry = {
+                row = row,
+                uri = uri,
+                item = item,
+                section = section,
+                title = words(split_title_rest(rest)),
+            }
+            entries[#entries + 1] = entry
+            group[#group + 1] = entry
+            grouped[uri] = group
+        end
+    end
+
+    local seen, active_order, forks, originals = {}, {}, {}, {}
+    for uri, group in pairs(grouped) do
+        local orig = group[1]
+        local fork_entry
+        if #group == 2 then
+            local rendered = group[1].item.rendered_title or ""
+            local differing = {}
+            for _, entry in ipairs(group) do
+                if entry.title ~= rendered then differing[#differing + 1] = entry end
+            end
+            if #differing == 1 then
+                fork_entry = differing[1]
+                orig = group[1] == fork_entry and group[2] or group[1]
+            else
+                fork_entry = group[2]
+            end
+            local base = rendered ~= "" and rendered or "(untitled)"
+            local fork_title = fork_entry.title
+            if fork_title == "" or fork_title == "(untitled)" or fork_title == rendered then
+                fork_title = base .. " (copy)"
+            end
+            forks[#forks + 1] = { item = group[1].item, uri = uri, title = fork_title, row = fork_entry.row }
+        end
+        originals[uri] = orig
+    end
+    table.sort(forks, function(a, b) return a.row < b.row end)
+
+    for _, entry in ipairs(entries) do
+        if originals[entry.uri] == entry then
+            seen[entry.uri] = {
+                settled = entry.section == "settled",
+                title = entry.title,
+            }
+            if entry.section == "active" then active_order[#active_order + 1] = entry.item.key end
+        end
+    end
+    for _, fork in ipairs(forks) do
+        for _, entry in ipairs(entries) do
+            if entry.section == "active" and originals[entry.uri] == entry then
+                if entry.row < fork.row then
+                    fork.prev_key = entry.item.key
+                elseif entry.row > fork.row and not fork.next_key then
+                    fork.next_key = entry.item.key
+                end
+            end
+        end
+    end
+    return seen, active_order, forks
+end
+
+local function fork_block_reason(item)
+    local sid = item.session_id or (item.record and item.record.sessionId)
+    if type(sid) ~= "string" or sid == "" then return "the thread has no session ID yet" end
+    if item.session then
+        local ok, info = pcall(item.session.info)
+        if ok and type(info) == "table" then
+            if info.busy or info.status == "busy" or info.status == "starting" or info.status == "loading" then
+                return "wait for the thread to finish before forking it"
+            end
+            local ok_status, status = pcall(agents.status, info)
+            if ok_status and (status == "working" or status == "question") then
+                return "wait for the thread to finish before forking it"
+            end
+        end
+    elseif item.status == "working" or item.status == "question" then
+        return "wait for the thread to finish before forking it"
+    end
+    return nil
+end
+
+local function descendants(item, out, seen)
+    out = out or {}
+    seen = seen or {}
+    for _, child in ipairs(item.children or {}) do
+        if not seen[child] then
+            seen[child] = true
+            out[#out + 1] = child
+            descendants(child, out, seen)
+        end
+    end
+    return out
+end
+
+local function close_settled_item(item, closing)
+    closing = closing or {}
+    if closing[item] then return end
+    closing[item] = true
+    for _, child in ipairs(item.children or {}) do
+        close_settled_item(child, closing)
+    end
     if item.session and type(item.session.close) == "function" then
         local ok, err = pcall(item.session.close)
         if not ok then
@@ -628,19 +1257,43 @@ end
 local function write(buf)
     local snapshot = snapshots[buf]
     if not snapshot then return end
-    local seen, active_order = parse(api.nvim_buf_get_lines(buf, 0, -1, false), snapshot)
+    if fork_pending[buf] then
+        vim.notify(
+            "Coterie: fork in progress; wait for it to finish before writing the inbox again",
+            vim.log.levels.WARN
+        )
+        return
+    end
+    local seen, active_order, forks = parse(api.nvim_buf_get_lines(buf, 0, -1, false), snapshot)
     if not seen then return vim.notify("Coterie: " .. tostring(active_order), vim.log.levels.ERROR) end
+    for _, fork in ipairs(forks or {}) do
+        local reason = fork_block_reason(fork.item)
+        if reason then
+            return vim.notify(("Coterie: could not fork %q: %s"):format(fork.title, reason), vim.log.levels.ERROR)
+        end
+    end
 
     local kept_question = {}
+    local forgotten = {}
     local to_close = {}
+    local queued_close = {}
+    local function queue_close(item)
+        if queued_close[item] then return end
+        queued_close[item] = true
+        to_close[#to_close + 1] = item
+    end
     local title_changed = false
     update_store(function(store)
-        for _, item in ipairs(snapshot.items) do
+        for _, item in ipairs(snapshot.top_items or {}) do
             local line = seen[item.uri]
+            local forget = not line and item.settled == true
+            if forget then forgotten[#forgotten + 1] = item end
             local existing = get_mark(store, item.aliases, item.raw_ids)
             local next_mark = {
-                settled = existing and existing.settled,
+                settled = existing and existing.settled or nil,
+                done = existing and existing.done or nil,
                 failed = existing and existing.failed or nil,
+                status = existing and existing.status or nil,
                 title = existing and existing.title or nil,
             }
             local current_status = item.status
@@ -648,18 +1301,29 @@ local function write(buf)
                 local ok, live_info = pcall(item.session.info)
                 if ok and type(live_info) == "table" then current_status = sign_kind(agents.status(live_info)) end
             end
-            if not line or line.settled then
+            local want_settled = not forget and ((not line) or line.settled)
+            if want_settled and current_status == "question" and not item.settled then
+                local label = (line and line.title ~= "" and line.title) or item.rendered_title
+                kept_question[#kept_question + 1] = label
+                want_settled = false
+            end
+            if want_settled then
                 if not item.settled then
-                    if current_status == "question" then
-                        next_mark.settled = false
-                        next_mark.failed = nil
-                        local label = (line and line.title ~= "" and line.title) or item.rendered_title
-                        kept_question[#kept_question + 1] = label
-                    else
-                        next_mark.settled = true
-                        next_mark.failed = current_status == "failed" or nil
-                        to_close[#to_close + 1] = item
+                    next_mark.settled = true
+                    next_mark.failed = current_status == "failed" or nil
+                    queue_close(item)
+                end
+                next_mark.done = nil
+                local kids = descendants(item)
+                for _, child in ipairs(kids) do
+                    local child_mark = get_mark(store, child.aliases, child.raw_ids)
+                    if not child_mark or child_mark.settled ~= true then
+                        set_mark(store, child.key, child.aliases, child.raw_ids, {
+                            settled = true,
+                            title = child_mark and child_mark.title or nil,
+                        })
                     end
+                    if child.session then queue_close(child) end
                 end
             else
                 if item.settled then
@@ -675,7 +1339,12 @@ local function write(buf)
                     next_mark.title = line.title
                 end
             end
-            set_mark(store, item.key, item.aliases, item.raw_ids, next_mark)
+            if forget then
+                for _, child in ipairs(descendants(item)) do
+                    set_mark(store, child.key, child.aliases, child.raw_ids, {})
+                end
+            end
+            set_mark(store, item.key, item.aliases, item.raw_ids, forget and {} or next_mark)
         end
         store.order[snapshot.root] = #active_order > 0 and active_order or nil
         return true
@@ -685,19 +1354,160 @@ local function write(buf)
         close_settled_item(item)
     end
 
-    render(buf, { keep_undo = true })
-    if title_changed then events.emit "inbox_titles_changed" end
-    if #kept_question == 1 then
+    if #forgotten > 0 then
+        local entries, segment_files = {}, {}
+        local function collect_forget(item)
+            if item.session_id then entries[#entries + 1] = { sessionId = item.session_id, harness = item.harness } end
+            local record = item.record
+            if record then
+                if record.sessionId then
+                    entries[#entries + 1] = { sessionId = record.sessionId, harness = record.harness }
+                end
+                for _, seg in ipairs(record.conversation and record.conversation.segments or {}) do
+                    if type(seg) == "table" then
+                        if seg.sessionId then
+                            entries[#entries + 1] = { sessionId = seg.sessionId, harness = seg.harness }
+                        end
+                        if seg.snapshot then segment_files[#segment_files + 1] = seg.snapshot end
+                    end
+                end
+            end
+            for _, child in ipairs(item.children or {}) do
+                collect_forget(child)
+            end
+        end
+        for _, item in ipairs(forgotten) do
+            collect_forget(item)
+            close_settled_item(item)
+        end
+        history.forget(entries)
+        for _, name in ipairs(segment_files) do
+            conversation.delete_snapshot(name)
+        end
         vim.notify(
-            ("Coterie: kept %q active — answer or decline its question first."):format(kept_question[1]),
-            vim.log.levels.INFO
-        )
-    elseif #kept_question > 1 then
-        vim.notify(
-            ("Coterie: kept %d threads active — answer or decline their questions first."):format(#kept_question),
+            ("Coterie: forgot %d %s"):format(#forgotten, #forgotten == 1 and "thread" or "threads"),
             vim.log.levels.INFO
         )
     end
+
+    local function notify_kept()
+        if #kept_question == 1 then
+            vim.notify(
+                ("Coterie: kept %q active - answer or decline its question first."):format(kept_question[1]),
+                vim.log.levels.INFO
+            )
+        elseif #kept_question > 1 then
+            vim.notify(
+                ("Coterie: kept %d threads active - answer or decline their questions first."):format(#kept_question),
+                vim.log.levels.INFO
+            )
+        end
+    end
+
+    if forks and #forks > 0 then
+        fork_pending[buf] = { count = #forks, forks = forks }
+        for _, fork in ipairs(forks) do
+            registry().fork_session(fork.item, {
+                title = fork.title,
+                on_done = function(err, info)
+                    vim.schedule(function()
+                        if not api.nvim_buf_is_valid(buf) then
+                            fork_pending[buf] = nil
+                            return
+                        end
+                        local pending = fork_pending[buf]
+                        local last = true
+                        if pending and pending.forks then
+                            for i, entry in ipairs(pending.forks) do
+                                if entry == fork then
+                                    table.remove(pending.forks, i)
+                                    break
+                                end
+                            end
+                            pending.count = math.max(0, (pending.count or 1) - 1)
+                            last = pending.count == 0
+                            if last then fork_pending[buf] = nil end
+                        end
+                        local new_uri
+                        if err or not info then
+                            vim.notify(
+                                ("Coterie: could not fork %q: %s"):format(
+                                    fork.title,
+                                    tostring(err or "no session returned")
+                                ),
+                                vim.log.levels.ERROR
+                            )
+                        else
+                            new_uri = agents.buffer_name(info)
+                            local key = canonical_key(info.token, info.harness, info.session_id)
+                                or (new_uri and ("uri:" .. new_uri) or nil)
+                            if key then
+                                local aliases = item_aliases(info.token, info.harness, info.session_id)
+                                local raw_ids = legacy_ids(info.session_id)
+                                update_store(function(store)
+                                    set_mark(store, key, aliases, raw_ids, { title = fork.title })
+                                    local order = type(store.order[snapshot.root]) == "table"
+                                            and store.order[snapshot.root]
+                                        or {}
+                                    local function find(k)
+                                        for i, v in ipairs(order) do
+                                            if v == k then return i end
+                                        end
+                                    end
+                                    local at
+                                    if fork.prev_key then
+                                        local i = find(fork.prev_key)
+                                        if i then at = i + 1 end
+                                    end
+                                    if not at and fork.next_key then
+                                        local i = find(fork.next_key)
+                                        if i then at = i end
+                                    end
+                                    if at then
+                                        table.insert(order, at, key)
+                                    else
+                                        order[#order + 1] = key
+                                    end
+                                    store.order[snapshot.root] = order
+                                    return true
+                                end)
+                            end
+                            events.emit "inbox_titles_changed"
+                            vim.notify(
+                                ("Coterie: forked %q%s"):format(fork.title, new_uri and (" as " .. new_uri) or ""),
+                                vim.log.levels.INFO
+                            )
+                        end
+                        if last then
+                            render(buf, { keep_undo = true })
+                            if new_uri then
+                                for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+                                    if api.nvim_win_is_valid(win) then
+                                        api.nvim_win_call(win, function()
+                                            local buf_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+                                            for i, line in ipairs(buf_lines) do
+                                                if line:match "^%s*(acp://%S+)" == new_uri then
+                                                    pcall(api.nvim_win_set_cursor, win, { i, 0 })
+                                                    break
+                                                end
+                                            end
+                                        end)
+                                    end
+                                end
+                            end
+                        end
+                    end)
+                end,
+            })
+        end
+        if api.nvim_buf_is_valid(buf) and snapshots[buf] then decorate_rows(buf, snapshots[buf]) end
+        notify_kept()
+        return
+    end
+
+    render(buf, { keep_undo = true })
+    if title_changed then events.emit "inbox_titles_changed" end
+    notify_kept()
 end
 
 schedule_refresh = function()
@@ -708,14 +1518,110 @@ schedule_refresh = function()
         for buf in pairs(snapshots) do
             if not api.nvim_buf_is_valid(buf) then
                 snapshots[buf] = nil
-            elseif not vim.bo[buf].modified then
+                fork_pending[buf] = nil
+            elseif not vim.bo[buf].modified and not fork_pending[buf] then
                 render(buf)
             end
         end
     end)
 end
 
+local tracking_scheduled = false
+local function track_live_states()
+    local store = load_store()
+    local changed = {}
+    for _, session in ipairs(registry().all_sessions()) do
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" then
+            local uri = agents.buffer_name(info)
+            if type(uri) == "string" and uri:match "^acp://%S+$" then
+                local key = canonical_key(info.token, info.harness, info.session_id) or ("uri:" .. uri)
+                local item = {
+                    key = key,
+                    live = true,
+                    status = sign_kind(agents.status(info)),
+                    replayed = info.replayed == true,
+                    loading = info.conn == "loading"
+                        or info.phase == "loading"
+                        or info.status == "loading"
+                        or info.status == "starting",
+                    aliases = item_aliases(info.token, info.harness, info.session_id),
+                    raw_ids = legacy_ids(info.session_id),
+                    visible = info.buf ~= nil and api.nvim_get_current_buf() == info.buf,
+                }
+                local mark = get_mark(store, item.aliases, item.raw_ids) or {}
+                local next_mark = advance_mark(mark, item)
+                if mark_differs(mark, next_mark) then changed[#changed + 1] = { item = item, mark = next_mark } end
+            end
+        end
+    end
+    if #changed == 0 then return end
+    update_store(function(fresh)
+        for _, entry in ipairs(changed) do
+            local item = entry.item
+            set_mark(fresh, item.key, item.aliases, item.raw_ids, entry.mark)
+        end
+        return true
+    end)
+    schedule_refresh()
+end
+
+local function schedule_track()
+    if tracking_scheduled then return end
+    tracking_scheduled = true
+    vim.schedule(function()
+        tracking_scheduled = false
+        pcall(track_live_states)
+    end)
+end
+
+local function refs_for_uri(uri)
+    if type(uri) ~= "string" or not uri:match "^acp://%S+$" then return nil end
+    for _, session in ipairs(registry().all_sessions()) do
+        local ok, info = pcall(session.info)
+        if ok and type(info) == "table" and agents.buffer_name(info) == uri then
+            return item_aliases(info.token, info.harness, info.session_id), legacy_ids(info.session_id)
+        end
+    end
+    for _, record in ipairs(history.list()) do
+        if registry().history_uri(record) == uri then
+            return item_aliases(record.id, record.harness, record.sessionId, record),
+                legacy_ids(record.sessionId, record)
+        end
+    end
+    return nil
+end
+
+local function mark_seen(uri)
+    local aliases, raw_ids = refs_for_uri(uri)
+    if not aliases then return end
+    local changed = false
+    update_store(function(store)
+        local mark = get_mark(store, aliases, raw_ids)
+        if not mark or mark.done ~= true then return false end
+        local key = aliases[1]
+        set_mark(store, key, aliases, raw_ids, {
+            settled = mark.settled,
+            done = false,
+            failed = mark.failed,
+            title = mark.title,
+            status = mark.status,
+        })
+        changed = true
+        return true
+    end)
+    if changed then schedule_refresh() end
+end
+
 events.on("state_changed", schedule_refresh)
+events.on("state_changed", schedule_track)
+
+local seen_group = api.nvim_create_augroup("acp_inbox_seen", { clear = true })
+api.nvim_create_autocmd("BufEnter", {
+    group = seen_group,
+    pattern = "acp://*",
+    callback = function(ev) mark_seen(api.nvim_buf_get_name(ev.buf)) end,
+})
 
 function M.read(buf)
     ensure_hl()
@@ -731,6 +1637,41 @@ function M.read(buf)
         vim.cmd [[syntax match CoterieInboxSection "^# .*$"]]
     end)
 
+    api.nvim_buf_set_keymap(buf, "n", "<CR>", "", {
+        silent = true,
+        noremap = true,
+        callback = function()
+            local uri = api.nvim_get_current_line():match "^%s*(acp://%S+)"
+            if not uri then
+                api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "n", false)
+                return
+            end
+            local thread_buf
+            for _, b in ipairs(api.nvim_list_bufs()) do
+                if api.nvim_buf_is_valid(b) and api.nvim_buf_get_name(b) == uri then
+                    thread_buf = b
+                    break
+                end
+            end
+            if not thread_buf then return end
+            local target
+            for _, win in ipairs(vim.fn.win_findbuf(thread_buf)) do
+                if api.nvim_win_is_valid(win) then
+                    if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
+                        target = win
+                        break
+                    end
+                    target = target or win
+                end
+            end
+            if target then
+                vim.fn.win_gotoid(target)
+            else
+                api.nvim_win_set_buf(0, thread_buf)
+            end
+        end,
+    })
+
     render(buf, { initial = true })
 
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
@@ -741,7 +1682,7 @@ function M.read(buf)
     api.nvim_create_autocmd("TextChanged", {
         group = group,
         buffer = buf,
-        callback = function() decorate_rows(buf, api.nvim_buf_get_lines(buf, 0, -1, false), snapshots[buf]) end,
+        callback = function() decorate_rows(buf, snapshots[buf]) end,
     })
     api.nvim_create_autocmd("BufWriteCmd", {
         group = group,
@@ -757,14 +1698,17 @@ function M.read(buf)
         group = group,
         buffer = buf,
         callback = function()
-            if vim.bo[buf].modified then return end
+            if vim.bo[buf].modified or fork_pending[buf] then return end
             render(buf)
         end,
     })
     api.nvim_create_autocmd("BufWipeout", {
         group = group,
         buffer = buf,
-        callback = function() snapshots[buf] = nil end,
+        callback = function()
+            snapshots[buf] = nil
+            fork_pending[buf] = nil
+        end,
     })
 end
 

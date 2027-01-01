@@ -1,10 +1,3 @@
--- Session history shared across harnesses and cwds.
--- One JSON file under stdpath("state"):
--- an array of session records, most recently updated first.
--- The file is re-read before every write and replaced atomically, so
--- concurrent Neovim instances merge instead of clobbering each other
--- (last writer still wins within the read-write window).
-
 local M = {}
 local uv = vim.uv or vim.loop
 
@@ -229,7 +222,11 @@ function M.record_many(entries)
         sort_entries(list)
         while #list > MAX_ENTRIES do
             local dropped = table.remove(list)
-            if dropped and type(dropped.transcript) == "string" and dropped.transcript:match "^transcript%-[%w_%-]+$" then
+            if
+                dropped
+                and type(dropped.transcript) == "string"
+                and dropped.transcript:match "^transcript%-[%w_%-]+$"
+            then
                 pcall(uv.fs_unlink, vim.fs.joinpath(path .. ".d", dropped.transcript))
             end
         end
@@ -249,6 +246,48 @@ end
 
 ---@param entry Coterie.HistoryEntry
 function M.record(entry) return M.record_many { entry } end
+
+--- Remove entries and their transcript files from the store. Entries are
+--- matched by harness + sessionId, like record_many keys them.
+---@param entries Coterie.HistoryEntry[] partial entries with sessionId/harness
+---@return integer removed
+function M.forget(entries)
+    local keys = {}
+    for _, entry in ipairs(entries or {}) do
+        if type(entry) == "table" and type(entry.sessionId) == "string" and entry.sessionId ~= "" then
+            keys[key_of(entry)] = true
+        end
+    end
+    if not next(keys) then return 0 end
+    local removed, keep = {}, {}
+    for _, entry in ipairs(load()) do
+        if keys[key_of(entry)] then
+            removed[#removed + 1] = entry
+        else
+            keep[#keep + 1] = entry
+        end
+    end
+    if #removed == 0 then return 0 end
+    local path = M.path()
+    local ok, err = pcall(function()
+        local dir = vim.fs.dirname(path)
+        if dir and dir ~= "" then vim.fn.mkdir(dir, "p") end
+        M.write_file(path .. ".tmp-XXXXXX", vim.json.encode(keep), path)
+    end)
+    if not ok then
+        if not warned then
+            warned = true
+            vim.notify("ACP: could not forget session history: " .. tostring(err), vim.log.levels.WARN)
+        end
+        return 0
+    end
+    for _, entry in ipairs(removed) do
+        if type(entry.transcript) == "string" and entry.transcript:match "^transcript%-[%w_%-]+$" then
+            pcall(uv.fs_unlink, vim.fs.joinpath(path .. ".d", entry.transcript))
+        end
+    end
+    return #removed
+end
 
 function M.short_id(id)
     if type(id) == "string" and id ~= "" then return vim.fn.strcharpart(id, 0, 12) end

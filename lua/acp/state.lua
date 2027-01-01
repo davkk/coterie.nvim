@@ -41,7 +41,7 @@ local M = {}
 ---@class Coterie.Capabilities
 ---@field loadSession? boolean
 ---@field promptCapabilities? { image?: boolean }
----@field sessionCapabilities? { list?: table, resume?: table, close?: table|boolean, systemPrompt?: table }
+---@field sessionCapabilities? { list?: table, resume?: table, close?: table|boolean, fork?: table, systemPrompt?: table }
 
 local session_token_seq = 0
 
@@ -71,8 +71,6 @@ end
 ---@field turn_reply? Coterie.TurnReply
 ---@field pending_worker_links? Coterie.WorkerLink[]
 
--- Indexes and cursors reference live blocks. Replace them together, leaving
--- archived segments, the draft and the session identity alone.
 ---@param state Coterie.State
 ---@param blocks? table[]
 function M.reset_transcript(state, blocks)

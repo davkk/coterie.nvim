@@ -5894,6 +5894,30 @@ local function new_session(on_wipe, on_sessions)
         end)
     end
 
+    local function supports_session_fork(caps)
+        local sc = type(caps) == "table" and type(caps.sessionCapabilities) == "table" and caps.sessionCapabilities
+            or {}
+        return sc.fork ~= nil and sc.fork ~= false and sc.fork ~= vim.NIL
+    end
+
+    -- Forking without a cursorId: the agent copies its latest history. The
+    -- caller blocks forks while the source turn is running.
+    local function fork_remote_session(conn, caps, servers, source_id, callback)
+        transport().request(conn, "session/fork", {
+            sessionId = source_id,
+            cwd = state.cwd,
+            mcpServers = servers or {},
+            systemPrompt = session_system_prompt(caps),
+        }, function(err, result)
+            if
+                not err and (type(result) ~= "table" or type(result.sessionId) ~= "string" or result.sessionId == "")
+            then
+                err = "agent returned no session ID"
+            end
+            callback(err, result)
+        end)
+    end
+
     ---@param opts? Coterie.StartOptions
     ---@return boolean
     function M.start(opts)
@@ -5973,6 +5997,16 @@ local function new_session(on_wipe, on_sessions)
             state.archived = {}
             session_state.reset_transcript(state, { hblock })
             if type(opts.title) == "string" and opts.title ~= "" then state.session_title = opts.title end
+        elseif type(opts.fork) == "table" and not opts.resume then
+            local snapshot = opts.fork.snapshot
+            state.conversation = {
+                segments = {},
+                activeSnapshot = snapshot,
+                label = opts.fork.label,
+            }
+            state.archived = {}
+            session_state.reset_transcript(state, snapshot and conversation.restore { { snapshot = snapshot } } or {})
+            if type(opts.title) == "string" and opts.title ~= "" then state.session_title = opts.title end
         else
             state.conversation = type(opts.resume) == "table" and opts.resume.conversation or nil
             local thread = state.conversation
@@ -6021,16 +6055,20 @@ local function new_session(on_wipe, on_sessions)
                 })
                 return
             end
-            create_remote_session(conn, state.agent_capabilities, state.mcp_servers, function(err2, result2)
-                if err2 then
-                    fail("session/new error: " .. H.json_text(err2))
-                    return
-                end
+            local function adopt_session(result2, agent_forked)
                 state.session_id = result2 and result2.sessionId
                 state.config_options = (result2 and result2.configOptions) or {}
                 state.slash_items = slash_completion_items(result2 and result2.availableCommands)
                 machine().dispatch(state, "session_created")
                 if register_view and state.session_id then register_view(state.session_id) end
+                local thread = state.conversation
+                if thread then
+                    if agent_forked then
+                        thread.pendingHandoff = nil
+                    elseif type(opts.fork) == "table" and type(opts.fork.context) == "table" then
+                        thread.pendingHandoff = opts.fork.context
+                    end
+                end
                 record_history()
                 M.schedule_render()
                 apply_start_config(opts, function()
@@ -6041,7 +6079,38 @@ local function new_session(on_wipe, on_sessions)
                     flush_prompts()
                     M.list_sessions()
                 end)
-            end)
+            end
+            local function seed_new_session()
+                create_remote_session(conn, state.agent_capabilities, state.mcp_servers, function(err2, result2)
+                    if err2 then
+                        fail("session/new error: " .. H.json_text(err2))
+                        return
+                    end
+                    adopt_session(result2, false)
+                end)
+            end
+            if type(opts.fork) == "table" and type(opts.fork.sessionId) == "string" and opts.fork.sessionId ~= "" then
+                if supports_session_fork(state.agent_capabilities) then
+                    fork_remote_session(
+                        conn,
+                        state.agent_capabilities,
+                        state.mcp_servers,
+                        opts.fork.sessionId,
+                        function(err2, result2)
+                            if err2 then
+                                add_system("session/fork failed; seeded copy started: " .. H.json_text(err2))
+                                seed_new_session()
+                                return
+                            end
+                            adopt_session(result2, true)
+                        end
+                    )
+                else
+                    seed_new_session()
+                end
+                return
+            end
+            seed_new_session()
         end)
         return connection ~= nil
     end
@@ -6974,6 +7043,15 @@ local function new_session(on_wipe, on_sessions)
 
     function M.buffer() return state.buf end
     function M.child_uri() return state.child_uri end
+
+    function M.fork_snapshot()
+        local ok, snapshot = pcall(conversation.archive, conversation.blocks(state))
+        if not ok then return nil, tostring(snapshot) end
+        return {
+            snapshot = snapshot,
+            label = (state.conversation and state.conversation.label) or harness_name(),
+        }
+    end
 
     function M.history_entry()
         local thread = state.conversation
