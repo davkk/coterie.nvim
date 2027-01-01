@@ -3350,6 +3350,15 @@ local function new_session(on_wipe, on_sessions)
             end
             vim.api.nvim_feedkeys("u", "n", false)
         end, vim.tbl_extend("force", opts, { desc = "acp: undo draft or inline edit, or native undo" }))
+        -- Fold toggles fire no autocmd, so refresh inline image placements
+        -- after the native command runs (deferred via schedule_inline_refresh).
+        for _, key in ipairs { "za", "zA", "zo", "zO", "zc", "zC", "zv", "zm", "zM", "zr", "zR", "zx", "zX" } do
+            vim.keymap.set("n", key, function()
+                local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+                vim.api.nvim_feedkeys(count .. key, "n", false)
+                schedule_inline_refresh()
+            end, vim.tbl_extend("force", opts, { desc = "acp: fold, refresh images" }))
+        end
         vim.keymap.set({ "n", "i" }, "<Plug>(acp-send)", submit_prompt, opts)
         vim.keymap.set("i", "<CR>", function()
             if vim.fn.pumvisible() == 1 then
@@ -3679,7 +3688,19 @@ local function new_session(on_wipe, on_sessions)
                 local visible_top = line and math.max(line, meta.w0)
                 local visible_bottom = line and math.min(line + ch - 1, meta.wlast)
                 local visible_h = visible_top and visible_bottom and (visible_bottom - visible_top + 1) or 0
-                if line and cw >= 1 and ch >= 1 and visible_h >= 1 and (row.x or 0) + cw + 2 <= meta.avail then
+                -- A card inside a closed fold (e.g. a tool image at low
+                -- verbosity) has no screen rows of its own: screenpos()
+                -- maps it to the fold header, painting over the summary.
+                local folded = visible_h >= 1
+                    and vim.api.nvim_win_call(meta.win, function() return vim.fn.foldclosed(visible_top) end) ~= -1
+                if
+                    line
+                    and cw >= 1
+                    and ch >= 1
+                    and visible_h >= 1
+                    and not folded
+                    and (row.x or 0) + cw + 2 <= meta.avail
+                then
                     local pos = vim.fn.screenpos(meta.win, visible_top, 1)
                     if pos and pos.row and pos.row > 0 then
                         local opts = {
