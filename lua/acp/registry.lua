@@ -1746,7 +1746,8 @@ end
 
 vim.api.nvim_set_hl(0, "AcpRule", { link = "NonText", default = true })
 vim.api.nvim_set_hl(0, "AcpHint", { link = "Comment", default = true })
-vim.api.nvim_set_hl(0, "AcpUser", { link = "CursorLine", default = true })
+-- A subtle inset surface, unlike CursorLine/Pmenu which often share the statusline color.
+vim.api.nvim_set_hl(0, "AcpUser", { link = "NormalFloat", default = true })
 vim.api.nvim_set_hl(0, "AcpAttachment", { link = "Title", default = true })
 vim.api.nvim_set_hl(0, "AcpSkill", { link = "Special", default = true })
 vim.api.nvim_set_hl(0, "AcpLink", { link = "AcpSkill", default = true })

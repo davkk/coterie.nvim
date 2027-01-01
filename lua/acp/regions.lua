@@ -29,8 +29,8 @@ end
 local function mark(buf, range)
     local opts = { id = range.id, end_row = range.last, end_col = 0, undo_restore = false }
     if range.kind == "user" or range.kind == "attachment" then
+        -- Tint the message text only; a full-width fill reads as a statusline bar.
         opts.hl_group = "AcpUser"
-        opts.hl_eol = true
     elseif range.kind == "queue" then
         opts.hl_group = "AcpHint"
         opts.hl_eol = true
