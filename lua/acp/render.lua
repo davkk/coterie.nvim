@@ -733,7 +733,7 @@ function M.render_lines(env)
     local folded_tools = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
-    local visible_count = summary_only and 0 or 2
+    local visible_count = summary_only and 0 or 4
     local function flush_tool_run()
         if #tool_run == 0 then return end
         local hidden = #tool_run - visible_count
@@ -756,8 +756,7 @@ function M.render_lines(env)
                 and (
                     summary_only
                     or (
-                        block.status == "completed"
-                        and not block.backgrounded
+                        not block.backgrounded
                         and not agents.linked_session(state, block)
                         and not tool_images(block)
                         and not tool_diff(block)
