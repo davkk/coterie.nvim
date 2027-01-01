@@ -3331,6 +3331,22 @@ local function new_session(on_wipe, on_sessions)
         vim.keymap.set("n", "<Plug>(acp-next-user)", function() M.next_user() end, opts)
         vim.keymap.set("n", "<Plug>(acp-prev-tool)", function() M.prev_tool() end, opts)
         vim.keymap.set("n", "<Plug>(acp-next-tool)", function() M.next_tool() end, opts)
+        vim.keymap.set(
+            "n",
+            "[[",
+            "<Plug>(acp-prev-user)",
+            vim.tbl_extend("force", opts, {
+                desc = "acp: previous sent message",
+            })
+        )
+        vim.keymap.set(
+            "n",
+            "]]",
+            "<Plug>(acp-next-user)",
+            vim.tbl_extend("force", opts, {
+                desc = "acp: next sent message",
+            })
+        )
         vim.keymap.set("n", "<Plug>(acp-toggle-diffs)", function()
             local enabled = M.toggle_diffs()
             vim.notify("ACP: edit diffs " .. (enabled and "on" or "off"), vim.log.levels.INFO)
