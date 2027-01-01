@@ -767,6 +767,7 @@ local function new_session(on_wipe, on_sessions)
     ---@field undo_inline_delta? integer
     ---@field last_undo_seq? integer
     ---@field img_supported? boolean
+    ---@field image_refresh_after_redraw_pending? boolean
     ---@field reveal_attachments_win? integer
     ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer, anchor_line?: string, anchor_screen_row?: integer }
     local ui = {
@@ -776,6 +777,7 @@ local function new_session(on_wipe, on_sessions)
         undo_floor = 0,
         render_undo = {},
         image_refresh_pending = false,
+        image_refresh_after_redraw_pending = false,
         image_cards = {},
         drawn_images = {},
     }
@@ -796,6 +798,7 @@ local function new_session(on_wipe, on_sessions)
     local close_preview
     local refresh_inline_images
     local schedule_inline_refresh
+    local schedule_inline_refresh_after_redraw
     local setup_buffer_events
     local sync_winbar
     local record_history
@@ -3653,6 +3656,15 @@ local function new_session(on_wipe, on_sessions)
         end, 30)
     end
 
+    schedule_inline_refresh_after_redraw = function()
+        if not has_inline_images() or ui.image_refresh_after_redraw_pending then return end
+        ui.image_refresh_after_redraw_pending = true
+        vim.schedule(function()
+            ui.image_refresh_after_redraw_pending = false
+            if not closed then refresh_inline_images() end
+        end)
+    end
+
     local function custom_inbox_title()
         local ok, inbox = pcall(require, "acp.inbox")
         if not ok or type(inbox) ~= "table" or type(inbox.custom_title) ~= "function" then return nil end
@@ -4455,7 +4467,10 @@ local function new_session(on_wipe, on_sessions)
         if not buf or not win then return false end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
         register_preview(win, buf, src_win, { block = opts.block })
-        if has_inline_images() then refresh_inline_images() end
+        if has_inline_images() then
+            refresh_inline_images()
+            schedule_inline_refresh_after_redraw()
+        end
         return true
     end
 
@@ -4648,7 +4663,10 @@ local function new_session(on_wipe, on_sessions)
         end
         register_preview(win, buf, src_win)
         ui.preview.img_id = img_id
-        if has_inline_images() then refresh_inline_images() end
+        if has_inline_images() then
+            refresh_inline_images()
+            schedule_inline_refresh_after_redraw()
+        end
         return true
     end
 
@@ -7336,7 +7354,10 @@ local function new_session(on_wipe, on_sessions)
                     end
                     if not keep then close_preview() end
                 end
-                if has_inline_images() then refresh_inline_images() end
+                if has_inline_images() then
+                    refresh_inline_images()
+                    if ui.preview then schedule_inline_refresh_after_redraw() end
+                end
             end,
         })
         vim.api.nvim_create_autocmd("WinScrolled", {
@@ -7356,6 +7377,7 @@ local function new_session(on_wipe, on_sessions)
                     if not hit then return end
                 end
                 refresh_inline_images()
+                if ui.preview then schedule_inline_refresh_after_redraw() end
             end,
         })
         vim.api.nvim_create_autocmd("BufWipeout", {
