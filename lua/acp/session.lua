@@ -769,6 +769,7 @@ local function new_session(on_wipe, on_sessions)
     ---@field img_supported? boolean
     ---@field image_refresh_after_redraw_pending? boolean
     ---@field reveal_attachments_win? integer
+    ---@field last_render_width? integer
     ---@field preview? { win: integer, buf: integer, source_win?: integer, anchor?: integer[], block?: table, img_id?: integer, anchor_line?: string, anchor_screen_row?: integer }
     local ui = {
         render_pending = false,
@@ -2925,23 +2926,30 @@ local function new_session(on_wipe, on_sessions)
         local text = table.concat(lines, "\n"):gsub("%s+$", "")
         if not text:match "%S" and #state.attachments == 0 then return end
         local attachments = state.attachments
-        -- An idle send starts a turn immediately. Never cancel that new turn.
         local interrupt = force and state.turn == "running"
-        local from_draft = vim.api.nvim_get_current_buf() == buf and draft_has_cursor(buf)
+        local saved_view
+        local from_draft = false
+        if vim.api.nvim_get_current_buf() == buf then
+            saved_view = vim.fn.winsaveview()
+            from_draft = draft_has_cursor(buf)
+        end
         local item = M.submit_message(text, attachments)
         if item then
             if interrupt then M.cancel() end
             clear_draft { keep_cursor = true }
             ui.render_pending = false
             M.render()
-            if from_draft and vim.api.nvim_get_current_buf() == buf then
-                local win = vim.api.nvim_get_current_win()
-                vim.api.nvim_win_call(win, function()
-                    local view = vim.fn.winsaveview()
-                    local offset = math.max(0, math.floor(vim.api.nvim_win_get_height(win) / 2) - 1)
-                    view.topline = math.max(1, view.lnum - offset)
-                    pcall(vim.fn.winrestview, view)
-                end)
+            if saved_view and vim.api.nvim_get_current_buf() == buf then
+                if from_draft then
+                    local count = vim.api.nvim_buf_line_count(buf)
+                    local row = math.max(1, math.min(count, saved_view.lnum))
+                    local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+                    vim.api.nvim_win_set_cursor(0, { row, math.min(saved_view.col, #line) })
+                    local win = vim.api.nvim_get_current_win()
+                    vim.api.nvim_win_call(win, function() vim.cmd "normal! zz" end)
+                else
+                    pcall(vim.fn.winrestview, saved_view)
+                end
             end
         end
     end
@@ -4076,70 +4084,190 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function capture_cursor_anchors(buf)
-        local anchors = {}
+        local anchors, views = {}, {}
         local draft_start, draft_finish = draft_range(buf)
         local edit_first, edit_last = inline_range()
+        local function anchor_for_row(row, col)
+            if row > draft_start and row <= draft_finish then
+                return { kind = "draft", offset = row - (draft_start + 1), col = col }
+            elseif state.inline_edit and edit_first and row >= edit_first + 1 and row <= edit_last then
+                return { kind = "inline", offset = row - (edit_first + 1), col = col }
+            end
+            local range = regions.at(state, row)
+            if not range then
+                for _, candidate in ipairs(state.regions) do
+                    if row < candidate.first + 1 then
+                        range = candidate
+                        break
+                    end
+                end
+                if not range then return nil end
+            end
+            local ordinal = 0
+            for _, candidate in ipairs(state.regions) do
+                if candidate.kind == range.kind then
+                    ordinal = ordinal + 1
+                    if candidate == range then break end
+                end
+            end
+            return {
+                kind = "region",
+                range_kind = range.kind,
+                target = range.target,
+                offset = row - (range.first + 1),
+                col = col,
+                ordinal = ordinal,
+            }
+        end
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
             if vim.api.nvim_win_is_valid(win) then
                 local ok, cur = pcall(vim.api.nvim_win_get_cursor, win)
                 if ok and type(cur) == "table" then
-                    local row, col = cur[1], cur[2]
-                    local anchor
-                    if row > draft_start and row <= draft_finish then
-                        anchor = { kind = "draft", offset = row - (draft_start + 1), col = col }
-                    elseif state.inline_edit and edit_first and row >= edit_first + 1 and row <= edit_last then
-                        anchor = { kind = "inline", offset = row - (edit_first + 1), col = col }
-                    else
-                        local range = regions.at(state, row)
-                        if range then
-                            anchor = {
-                                kind = "region",
-                                range_kind = range.kind,
-                                target = range.target,
-                                offset = row - (range.first + 1),
-                                col = col,
-                            }
+                    local anchor = anchor_for_row(cur[1], cur[2])
+                    if anchor then anchors[win] = anchor end
+                end
+                local ok_view, view = pcall(
+                    vim.api.nvim_win_call,
+                    win,
+                    function() return { topline = vim.fn.winsaveview().topline, wlast = vim.fn.line "w$" } end
+                )
+                if ok_view and type(view) == "table" and view.topline then
+                    local total = vim.api.nvim_buf_line_count(buf)
+                    local from_end, rows_below
+                    if view.wlast >= total and view.topline > 1 and view.topline < total then
+                        from_end = total - view.topline
+                        local ok_pos, top_row, last_row = pcall(function()
+                            local last_line = vim.api.nvim_buf_get_lines(buf, total - 1, total, false)[1] or ""
+                            return vim.fn.screenpos(win, view.topline, 1).row,
+                                vim.fn.screenpos(win, total, math.max(1, #last_line)).row
+                        end)
+                        if ok_pos and top_row and top_row > 0 and last_row and last_row > 0 then
+                            rows_below = math.max(0, (top_row - 1 + vim.api.nvim_win_get_height(win)) - last_row)
                         end
                     end
-                    if anchor then anchors[win] = anchor end
+                    local anchor = anchor_for_row(view.topline, 0)
+                    local topline_text
+                    if anchor and anchor.kind == "region" then
+                        topline_text = vim.api.nvim_buf_get_lines(buf, view.topline - 1, view.topline, false)[1]
+                    end
+                    if anchor or from_end then
+                        views[win] = {
+                            anchor = anchor,
+                            from_end = from_end,
+                            rows_below = rows_below,
+                            topline_text = topline_text,
+                        }
+                    end
                 end
             end
         end
-        return anchors
+        return anchors, views
     end
 
     local function resolve_anchor_range(anchor)
-        local fallback
+        local fallback, ordinal_range, seen = nil, nil, 0
         for _, range in ipairs(state.regions) do
             if range.kind == anchor.range_kind then
+                seen = seen + 1
                 if anchor.target ~= nil and range.target == anchor.target then return range end
                 fallback = fallback or range
+                if anchor.ordinal and seen == anchor.ordinal then ordinal_range = range end
             end
         end
-        if anchor.range_kind == "separator" or anchor.range_kind == "tool_summary" then return fallback end
+        if
+            anchor.range_kind == "separator"
+            or anchor.range_kind == "tool_summary"
+            or anchor.range_kind == "cards"
+            or anchor.range_kind == "attachment"
+        then
+            return ordinal_range or fallback
+        end
+    end
+
+    local function resolve_anchor_row(buf, anchor)
+        if anchor.kind == "draft" then
+            local first, finish = draft_range(buf)
+            if first < finish then return math.min(finish, first + 1 + anchor.offset) end
+        elseif anchor.kind == "inline" then
+            local first, finish = inline_range()
+            if first and finish and finish > first then return math.min(finish, first + 1 + anchor.offset) end
+        else
+            local range = resolve_anchor_range(anchor)
+            if range then return math.min(range.last, range.first + 1 + anchor.offset) end
+        end
     end
 
     local function restore_cursor_anchors(buf, anchors)
         local count = vim.api.nvim_buf_line_count(buf)
         for win, anchor in pairs(anchors) do
             if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
-                local row
-                if anchor.kind == "draft" then
-                    local first, finish = draft_range(buf)
-                    if first < finish then row = math.min(finish, first + 1 + anchor.offset) end
-                elseif anchor.kind == "inline" then
-                    local first, finish = inline_range()
-                    if first and finish and finish > first then row = math.min(finish, first + 1 + anchor.offset) end
-                else
-                    local range = resolve_anchor_range(anchor)
-                    if range then row = math.min(range.last, range.first + 1 + anchor.offset) end
-                end
+                local row = resolve_anchor_row(buf, anchor)
                 if row then
                     row = math.max(1, math.min(count, row))
                     local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
                     local col = math.max(0, math.min(anchor.col, #line))
                     local cur = vim.api.nvim_win_get_cursor(win)
                     if cur[1] ~= row or cur[2] ~= col then vim.api.nvim_win_set_cursor(win, { row, col }) end
+                end
+            end
+        end
+    end
+
+    local function restore_view_anchors(buf, views, pin_tail)
+        if not views then return end
+        local count = vim.api.nvim_buf_line_count(buf)
+        local insert_mode = vim.api.nvim_get_mode().mode:match "^[iR]" ~= nil
+        for win, view in pairs(views) do
+            if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+                local restored = false
+                if pin_tail and view.from_end and not insert_mode then
+                    local rows_below = view.rows_below or 0
+                    local ok = pcall(vim.api.nvim_win_call, win, function()
+                        local saved = vim.fn.winsaveview()
+                        vim.cmd "keepjumps normal! Gzb"
+                        if rows_below > 0 then vim.cmd(("keepjumps normal! %d\\<C-e>"):format(rows_below)) end
+                        local target = vim.fn.winsaveview().topline
+                        vim.fn.winrestview(saved)
+                        vim.fn.winrestview { topline = target }
+                    end)
+                    restored = ok
+                end
+                local row
+                if not restored then
+                    if pin_tail and view.from_end then
+                        row = count - view.from_end
+                    elseif view.anchor then
+                        row = resolve_anchor_row(buf, view.anchor)
+                    end
+                end
+                local text = view.topline_text
+                if row and view.anchor and view.anchor.kind == "region" and text and #text >= 8 then
+                    local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
+                    if line ~= text then
+                        local range = resolve_anchor_range(view.anchor)
+                        if range then
+                            local best_row, best_len, second_len = nil, 0, 0
+                            local lines = vim.api.nvim_buf_get_lines(buf, range.first, range.last, false)
+                            for i, candidate in ipairs(lines) do
+                                local len = 0
+                                local limit = math.min(#candidate, #text)
+                                while len < limit and candidate:sub(len + 1, len + 1) == text:sub(len + 1, len + 1) do
+                                    len = len + 1
+                                end
+                                if len > best_len then
+                                    best_row, second_len, best_len = range.first + i, best_len, len
+                                elseif len > second_len then
+                                    second_len = len
+                                end
+                            end
+                            if best_row and best_len >= 8 and best_len > second_len then row = best_row end
+                        end
+                    end
+                end
+                if row then
+                    row = math.max(1, math.min(count, row))
+                    local topline = row
+                    vim.api.nvim_win_call(win, function() vim.fn.winrestview { topline = topline } end)
                 end
             end
         end
@@ -4186,7 +4314,10 @@ local function new_session(on_wipe, on_sessions)
         local start, finish = draft_range(buf)
         if start == finish then before_write() end
         ensure_draft(buf)
-        local cursor_anchors = capture_cursor_anchors(buf)
+        local render_width = viewport_size()
+        local width_changed = ui.last_render_width ~= nil and ui.last_render_width ~= render_width
+        ui.last_render_width = render_width
+        local cursor_anchors, view_anchors = capture_cursor_anchors(buf)
         local stream = ui.stream
         local edit = state.inline_edit
         local streaming = stream
@@ -4215,6 +4346,7 @@ local function new_session(on_wipe, on_sessions)
         end
         sync_image_rows(buf)
         restore_cursor_anchors(buf, cursor_anchors)
+        restore_view_anchors(buf, view_anchors, width_changed)
         sync_rule(buf)
         sync_winbar(buf)
         if saved_view and vim.api.nvim_get_current_buf() == buf then
