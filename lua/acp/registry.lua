@@ -286,6 +286,11 @@ function M.show_session_id()
     vim.api.nvim_echo({ { prefix .. id } }, true, {})
 end
 
+---Settle the current session: mark its inbox thread settled and close it.
+---@param ref? { session?: table, buffer?: integer }
+---@return boolean
+function M.settle(ref) return require("acp.inbox").settle(ref) end
+
 -- Items come in two shapes: history records (updatedAt is epoch seconds,
 -- harness/cwd present) and raw session/list items (updatedAt is an ISO
 -- string, no harness). Handles both.

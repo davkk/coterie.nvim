@@ -1635,6 +1635,171 @@ local function close_settled_item(item, closing)
     end
 end
 
+local function item_title(item)
+    local title = item.rendered_title
+    if type(title) == "string" and title ~= "" then return title end
+    local mark = get_mark(load_store(), item.aliases or {}, item.raw_ids or {})
+    title = words((mark and mark.title) or item.auto_title or "")
+    if title == "" then title = item.uri or "session" end
+    return title
+end
+
+local function find_session_item(list, session)
+    for _, item in ipairs(list or {}) do
+        if item.session == session then return item end
+        local found = find_session_item(item.children, session)
+        if found then return found end
+    end
+end
+
+local function build_session_item(session, info)
+    local uri = agents.buffer_name(info)
+    local record
+    for _, entry in ipairs(history.list()) do
+        if
+            (info.token and entry.id == info.token)
+            or (info.session_id and entry.sessionId == info.session_id and (not info.harness or entry.harness == info.harness))
+            or (uri and entry.buffer == uri)
+        then
+            record = entry
+            break
+        end
+    end
+    return {
+        key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil),
+        id = info.token,
+        session_id = info.session_id,
+        harness = info.harness,
+        name = info.name,
+        uri = uri,
+        auto_title = words(info.title or info.name or info.description or (record and record.title) or ""),
+        status = sign_kind(agents.status(info)),
+        live = true,
+        updated = info.updated_at or (record and record.updatedAt) or os.time(),
+        session = session,
+        record = record,
+        aliases = item_aliases(info.token, info.harness, info.session_id, record),
+        raw_ids = legacy_ids(info.session_id, record),
+    }
+end
+
+local function settle_item(item)
+    if type(item) ~= "table" then
+        vim.notify("Coterie: no session to settle", vim.log.levels.WARN)
+        return false
+    end
+    local current_status = item.status or "idle"
+    if item.session then
+        local ok, live = pcall(item.session.info)
+        if ok and type(live) == "table" then current_status = sign_kind(agents.status(live)) end
+    end
+    local existing = get_mark(load_store(true), item.aliases or {}, item.raw_ids or {}) or {}
+    if current_status == "question" and existing.settled ~= true and item.settled ~= true then
+        vim.notify(
+            ("Coterie: kept %q active - answer or decline its question first."):format(item_title(item)),
+            vim.log.levels.INFO
+        )
+        return false
+    end
+    local aliases = type(item.aliases) == "table" and item.aliases or {}
+    local raw_ids = type(item.raw_ids) == "table" and item.raw_ids or {}
+    local key = item.key or aliases[1]
+    close_settled_item(item)
+    update_store(function(store)
+        if key then
+            set_mark(store, key, aliases, raw_ids, {
+                settled = true,
+                done = nil,
+                failed = current_status == "failed" or nil,
+                status = existing.status,
+                title = existing.title,
+            })
+        end
+        for _, child in ipairs(descendants(item)) do
+            local child_aliases = type(child.aliases) == "table" and child.aliases or {}
+            local child_raw_ids = type(child.raw_ids) == "table" and child.raw_ids or {}
+            local child_key = child.key or child_aliases[1]
+            if child_key then
+                local child_mark = get_mark(store, child_aliases, child_raw_ids)
+                if not child_mark or child_mark.settled ~= true then
+                    set_mark(store, child_key, child_aliases, child_raw_ids, {
+                        settled = true,
+                        title = child_mark and child_mark.title or nil,
+                    })
+                end
+            end
+        end
+        if type(store.order) == "table" then
+            local keys = {}
+            if key then keys[key] = true end
+            for _, alias in ipairs(aliases) do
+                keys[alias] = true
+            end
+            for root, list in pairs(store.order) do
+                if type(list) == "table" then
+                    local kept = {}
+                    for _, entry in ipairs(list) do
+                        if not keys[entry] then kept[#kept + 1] = entry end
+                    end
+                    store.order[root] = #kept > 0 and kept or nil
+                end
+            end
+        end
+        return true
+    end)
+    schedule_refresh()
+    return true
+end
+
+---Settle the current session, or the item under the cursor in the inbox.
+---@param ref? { session?: table, buffer?: integer }
+---@return boolean
+function M.settle(ref)
+    local session, info
+    if type(ref) == "table" then
+        session = ref.session
+        if not session and ref.buffer then
+            for _, candidate in ipairs(registry().all_sessions()) do
+                if candidate.buffer() == ref.buffer then
+                    session = candidate
+                    break
+                end
+            end
+        end
+        if session then
+            local ok, live = pcall(session.info)
+            if ok and type(live) == "table" then info = live end
+        end
+    else
+        local buf = api.nvim_get_current_buf()
+        if api.nvim_buf_get_name(buf) == M.name then
+            local item = item_at_cursor(buf)
+            if not item then
+                vim.notify("Coterie: no session under the cursor", vim.log.levels.WARN)
+                return false
+            end
+            return settle_item(item)
+        end
+        for _, candidate in ipairs(registry().all_sessions()) do
+            if candidate.buffer() == buf then
+                session = candidate
+                break
+            end
+        end
+        if session then
+            local ok, live = pcall(session.info)
+            if ok and type(live) == "table" then info = live end
+        end
+    end
+    if not info then
+        vim.notify("Coterie: no session in the current buffer", vim.log.levels.WARN)
+        return false
+    end
+    local root = project_root(info.root or info.cwd) or project_root(vim.fn.getcwd())
+    local item = find_session_item(collect_threads(root), session) or build_session_item(session, info)
+    return settle_item(item)
+end
+
 local function create_drafts(buf, plans, snapshot, title_changed, notify_kept)
     local state = {
         rows = {},

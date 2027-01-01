@@ -3,6 +3,7 @@ local SUBCOMMANDS = {
     "handoff",
     "resume",
     "inbox",
+    "settle",
     "id",
     "agent",
     "agents",
@@ -120,6 +121,7 @@ local function show_help()
             ":Coterie handoff [harness] [note]  continue in a fresh inbox thread",
             ":Coterie resume [session]    resume a session",
             ":Coterie inbox               open the inbox",
+            ":Coterie settle              settle and close the current session",
             ":Coterie id                  show the current session ID and resume command",
             ":Coterie agent <name|bufnr>  switch to an agent",
             ":Coterie agents              list agent buffers and their status",
@@ -191,6 +193,8 @@ local function run(args)
         acp.resume(rest ~= "" and rest or nil)
     elseif sub == "inbox" then
         require("acp.inbox").open()
+    elseif sub == "settle" then
+        acp.settle()
     elseif sub == "id" then
         acp.show_session_id()
     elseif sub == "agents" or (sub == "agent" and rest == "") then
