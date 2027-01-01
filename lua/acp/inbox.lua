@@ -43,6 +43,7 @@ local ATTENTION_RANK = {
 
 local snapshots = {}
 local fork_pending = {}
+local hover_preview
 local hl_ready = false
 local refresh_pending = false
 local schedule_refresh
@@ -80,19 +81,81 @@ local function sanitize(text)
     return words(text)
 end
 
-local function clip(text, max)
-    if #text <= max then return text end
-    return vim.trim(text:sub(1, max - 3)) .. "..."
+local function preview_lines(text)
+    if type(text) ~= "string" or text == "" then return {} end
+    local lines = {}
+    for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
+        lines[#lines + 1] = sanitize(line)
+    end
+    while lines[1] == "" do
+        table.remove(lines, 1)
+    end
+    while lines[#lines] == "" do
+        lines[#lines] = nil
+    end
+    return lines
 end
 
-local function preview_of(text)
-    if type(text) ~= "string" or text == "" then return "" end
-    local limit = 256
-    while true do
-        local rendered = sanitize(text:sub(1, limit))
-        if #rendered > 64 or limit >= #text then return clip(rendered, 64) end
-        limit = limit * 4
+local function close_hover_preview()
+    local p = hover_preview
+    if not p then return end
+    hover_preview = nil
+    local cur = api.nvim_get_current_win()
+    if p.win and api.nvim_win_is_valid(p.win) then pcall(api.nvim_win_close, p.win, true) end
+    if p.buf and api.nvim_buf_is_valid(p.buf) then pcall(api.nvim_buf_delete, p.buf, { force = true }) end
+    if cur == p.win and p.source_win and api.nvim_win_is_valid(p.source_win) then
+        pcall(api.nvim_set_current_win, p.source_win)
     end
+end
+
+local function item_at_cursor(buf)
+    local snapshot = snapshots[buf]
+    if not snapshot or not snapshot.all_by_uri then return nil end
+    local uri = api.nvim_get_current_line():match "^%s*(acp://%S+)"
+    return uri and snapshot.all_by_uri[uri] or nil
+end
+
+local function preview_under_cursor(buf)
+    local p = hover_preview
+    if p then
+        if p.win and api.nvim_win_is_valid(p.win) then
+            api.nvim_set_current_win(p.win)
+            return true
+        end
+        close_hover_preview()
+        return true
+    end
+    if api.nvim_get_current_buf() ~= buf then return false end
+    local item = item_at_cursor(buf)
+    if not item then return false end
+    local lines = preview_lines(item.preview)
+    if #lines == 0 then return false end
+    local title = sanitize(item.rendered_title or "")
+    if title == "" then title = "Session" end
+    local src_win = api.nvim_get_current_win()
+    local pos = api.nvim_win_get_cursor(src_win)
+    local pbuf, pwin = vim.lsp.util.open_floating_preview(lines, "text", {
+        wrap = true,
+        title = " " .. title .. " ",
+        close_events = {},
+    })
+    if not pbuf or not pwin then return false end
+    api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = pwin })
+    hover_preview = {
+        win = pwin,
+        buf = pbuf,
+        source_win = src_win,
+        source_buf = buf,
+        uri = item.uri,
+        preview = item.preview,
+        title = item.rendered_title,
+        anchor = { pos[1], pos[2] },
+    }
+    local popts = { buffer = pbuf, nowait = true, silent = true }
+    vim.keymap.set("n", "q", close_hover_preview, popts)
+    vim.keymap.set("n", "<C-c>", close_hover_preview, popts)
+    vim.keymap.set("n", "K", close_hover_preview, popts)
+    return true
 end
 
 local function age_label(updated, now)
@@ -352,25 +415,23 @@ local function preview_text(item, info, status)
     if type(info) == "table" then
         local q = type(info.questions) == "table" and info.questions or nil
         if q and (tonumber(q.pending) or 0) > 0 and type(q.message) == "string" and q.message ~= "" then
-            return preview_of(q.message)
+            return q.message
         end
         if status == "working" then
-            if type(info.phase) == "string" and info.phase ~= "" then return preview_of(info.phase) end
+            if type(info.phase) == "string" and info.phase ~= "" then return info.phase end
             local last = session_last_text(item.session)
-            if last then return preview_of(last) end
+            if last then return last end
             return ""
         end
-        if type(info.error) == "string" and info.error ~= "" then return preview_of(info.error) end
+        if type(info.error) == "string" and info.error ~= "" then return info.error end
     end
     if item.session then
         local last = session_last_text(item.session)
-        if last then return preview_of(last) end
+        if last then return last end
     end
     if item.record then
         local transcript = conversation.read_transcript(item.record.transcript)
-        if transcript and type(transcript.last) == "string" and transcript.last ~= "" then
-            return preview_of(transcript.last)
-        end
+        if transcript and type(transcript.last) == "string" and transcript.last ~= "" then return transcript.last end
     end
     return ""
 end
@@ -633,16 +694,6 @@ local function sort_children(children)
     return out
 end
 
-local function meta_for_line(item, now)
-    local parts = {}
-    local age = age_label(item.updated, now)
-    if age then parts[#parts + 1] = age end
-    local preview = sanitize(item.preview or "")
-    if preview ~= "" then parts[#parts + 1] = clip(preview, 64) end
-    if #parts == 0 then return nil end
-    return table.concat(parts, SEP)
-end
-
 local function build(root)
     local store = load_store()
     local now = os.time()
@@ -763,7 +814,7 @@ local function build(root)
         local indent = string.rep(INDENT, depth)
         local title = sanitize(item.rendered_title or "")
         if title == "" then title = "(untitled)" end
-        local line = indent .. item.uri .. "  " .. title
+        local line = indent .. item.uri .. " " .. title
         local spec = SIGNS[item.sign] or SIGNS.idle
         local meta = {
             item = item,
@@ -875,13 +926,13 @@ local function decorate_rows(buf, snapshot)
                     priority = 10,
                 })
             end
-            local meta = meta_for_line(item, snapshot.now)
-            if meta then
+            local age = age_label(item.updated, snapshot.now)
+            if age then
                 -- EOL virtual text sits right of the title on the same
                 -- screen line and truncates at the window edge instead
                 -- of wrapping when there is no room for it.
                 api.nvim_buf_set_extmark(buf, SIGN_NS, row - 1, 0, {
-                    virt_text = { { "  " .. meta, "CoterieInboxMeta" } },
+                    virt_text = { { age, "CoterieInboxMeta" } },
                     virt_text_pos = "eol",
                     priority = 10,
                 })
@@ -1087,7 +1138,15 @@ local function render(buf, opts)
     snapshots[buf] = snapshot
 
     local current = api.nvim_buf_get_lines(buf, 0, -1, false)
-    if vim.deep_equal(lines, current) then
+    local lines_changed = not vim.deep_equal(lines, current)
+    local p = hover_preview
+    if p and p.source_buf == buf then
+        local new_item = snapshot.all_by_uri and p.uri and snapshot.all_by_uri[p.uri]
+        if lines_changed or not new_item or new_item.preview ~= p.preview or new_item.rendered_title ~= p.title then
+            close_hover_preview()
+        end
+    end
+    if not lines_changed then
         decorate_rows(buf, snapshot)
         vim.bo[buf].modified = false
         update_winbar(buf)
@@ -1646,6 +1705,7 @@ function M.read(buf)
                 api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "n", false)
                 return
             end
+            close_hover_preview()
             local thread_buf
             for _, b in ipairs(api.nvim_list_bufs()) do
                 if api.nvim_buf_is_valid(b) and api.nvim_buf_get_name(b) == uri then
@@ -1670,6 +1730,13 @@ function M.read(buf)
                 api.nvim_win_set_buf(0, thread_buf)
             end
         end,
+    })
+
+    api.nvim_buf_set_keymap(buf, "n", "K", "", {
+        silent = true,
+        noremap = true,
+        callback = function() preview_under_cursor(buf) end,
+        desc = "coterie: preview session",
     })
 
     render(buf, { initial = true })
@@ -1702,10 +1769,24 @@ function M.read(buf)
             render(buf)
         end,
     })
+    api.nvim_create_autocmd("CursorMoved", {
+        group = group,
+        buffer = buf,
+        callback = function()
+            local p = hover_preview
+            if not p or p.source_buf ~= buf then return end
+            local item = item_at_cursor(buf)
+            local pos = api.nvim_win_get_cursor(0)
+            if not item or item.uri ~= p.uri or pos[1] ~= p.anchor[1] or pos[2] ~= p.anchor[2] then
+                close_hover_preview()
+            end
+        end,
+    })
     api.nvim_create_autocmd("BufWipeout", {
         group = group,
         buffer = buf,
         callback = function()
+            if hover_preview and hover_preview.source_buf == buf then close_hover_preview() end
             snapshots[buf] = nil
             fork_pending[buf] = nil
         end,
