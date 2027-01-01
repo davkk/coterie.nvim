@@ -5,6 +5,11 @@ M.SHORT_WIDTH = 72
 local SEP = " · "
 local SEP_W = vim.api.nvim_strwidth(SEP)
 
+-- Coterie logo: an asterism, three gathered stars. It fills the inbox
+-- signcolumn gutter and brands chat winbars alike; render reserves its width.
+local LOGO = "⁂ "
+local LOGO_W = vim.api.nvim_strwidth(LOGO)
+
 local function ensure_hl()
     if M._hl then return end
     M._hl = true
@@ -180,6 +185,7 @@ function M.render(info)
     ensure_hl()
     info = info or {}
     local width = info.width or 0
+    local body_width = width > 0 and math.max(0, width - LOGO_W) or 0
 
     local entries = counter_entries(info)
     local levels = counter_levels(entries)
@@ -216,7 +222,7 @@ function M.render(info)
     local chosen_left
     local function fit()
         local left, total = build()
-        if width == 0 or total <= width then
+        if body_width == 0 or total <= body_width then
             chosen_left = left
             return true
         end
@@ -247,20 +253,20 @@ function M.render(info)
         local text = item.text
         local include = true
         if item.title then
-            if width == 0 then
+            if body_width == 0 then
                 text = truncate_width(text, 28)
             else
                 local used = plain_width(chosen_left)
-                local remaining = width - used - SEP_W
+                local remaining = body_width - used - SEP_W
                 if remaining < 6 then
                     include = false
                 else
                     text = truncate_width(text, math.min(28, remaining))
                 end
             end
-        elseif width > 0 then
+        elseif body_width > 0 then
             local used = plain_width(chosen_left)
-            if width - used < SEP_W + vim.api.nvim_strwidth(text) then include = false end
+            if body_width - used < SEP_W + vim.api.nvim_strwidth(text) then include = false end
         end
         if include and text ~= "" then
             local part = hl(item.group, text)
@@ -268,7 +274,8 @@ function M.render(info)
         end
     end
 
-    return chosen_left
+    if chosen_left == "" then return "" end
+    return hl("AcpWinbarHarness", LOGO) .. chosen_left
 end
 
 return M

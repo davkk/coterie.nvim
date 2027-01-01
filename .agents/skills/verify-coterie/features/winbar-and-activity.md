@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Normal winbar starts with always-neutral `harness` (with neutral `(ro)` for read-only subagent windows above 30 columns), then `model · effort` (no cwd/branch). Fields are separated by ` · `. Harness/model/effort are identity and never take a state colour; there is no dynamic state token after the harness.
+- Normal winbar starts with the `⁂` coterie logo, then always-neutral `harness` (with neutral `(ro)` for read-only subagent windows above 30 columns), then `model · effort` (no cwd/branch). Fields are separated by ` · `. Logo/harness/model/effort are identity and never take a state colour; there is no dynamic state token after the harness. In the inbox the logo fills the 2-cell signcolumn gutter so winbar text aligns with buffer text.
 - Activity is shown by the animated spinning dots in the buffer separator instead of a winbar dot. Child question/failure state stays in its inline tool/subagent row `[...]` indicator; the parent winbar does not add alerts.
 - Session state never replaces the winbar. Buffer indicators use `AcpWinbarMode`, a copy of the colorscheme's `ModeMsg` highlight with `bold` disabled and `nocombine` set so they match Neovim's `-- INSERT --` colours without the bold `WinBar` attribute bleeding in.
 - Inline editing does not replace the winbar: `[Editing]` appears in `AcpWinbarMode` on the blank separator line immediately above the message being edited, with the normal identity/counter winbar preserved. If no blank line precedes the message (for example the first message in a thread), the indicator goes on the blank line below the full message block (after its attachments) instead, so it never pushes message text. If there is no blank line below either, it is appended at end-of-line without shifting text. When editing a queued message while the agent is busy, the indicator shares the separator line after the activity dots.
@@ -19,7 +19,7 @@
 
 ## How to get to it (user POV)
 
-1. Start `:Coterie mock` in a TUI. Look at the winbar: `harness · model · effort` on the left (no state token, no right-side cwd/branch).
+1. Start `:Coterie mock` in a TUI. Look at the winbar: `⁂ harness · model · effort` on the left (no state token, no right-side cwd/branch).
 2. Send a prompt and watch the animated dots in the separator while the agent works.
 3. Run `:Coterie model mock-large` or `:Coterie effort high` and watch the winbar update.
 4. With `[[mock:thinking]]` the agent waits before replying; the separator activity animation is visible during the pause.

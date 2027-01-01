@@ -7,4 +7,4 @@
 - No backward-compatibility shims, fallbacks, or migrations unless asked. Current behavior is the baseline; earlier prototypes are not contracts.
 - Keep changes minimal and simple. Build what was asked, not speculative features or abstractions. Keep one source of truth, remove duplication and dead code left by earlier experiments, and name config keys and commands consistently.
 - Keep `skills/coterie/SKILL.md` short, harness-agnostic, and free of prescribed process or harness-specific prompts. Give goals, tools, and limits; let the agent decide how to work.
-- Rendered UI text is ASCII only, except a middot (`·`) used as a separator.
+- Rendered UI text is ASCII only, except a middot (`·`) used as a separator and an asterism (`⁂`) used as the coterie logo.
