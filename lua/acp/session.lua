@@ -2657,6 +2657,121 @@ local function new_session(on_wipe, on_sessions)
         M.render()
     end
 
+    -- Whole queued span (text plus its attachment cards) in zero-based rows.
+    local function queued_span(item)
+        local ranges = state.regions or {}
+        for i, range in ipairs(ranges) do
+            if range.kind == "queue" and range.target == item then
+                local first, last, card_first = range.first, range.last, nil
+                for j = i + 1, #ranges do
+                    local next_range = ranges[j]
+                    if
+                        (next_range.kind ~= "cards" and next_range.kind ~= "attachment")
+                        or next_range.first > last + 1
+                    then
+                        break
+                    end
+                    local linked = true
+                    for _, entry in ipairs(next_range.target or {}) do
+                        if entry.queue_item and entry.queue_item ~= item then
+                            linked = false
+                            break
+                        end
+                    end
+                    if not linked then break end
+                    card_first = card_first or next_range.first
+                    last = next_range.last
+                end
+                return first, last, card_first
+            end
+        end
+        return nil
+    end
+
+    -- Visual d/x over a whole queued message (or from its text into its
+    -- cards) deletes the queued item instead of leaving an empty text edit
+    -- and a separate card to remove. Partial text selections keep the
+    -- native lazy-edit path. Returns true when the key was consumed.
+    local function delete_queued_selection()
+        local mode = vim.fn.mode()
+        if mode ~= "v" and mode ~= "V" and mode ~= "\22" then return false end
+        if state.read_only or state.rewind_pending then return false end
+        local anchor, cursor = vim.fn.getpos "v", vim.fn.getpos "."
+        if not anchor or not cursor or anchor[2] == 0 or cursor[2] == 0 then return false end
+        local sel_first = math.min(anchor[2], cursor[2])
+        local sel_last = math.max(anchor[2], cursor[2])
+        local vmode = mode
+        local intersected, seen, qualifying = {}, {}, false
+        for _, item in ipairs(state.prompt_queue) do
+            local first, last, card_first = queued_span(item)
+            if first then
+                ---@cast first integer
+                ---@cast last integer
+                local row_first, row_last = first + 1, last
+                if sel_first <= row_last and sel_last >= row_first then
+                    intersected[#intersected + 1] = item
+                    seen[item] = true
+                    local text_last = (card_first or last)
+                    local touches_text = sel_first <= text_last and sel_last >= row_first
+                    local touches_cards = card_first ~= nil and sel_last >= card_first + 1 and touches_text
+                    local covers = false
+                    if sel_first <= row_first and sel_last >= row_last then
+                        if vmode == "V" then
+                            covers = true
+                        elseif vmode == "v" then
+                            local srow, scol, erow, ecol = anchor[2], anchor[3], cursor[2], cursor[3]
+                            if srow > erow or (srow == erow and scol > ecol) then
+                                srow, scol, erow, ecol = erow, ecol, srow, scol
+                            end
+                            local last_line = vim.api.nvim_buf_get_lines(0, row_last - 1, row_last, false)[1] or ""
+                            covers = (srow < row_first or scol <= 1) and (erow > row_last or ecol >= #last_line)
+                        elseif vmode == "\22" then
+                            local maxlen = 0
+                            for _, line in ipairs(vim.api.nvim_buf_get_lines(0, first, last, false)) do
+                                maxlen = math.max(maxlen, #line)
+                            end
+                            covers = math.min(anchor[3], cursor[3]) <= 1 and math.max(anchor[3], cursor[3]) >= maxlen
+                        end
+                    end
+                    if covers or touches_cards then qualifying = true end
+                end
+            end
+        end
+        if not qualifying then return false end
+        for _, item in ipairs(intersected) do
+            if steering.is_pending(item) then
+                steer_lock_notice "deleting"
+                return true
+            end
+        end
+        local edit = state.inline_edit
+        if edit and not (edit.queue_item and seen[edit.queue_item]) then
+            vim.notify("ACP: finish the current edit first", vim.log.levels.WARN)
+            return true
+        end
+        local ok, lines = pcall(vim.fn.getregion, anchor, cursor, { type = mode })
+        local register = vim.v.register ~= "" and vim.v.register or '"'
+        if ok then pcall(vim.fn.setreg, register, lines, mode) end
+        if edit then clear_pending_images(edit.attachments) end
+        for i = #state.prompt_queue, 1, -1 do
+            local item = state.prompt_queue[i]
+            if seen[item] then
+                clear_pending_images(item.attachments)
+                table.remove(state.prompt_queue, i)
+            end
+        end
+        if edit then
+            state.inline_edit = nil
+            machine().dispatch(state, "edit_cancel")
+        end
+        state._on_change()
+        flush_prompts()
+        vim.schedule(function()
+            if not closed then M.render() end
+        end)
+        return true
+    end
+
     local function undo_changes(buf, floor)
         local count = vim.v.count1
         local seq = undo_sequence(buf)
@@ -3346,6 +3461,12 @@ local function new_session(on_wipe, on_sessions)
                 end
                 return key
             end, vim.tbl_extend("force", expr, { desc = "acp: remove pending or queued image" }))
+        end
+        for _, key in ipairs { "x", "d" } do
+            vim.keymap.set("x", key, function()
+                if delete_queued_selection() then return "<Esc>" end
+                return key
+            end, vim.tbl_extend("force", expr, { desc = "acp: delete selected queued message" }))
         end
         vim.keymap.set(
             { "n", "i" },
