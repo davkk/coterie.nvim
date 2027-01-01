@@ -4150,7 +4150,15 @@ local function new_session(on_wipe, on_sessions)
                     if anchor and anchor.kind == "region" then
                         topline_text = vim.api.nvim_buf_get_lines(buf, view.topline - 1, view.topline, false)[1]
                     end
-                    if anchor or from_end then
+                    -- Until a first render has built ranges (a fresh or
+                    -- :restart-adopted placeholder buffer, where the
+                    -- composer sits at row 0 and every row classifies as
+                    -- draft), a topline anchor is meaningless: it resolves
+                    -- to the new draft at the buffer end and pins the last
+                    -- line at the top of the window. Skip the view anchor
+                    -- then; the cursor anchor still lands in the draft and
+                    -- Neovim scrolls minimally to show it.
+                    if #state.regions > 0 and (anchor or from_end) then
                         views[win] = {
                             anchor = anchor,
                             from_end = from_end,
