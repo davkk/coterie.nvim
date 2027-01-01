@@ -21,43 +21,9 @@ Harness entries can set `session_list_filter = function(item) ... end` to drop e
 
 Set `subagent_tool_call_id` when a harness reports the tool call that launched a child session somewhere other than the update's top-level `toolCallId`. It can be a function that receives the update and returns the ID, or a field path such as `{ "_meta", "myagent", "toolCallId" }`. Coterie uses the ID to link the child session to its tool row.
 
-### Agent guide
+### Agent skill
 
-Coterie points agents at `docs/guide.md`, a short reference for the Lua tools and thread mechanics. If the harness advertises `sessionCapabilities.systemPrompt`, Coterie appends the pointer as a system prompt on `session/new`. Otherwise the first prompt of a new session starts with a short pointer unless `guide_via_env = true` suppresses it. Resumed sessions do not repeat the pointer.
-
-Some harnesses accept extra instructions through an environment variable instead. Add an `env` map to the harness entry. Values may contain `{guide}`; Coterie replaces it with the path to the bundled guide as JSON-string content, without adding quotes. Put `{guide}` inside a JSON string literal or in a plain value. Coterie ignores `NVIM`, `NVIM_LISTEN_ADDRESS`, and `COTERIE_*` names in `env`. Set `guide_via_env = true` only when the harness actually receives the guide through `env`; it suppresses the first-prompt pointer. If no usable `env` entry is configured or `{guide}` cannot be resolved, Coterie warns and still sends the pointer.
-
-For OpenCode, merge the inherited `OPENCODE_CONFIG_CONTENT` instead of replacing it:
-
-```lua
-local function with_guide_instruction(raw)
-    local config = {}
-    if raw and raw ~= "" then
-        local ok, decoded = pcall(vim.json.decode, raw)
-        if not ok or type(decoded) ~= "table" or vim.islist(decoded) then return raw, false end
-        config = decoded
-    end
-    if config.instructions == nil then config.instructions = {} end
-    if type(config.instructions) ~= "table" or not vim.islist(config.instructions) then return raw, false end
-    table.insert(config.instructions, "{guide}")
-    return vim.json.encode(config), true
-end
-
-local content, via_env = with_guide_instruction(vim.env.OPENCODE_CONFIG_CONTENT)
-if not via_env then
-    vim.notify("Coterie: OPENCODE_CONFIG_CONTENT is not JSON; not adding the guide", vim.log.levels.WARN)
-end
-
-vim.g.coterie = {
-    opencode = {
-        cmd = { "opencode", "acp" },
-        env = { OPENCODE_CONFIG_CONTENT = content },
-        guide_via_env = via_env,
-    },
-}
-```
-
-`jobstart` replaces variables named in `env` and inherits the rest, so setting `OPENCODE_CONFIG_CONTENT` without merging discards its inherited value. Environment assignments in a command wrapper or shell script (`env FOO=bar agent`) run after Coterie and override its `env`; leave `guide_via_env` off if a wrapper prevents the guide from reaching the harness.
+Coterie ships an installable agent skill at `skills/coterie/SKILL.md`. It is the guide to the Lua tools available through `$COTERIE_CLIENT`. Copy it into your agent's skills folder, for example `~/.claude/skills/` or `~/.agents/skills/`. Coterie does not install it automatically.
 
 ## Features
 

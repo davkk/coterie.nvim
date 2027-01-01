@@ -28,7 +28,6 @@ function M.normalize(result)
             resume = {},
             close = {},
             fork = session.fork,
-            systemPrompt = session.systemPrompt,
         },
     }
 end

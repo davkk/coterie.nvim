@@ -41,7 +41,7 @@ local M = {}
 ---@class Coterie.Capabilities
 ---@field loadSession? boolean
 ---@field promptCapabilities? { image?: boolean }
----@field sessionCapabilities? { list?: table, resume?: table, close?: table|boolean, fork?: table, systemPrompt?: table }
+---@field sessionCapabilities? { list?: table, resume?: table, close?: table|boolean, fork?: table }
 
 local session_token_seq = 0
 
@@ -126,7 +126,6 @@ function M.new()
     ---@field verbosity? Coterie.Verbosity
     ---@field show_diffs? boolean
     ---@field prompt_queue Coterie.Prompt[]
-    ---@field guide_pointer_pending? boolean
     ---@field steering_supported? boolean
     ---@field steer_inflight? Coterie.Prompt
     ---@field attachments Coterie.Attachment[]

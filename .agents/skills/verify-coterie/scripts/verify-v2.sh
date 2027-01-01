@@ -68,10 +68,7 @@ drive wait 'not require("acp").info().busy'
 drive send ':Coterie new mock' Enter
 drive wait 'require("acp").info().status=="ready" and require("acp").info().protocol_version==1'
 submit 'legacy'
-# The first prompt of a session carries the guide pointer when the harness
-# has no systemPrompt/env guide delivery, so the mock echo ends with the
-# prompt text instead of equaling it.
-drive wait 'not require("acp").info().busy and (require("acp").last_reply() or ""):match("legacy$") ~= nil'
+drive wait 'not require("acp").info().busy and require("acp").last_reply()=="Mock reply: legacy"'
 drive doctor
 python3 - "$run" <<'PY'
 import json

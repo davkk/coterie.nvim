@@ -19,7 +19,7 @@ The runner prints the evidence directory and exits non-zero if a scenario fails.
 
 ## Scenarios
 
-- `guide-discovery`: launches a worker in an empty workspace and asks it to discover the Coterie guide, all tool names, configured harnesses, its own `list_agents` marker, and the guide's problem-finding sentence. The worker gets no tool names or paths in the prompt. Passing requires the report to contain the real guide path, all tool names, the configured harness name, the worker name and `(you)` marker, and the exact problem-finding sentence from `docs/guide.md`.
+- `guide-discovery`: launches a worker in an empty workspace and asks it to discover the Coterie guide, all tool names, configured harnesses, its own `list_agents` marker, and the guide's problem-finding sentence. The worker gets no tool names or paths in the prompt. Passing requires the report to contain the real guide path, all tool names, the configured harness name, the worker name and `(you)` marker, and the exact problem-finding sentence from `skills/coterie/SKILL.md`.
 - `collaboration`: launches a `scout` worker holding a secret and a `lead` worker in a small workspace with a missing-number issue. The lead must find `scout`, obtain the missing number through Coterie, write `42` to `answer.txt`, and `scout`'s transcript must show the message from `lead` and its reply `17`.
 
 ## Configuration

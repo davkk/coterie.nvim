@@ -113,7 +113,7 @@ local root = vim.fs.dirname(vim.fs.dirname(script_path))
 local tools = dofile(root .. "/lua/acp/tools.lua")
 
 local function read_guide()
-    local path = vim.env.COTERIE_GUIDE or (root .. "/docs/guide.md")
+    local path = vim.env.COTERIE_GUIDE or (root .. "/skills/coterie/SKILL.md")
     local file, read_err = io.open(path, "r")
     if not file then error("Cannot read Coterie guide at " .. path .. ": " .. tostring(read_err)) end
     local text = file:read "*a"

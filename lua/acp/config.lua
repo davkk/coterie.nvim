@@ -25,7 +25,7 @@ local M = {}
 ---@alias Coterie.HarnessConfig
 --- | string
 --- | string[]
---- | { cmd: string|string[], protocol_version?: 1|2, client_meta?: table, subagent_tool_call_id?: Coterie.SubagentToolCallIdConfig, subagent_tool_id_path?: string[], session_list_filter?: Coterie.SessionListFilter, rewind?: Coterie.RewindHook, env?: table<string, string>, guide_via_env?: boolean }
+--- | { cmd: string|string[], protocol_version?: 1|2, client_meta?: table, subagent_tool_call_id?: Coterie.SubagentToolCallIdConfig, subagent_tool_id_path?: string[], session_list_filter?: Coterie.SessionListFilter, rewind?: Coterie.RewindHook }
 
 ---@class Coterie.Harness
 ---@field name string
@@ -35,8 +35,6 @@ local M = {}
 ---@field subagent_tool_call_id? Coterie.SubagentToolCallIdConfig
 ---@field session_list_filter? Coterie.SessionListFilter
 ---@field rewind? Coterie.RewindHook
----@field env? table<string, string>
----@field guide_via_env boolean
 
 ---@type Coterie.Verbosity[]
 M.verbosity_levels = { "low", "medium", "high" }
@@ -100,15 +98,6 @@ local function normalize_harness_cmd(cmd)
     return out
 end
 
-local function normalize_harness_env(env)
-    if type(env) ~= "table" then return nil end
-    local out = {}
-    for name, value in pairs(env) do
-        if type(name) == "string" and name ~= "" and type(value) == "string" then out[name] = value end
-    end
-    return next(out) ~= nil and out or nil
-end
-
 ---@param value any
 ---@return Coterie.SubagentToolCallIdConfig?
 local function normalize_subagent_tool_call_id(value)
@@ -147,8 +136,6 @@ function M.configured_harnesses()
                     session_list_filter = type(spec.session_list_filter) == "function" and spec.session_list_filter
                         or nil,
                     rewind = type(spec.rewind) == "function" and spec.rewind or nil,
-                    env = normalize_harness_env(spec.env),
-                    guide_via_env = spec.guide_via_env == true,
                 }
             end
         end

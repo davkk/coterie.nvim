@@ -217,12 +217,12 @@ def save_evidence(host: CoterieHost, name: str, payload: dict) -> None:
 
 
 def guide_sentence() -> str:
-    guide = (REPO / "docs/guide.md").read_text()
+    guide = (REPO / "skills/coterie/SKILL.md").read_text()
     for line in guide.splitlines():
         text = line.strip()
         if text.startswith("Finding the right problem"):
             return text
-    raise ScenarioError("problem-finding sentence not found in docs/guide.md")
+    raise ScenarioError("problem-finding sentence not found in skills/coterie/SKILL.md")
 
 
 def scenario_guide(host: CoterieHost) -> dict:
@@ -236,7 +236,7 @@ def scenario_guide(host: CoterieHost) -> dict:
     reply = host.read_agent(worker, all=False)
     transcript = host.read_agent(worker, all=True)
 
-    expected_path = str((REPO / "docs/guide.md").resolve())
+    expected_path = str((REPO / "skills/coterie/SKILL.md").resolve())
     expected_sentence = guide_sentence()
     checks = {
         "guide path": expected_path in reply,
