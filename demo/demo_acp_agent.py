@@ -196,7 +196,7 @@ def scenario_retry(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        700,
+        1800,
         result="42 passed in 0.84s",
     )
     stream_text(
