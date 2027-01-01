@@ -5,9 +5,10 @@ M.SHORT_WIDTH = 72
 local SEP = " · "
 local SEP_W = vim.api.nvim_strwidth(SEP)
 
--- Coterie logo: an asterism, three gathered stars. It fills the inbox
--- signcolumn gutter and brands chat winbars alike; render reserves its width.
-local LOGO = "⁂ "
+-- Coterie logo: an asterism, three gathered stars. Some fonts advance it
+-- two cells, so two spaces keep it clear of the following text; render
+-- reserves its width.
+local LOGO = "⁂  "
 local LOGO_W = vim.api.nvim_strwidth(LOGO)
 
 local function ensure_hl()
