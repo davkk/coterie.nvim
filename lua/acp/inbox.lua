@@ -20,9 +20,9 @@ local INDENT = "    "
 local SIGNS = {
     question = { text = "?", hl = "CoterieInboxQuestion" },
     failed = { text = "!", hl = "CoterieInboxFailed" },
-    done = { text = "v", hl = "CoterieInboxDone" },
+    done = { text = ">", hl = "CoterieInboxDone" },
     working = { text = "*", hl = "CoterieInboxWorking" },
-    idle = { text = "-", hl = "CoterieInboxIdle" },
+    idle = { text = "", hl = "CoterieInboxIdle" },
 }
 
 local STATUS_RANK = {
