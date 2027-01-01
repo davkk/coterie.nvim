@@ -10,6 +10,7 @@ local scheduler = require "acp.scheduler"
 local steering = require "acp.steering"
 local regions = require "acp.regions"
 local images = require "acp.images"
+local placements = require "acp.placements"
 local session_state = require "acp.state"
 local function winbar() return require "acp.winbar" end
 
@@ -34,6 +35,7 @@ local function clone_attachments(list)
         copy._img_id = nil
         copy._img_ids = nil
         copy._img_sigs = nil
+        copy._img_handle = nil
         out[#out + 1] = copy
     end
     return out
@@ -184,13 +186,11 @@ end
 
 local function drop_pending_image(att)
     if not att then return end
-    local ids = att._img_ids
-    if ids then
-        for _, id in pairs(ids) do
-            pcall(vim.ui.img.del, id)
-        end
-        att._img_ids = nil
+    if att._img_handle then
+        placements.delete(att._img_handle)
+        att._img_handle = nil
     end
+    att._img_ids = nil
     att._img_sigs = nil
     if att._img_id then
         pcall(vim.ui.img.del, att._img_id)
@@ -199,7 +199,18 @@ local function drop_pending_image(att)
 end
 
 local function image_opts_sig(opts)
-    return table.concat({ opts.row, opts.col, opts.width, opts.height, opts.zindex or "" }, ":")
+    local crop = opts.crop
+    return table.concat({
+        opts.row,
+        opts.col,
+        opts.width,
+        opts.height,
+        opts.zindex or "",
+        crop and crop.x or "",
+        crop and crop.y or "",
+        crop and crop.width or "",
+        crop and crop.height or "",
+    }, ":")
 end
 
 local function clear_pending_images(list)
@@ -3524,33 +3535,39 @@ local function new_session(on_wipe, on_sessions)
         local retry = false
         for _, row in ipairs(rows) do
             local att = row.att
+            local raw = image_png_raw(att)
+            local img_w, img_h
+            if raw then
+                img_w, img_h = images.png_dimensions(raw)
+            end
             local wanted = {}
             for _, meta in ipairs(windows) do
                 local line = row.line
                 local ch = row.height
                 local cw = row.width or 0
-                -- Show the image only when its whole card (top border at
-                -- line-1 through bottom border at line+ch) fits the window.
-                -- vim.ui.img has no crop offset: clamping width/height to the
-                -- visible remainder squishes the image, and a full-size
-                -- placement would overflow onto neighbouring windows.
-                if
-                    line
-                    and cw >= 1
-                    and ch >= 1
-                    and line - 1 >= meta.w0
-                    and line + ch <= meta.wlast
-                    and (row.x or 0) + cw + 2 <= meta.avail
-                then
-                    local pos = vim.fn.screenpos(meta.win, line, 1)
+                local visible_top = line and math.max(line, meta.w0)
+                local visible_bottom = line and math.min(line + ch - 1, meta.wlast)
+                local visible_h = visible_top and visible_bottom and (visible_bottom - visible_top + 1) or 0
+                if line and cw >= 1 and ch >= 1 and visible_h >= 1 and (row.x or 0) + cw + 2 <= meta.avail then
+                    local pos = vim.fn.screenpos(meta.win, visible_top, 1)
                     if pos and pos.row and pos.row > 0 then
                         local opts = {
                             row = pos.row,
                             col = pos.col + (row.x or 0) + 1,
                             width = cw,
-                            height = ch,
+                            height = visible_h,
                             zindex = -1,
                         }
+                        -- Crop the source rows that scrolled out of the window.
+                        local cut_top = visible_top - line
+                        local cut_bottom = (line + ch - 1) - visible_bottom
+                        if (cut_top > 0 or cut_bottom > 0) and img_w and img_h then
+                            local y = math.floor(img_h * cut_top / ch)
+                            local y_end = img_h - math.floor(img_h * cut_bottom / ch)
+                            if y >= img_h then y = img_h - 1 end
+                            if y_end <= y then y_end = math.min(img_h, y + 1) end
+                            opts.crop = { x = 0, y = y, width = img_w, height = y_end - y }
+                        end
                         local overlaps_preview = preview_rect
                             and opts.row <= preview_rect.bottom
                             and opts.row + opts.height - 1 >= preview_rect.top
@@ -3562,51 +3579,62 @@ local function new_session(on_wipe, on_sessions)
                     end
                 end
             end
+            local handle = att._img_handle
             local ids = att._img_ids
             if ids then
                 local sigs = att._img_sigs
                 for win, id in pairs(ids) do
                     if not wanted[win] then
-                        pcall(vim.ui.img.del, id)
+                        placements.remove(handle, id)
                         ids[win] = nil
                         if sigs then sigs[win] = nil end
                     end
                 end
                 if next(ids) == nil then
+                    if handle then placements.delete(handle) end
+                    att._img_handle = nil
                     att._img_ids = nil
                     att._img_sigs = nil
+                    handle = nil
                 elseif sigs and next(sigs) == nil then
                     att._img_sigs = nil
                 end
             end
             if next(wanted) then
-                local raw = image_png_raw(att)
                 if not raw then
                     ensure_png_async(att)
                     drop_pending_image(att)
                 else
-                    att._img_ids = att._img_ids or {}
-                    for win, opts in pairs(wanted) do
-                        local key = image_opts_sig(opts)
-                        local id = att._img_ids[win]
-                        if id and not (att._img_sigs and att._img_sigs[win] == key) then
-                            local ok = pcall(vim.ui.img.set, id, opts)
-                            if ok then
-                                att._img_sigs = att._img_sigs or {}
-                                att._img_sigs[win] = key
-                            else
-                                pcall(vim.ui.img.del, id)
-                                att._img_ids[win] = nil
-                                if att._img_sigs then att._img_sigs[win] = nil end
-                                id = nil
+                    if not handle or handle.png ~= raw then
+                        if handle then placements.delete(handle) end
+                        handle = placements.new(raw)
+                        att._img_handle = handle
+                        att._img_ids = {}
+                        att._img_sigs = {}
+                    end
+                    if handle then
+                        att._img_ids = att._img_ids or {}
+                        att._img_sigs = att._img_sigs or {}
+                        for win, opts in pairs(wanted) do
+                            local key = image_opts_sig(opts)
+                            local id = att._img_ids[win]
+                            if id and att._img_sigs[win] ~= key then
+                                local updated = placements.place(handle, opts, id)
+                                if updated then
+                                    att._img_sigs[win] = key
+                                else
+                                    placements.remove(handle, id)
+                                    att._img_ids[win] = nil
+                                    att._img_sigs[win] = nil
+                                    id = nil
+                                end
                             end
-                        end
-                        if not id then
-                            local ok, new_id = pcall(vim.ui.img.set, raw, opts)
-                            if ok then
-                                att._img_ids[win] = new_id
-                                att._img_sigs = att._img_sigs or {}
-                                att._img_sigs[win] = key
+                            if not id then
+                                local new_id = placements.place(handle, opts)
+                                if new_id then
+                                    att._img_ids[win] = new_id
+                                    att._img_sigs[win] = key
+                                end
                             end
                         end
                     end
