@@ -2628,7 +2628,7 @@ function M.open()
             return
         end
     end
-    local ok, err = pcall(function() vim.cmd("botright split " .. vim.fn.fnameescape(M.name)) end)
+    local ok, err = pcall(function() vim.cmd("aboveleft split " .. vim.fn.fnameescape(M.name)) end)
     if not ok then
         vim.notify("Coterie: " .. tostring(err), vim.log.levels.ERROR)
         return
