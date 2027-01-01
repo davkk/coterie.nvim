@@ -43,10 +43,14 @@ local ATTENTION_RANK = {
 
 local snapshots = {}
 local fork_pending = {}
+local creating = {}
+local prune_pending = {}
 local hover_preview
 local hl_ready = false
 local refresh_pending = false
 local schedule_refresh
+local parse
+local spec_label
 
 local function ensure_hl()
     if hl_ready then return end
@@ -59,6 +63,9 @@ local function ensure_hl()
     api.nvim_set_hl(0, "CoterieInboxUri", { link = "Identifier", default = true })
     api.nvim_set_hl(0, "CoterieInboxMeta", { link = "Comment", default = true })
     api.nvim_set_hl(0, "CoterieInboxSection", { link = "Title", bold = true, default = true })
+    api.nvim_set_hl(0, "CoterieInboxDraftKey", { link = "Identifier", default = true })
+    api.nvim_set_hl(0, "CoterieInboxDraftMeta", { link = "Comment", default = true })
+    api.nvim_set_hl(0, "CoterieInboxDraftError", { link = "DiagnosticError", default = true })
 end
 
 local function store_path() return vim.g.acp_inbox_file or vim.fs.joinpath(vim.fn.stdpath "state", "coterie-inbox.json") end
@@ -236,7 +243,7 @@ local function load_store(fresh)
     local stat = uv.fs_stat(p)
     if not stat then
         store_cache = nil
-        return { version = 2, threads = {}, order = {}, legacy = {} }
+        return { version = 2, threads = {}, order = {}, parents = {}, legacy = {} }
     end
     local mtime = stat.mtime and (tostring(stat.mtime.sec) .. ":" .. tostring(stat.mtime.nsec)) or ""
     if
@@ -249,16 +256,19 @@ local function load_store(fresh)
         return store_cache.data
     end
     local file = io.open(p, "r")
-    if not file then return { version = 2, threads = {}, order = {}, legacy = {} } end
+    if not file then return { version = 2, threads = {}, order = {}, parents = {}, legacy = {} } end
     local ok, decoded = pcall(vim.json.decode, file:read "*a")
     file:close()
-    if not ok or type(decoded) ~= "table" then return { version = 2, threads = {}, order = {}, legacy = {} } end
+    if not ok or type(decoded) ~= "table" then
+        return { version = 2, threads = {}, order = {}, parents = {}, legacy = {} }
+    end
     local data
     if decoded.version == 2 and type(decoded.threads) == "table" then
         data = {
             version = 2,
             threads = decoded.threads,
             order = type(decoded.order) == "table" and decoded.order or {},
+            parents = type(decoded.parents) == "table" and decoded.parents or {},
             legacy = type(decoded.legacy) == "table" and decoded.legacy or {},
         }
     else
@@ -276,6 +286,7 @@ local function save_store(store)
         threads = store.threads or {},
         order = store.order or {},
     }
+    if type(store.parents) == "table" and next(store.parents) ~= nil then payload.parents = store.parents end
     if type(store.legacy) == "table" and next(store.legacy) ~= nil then payload.legacy = store.legacy end
     history.write_file(p .. ".tmp-XXXXXX", vim.json.encode(payload), p)
     store_cache = nil
@@ -463,7 +474,11 @@ local function collect_threads(root)
             local status = sign_kind(agents.status(info))
             local open = info.status ~= "dead" or info.exit_failed
             local child_link = info.read_only or info.parent_token or info.parent_address
-            local blank = not child_link and not info.name and status == "idle" and session.is_empty()
+            local blank = not child_link
+                and not info.name
+                and not info.title
+                and status == "idle"
+                and session.is_empty()
             local uri = agents.buffer_name(info)
             local key = canonical_key(info.token, info.harness, info.session_id) or (uri and ("uri:" .. uri) or nil)
             if open and not blank and type(uri) == "string" and uri:match "^acp://%S+$" then
@@ -594,13 +609,34 @@ local function collect_threads(root)
         end
     end
 
+    local store_parents = load_store().parents or {}
+    for _, item in ipairs(items) do
+        if not item.is_child then
+            local stored_parent
+            for _, alias in ipairs(item.aliases or {}) do
+                if type(store_parents[alias]) == "string" and store_parents[alias] ~= "" then
+                    stored_parent = store_parents[alias]
+                    break
+                end
+            end
+            if stored_parent then
+                item.is_child = true
+                item.parent_ref = stored_parent
+            end
+        end
+    end
+
     local lookup = {}
     for _, item in ipairs(items) do
         local keys = {}
+        if item.key then keys[#keys + 1] = item.key end
         if item.id then keys[#keys + 1] = item.id end
         if item.name then keys[#keys + 1] = item.name end
         if item.session_id then keys[#keys + 1] = item.session_id end
         if item.uri then keys[#keys + 1] = item.uri end
+        for _, alias in ipairs(item.aliases or {}) do
+            keys[#keys + 1] = alias
+        end
         for _, key in ipairs(keys) do
             if not lookup[key] then lookup[key] = item end
         end
@@ -946,6 +982,107 @@ local function decorate_rows(buf, snapshot)
             end
         end
     end
+    local ok_parse, _, _, _, drafts = pcall(parse, lines, snapshot, true)
+    if ok_parse and type(drafts) == "table" then
+        local pending_creates = creating[buf]
+        for _, draft in ipairs(drafts) do
+            local text, hl
+            if pending_creates and pending_creates.rows and pending_creates.rows[draft.row] then
+                text, hl = "  [Starting]", "AcpWinbarMode"
+            elseif draft.resolve_error then
+                text, hl = "  ! " .. draft.resolve_error, "CoterieInboxDraftError"
+            elseif draft.spec then
+                text, hl = "  -> " .. spec_label(draft.spec) .. "  [draft]", "CoterieInboxDraftMeta"
+            end
+            if text then
+                api.nvim_buf_set_extmark(buf, SIGN_NS, draft.row - 1, 0, {
+                    virt_text = { { text, hl } },
+                    virt_text_pos = "eol",
+                    priority = 11,
+                })
+            end
+        end
+    end
+end
+
+local function prune_orphan_children(buf)
+    local snapshot = snapshots[buf]
+    if not snapshot or not snapshot.all_by_uri then return false end
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    local present = {}
+    for _, line in ipairs(lines) do
+        local uri = line:match "^acp://%S+"
+        if uri then present[uri] = true end
+    end
+    local remove = {}
+    local any = false
+    for row, line in ipairs(lines) do
+        local indent, uri = line:match "^(%s+)(acp://%S+)"
+        if indent and uri then
+            local item = snapshot.all_by_uri[uri]
+            local root = item
+            while root and root.parent do
+                root = root.parent
+            end
+            if root and root.uri and not present[root.uri] then
+                remove[row] = true
+                any = true
+            end
+        end
+    end
+    if not any then return false end
+
+    local positions = {}
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+        if api.nvim_win_is_valid(win) then
+            local pos = api.nvim_win_get_cursor(win)
+            positions[win] = { row = pos[1], col = pos[2] }
+        end
+    end
+    local row_map, kept = {}, 0
+    for row = 1, #lines do
+        if not remove[row] then
+            kept = kept + 1
+            row_map[row] = kept
+        end
+    end
+    for row = #lines, 1, -1 do
+        if remove[row] then
+            pcall(function() vim.cmd "undojoin" end)
+            api.nvim_buf_set_lines(buf, row - 1, row, false, {})
+        end
+    end
+    local function map_row(row)
+        if row_map[row] then return row_map[row] end
+        for next_row = row + 1, #lines do
+            if row_map[next_row] then return row_map[next_row] end
+        end
+        for prev_row = row - 1, 1, -1 do
+            if row_map[prev_row] then return row_map[prev_row] end
+        end
+        return 1
+    end
+    local new_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    for win, pos in pairs(positions) do
+        if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
+            local row = map_row(pos.row)
+            local text = new_lines[row] or ""
+            pcall(api.nvim_win_set_cursor, win, { row, math.min(pos.col, #text) })
+        end
+    end
+    decorate_rows(buf, snapshot)
+    return true
+end
+
+local function schedule_prune(buf)
+    if prune_pending[buf] then return end
+    prune_pending[buf] = true
+    vim.schedule(function()
+        prune_pending[buf] = nil
+        if not api.nvim_buf_is_valid(buf) or not snapshots[buf] then return end
+        if vim.fn.mode():match "^[iR]" then return end
+        prune_orphan_children(buf)
+    end)
 end
 
 local function update_winbar(buf)
@@ -1174,9 +1311,150 @@ local function split_title_rest(rest)
     return vim.trim(rest:sub(1, idx - 1)), rest:sub(idx + #SEP)
 end
 
-local function parse(lines, snapshot)
-    local entries, grouped = {}, {}
+local function strip_indent(line)
+    local ws, body = line:match "^(%s*)(.*)$"
+    local width = 0
+    for ch in ws:gmatch "." do
+        width = width + (ch == "\t" and #INDENT or 1)
+    end
+    return width, body
+end
+
+local function override_token(tok)
+    if type(tok) ~= "string" then return nil end
+    if tok:sub(1, 1) == "@" then tok = tok:sub(2) end
+    local key, value = tok:match "^([hme]):(.+)$"
+    return key, value
+end
+
+local function parse_draft_line(line)
+    local indent, body = strip_indent(line)
+    if body == "" then return nil end
+    if body:match "^\\@?[hme]:" then return { indent = indent, overrides = {}, title = words(body:sub(2)) } end
+    local overrides, rest = {}, body
+    while true do
+        local tok, after = rest:match "^(%S+)%s*(.*)$"
+        if not tok then break end
+        local key, value = override_token(tok)
+        if not key then break end
+        overrides[key] = value
+        rest = after
+    end
+    return { indent = indent, overrides = overrides, title = words(rest) }
+end
+
+local function item_config(item)
+    if type(item) ~= "table" then return nil end
+    local info = type(item.info) == "table" and item.info or nil
+    local record = type(item.record) == "table" and item.record or nil
+    local harness = item.harness or (info and info.harness) or (record and record.harness)
+    if type(harness) ~= "string" or harness == "" then return nil end
+    local model = item.model or (info and info.model) or (record and record.model)
+    local effort = item.effort or (info and info.effort) or (record and record.effort)
+    return { harness = harness, model = model, effort = effort }
+end
+
+local function latest_specs()
+    local best = { harness = {}, model = {} }
+    local function consider(cfg, updated)
+        if not cfg or type(cfg.harness) ~= "string" or cfg.harness == "" then return end
+        local t = tonumber(updated) or 0
+        if not best.all or t > best.all.t then best.all = { cfg = cfg, t = t } end
+        local h = best.harness[cfg.harness]
+        if not h or t > h.t then best.harness[cfg.harness] = { cfg = cfg, t = t } end
+        if type(cfg.model) == "string" and cfg.model ~= "" then
+            local mk = cfg.harness .. "\0" .. cfg.model
+            local m = best.model[mk]
+            if not m or t > m.t then best.model[mk] = { cfg = cfg, t = t } end
+        end
+    end
+    for _, session in ipairs(registry().all_sessions()) do
+        local ok, info = pcall(session.info)
+        if
+            ok
+            and type(info) == "table"
+            and info.harness
+            and not info.read_only
+            and not info.parent_token
+            and not info.parent_address
+        then
+            consider(
+                { harness = info.harness, model = info.model, effort = info.effort },
+                info.updated_at or info.started_at or 0
+            )
+        end
+    end
+    for _, record in ipairs(history.list()) do
+        if record.harness and not record.parentAddress then
+            consider({ harness = record.harness, model = record.model, effort = record.effort }, record.updatedAt or 0)
+        end
+    end
+    return best
+end
+
+local function resolve_spec(overrides, parent_cfg, root_cfg, latest)
+    local data = latest or latest_specs()
+    local harness = overrides.h or (parent_cfg and parent_cfg.harness) or (root_cfg and root_cfg.harness)
+    if type(harness) ~= "string" or harness == "" then return nil, "no harness (add h:<harness>)" end
+    if not config.harness_command(harness) then return nil, "unknown harness: " .. tostring(harness) end
+    local model
+    if overrides.m then
+        model = overrides.m
+    elseif parent_cfg and parent_cfg.harness == harness and parent_cfg.model then
+        model = parent_cfg.model
+    elseif root_cfg and root_cfg.harness == harness and root_cfg.model then
+        model = root_cfg.model
+    else
+        local h = data.harness[harness]
+        model = h and h.cfg.model or nil
+    end
+    local effort
+    if overrides.e then
+        effort = overrides.e
+    elseif parent_cfg and parent_cfg.harness == harness and parent_cfg.model == model and parent_cfg.effort then
+        effort = parent_cfg.effort
+    elseif
+        not parent_cfg
+        and root_cfg
+        and root_cfg.harness == harness
+        and root_cfg.model == model
+        and root_cfg.effort
+    then
+        effort = root_cfg.effort
+    elseif type(model) == "string" and model ~= "" then
+        local m = data.model[harness .. "\0" .. model]
+        effort = m and m.cfg.effort or nil
+    end
+    return { harness = harness, model = model, effort = effort }
+end
+
+function spec_label(spec)
+    if not spec then return "?" end
+    local parts = {
+        spec.harness or "?",
+        spec.model or "default",
+        spec.effort or "default",
+    }
+    return table.concat(parts, SEP)
+end
+
+function parse(lines, snapshot, lenient)
+    local entries, grouped, drafts = {}, {}, {}
     local section = "active"
+    local stack = {}
+    local latest = latest_specs()
+    local root_spec = latest.all and latest.all.cfg or nil
+    local first_error
+
+    local function push_stack(entry)
+        while #stack > 0 and stack[#stack].indent >= entry.indent do
+            table.remove(stack)
+        end
+        entry.parent = stack[#stack]
+        stack[#stack + 1] = entry
+        return entry.parent
+    end
+
     for row, line in ipairs(lines) do
         local header = line:match "^#%s+(.-)%s*$"
         if header then
@@ -1186,29 +1464,73 @@ local function parse(lines, snapshot)
             else
                 section = "active"
             end
-        elseif not line:match "^%s*$" and not line:match "^%s+%S" then
-            local uri, rest = line:match "^(acp://%S+)%s*(.*)$"
-            local item = uri and snapshot.by_uri[uri] or nil
-            if not item then
-                if uri and snapshot.all_by_uri and snapshot.all_by_uri[uri] then
-                    return nil, ("line %d is a worker thread; fork its parent instead"):format(row)
+        elseif not line:match "^%s*$" then
+            local indent, body = strip_indent(line)
+            local uri, rest = body:match "^(acp://%S+)%s*(.*)$"
+            if uri and indent == 0 then
+                local item = snapshot and snapshot.by_uri and snapshot.by_uri[uri] or nil
+                if not item then
+                    if not lenient then
+                        if snapshot and snapshot.all_by_uri and snapshot.all_by_uri[uri] then
+                            first_error = first_error
+                                or ("line %d is a worker thread; fork its parent instead"):format(row)
+                        else
+                            first_error = first_error or ("line %d is not a known thread"):format(row)
+                        end
+                    end
+                else
+                    local entry = {
+                        kind = "thread",
+                        row = row,
+                        indent = indent,
+                        uri = uri,
+                        item = item,
+                        spec = item_config(item),
+                    }
+                    push_stack(entry)
+                    local group = grouped[uri] or {}
+                    if #group >= 2 then
+                        if not lenient then first_error = first_error or ("line %d duplicates %s"):format(row, uri) end
+                    else
+                        group[#group + 1] = {
+                            row = row,
+                            uri = uri,
+                            item = item,
+                            section = section,
+                            title = words(split_title_rest(rest)),
+                        }
+                        grouped[uri] = group
+                        entries[#entries + 1] = group[#group]
+                    end
                 end
-                return nil, ("line %d is not a known thread"):format(row)
+            elseif uri then
+                local item = snapshot and snapshot.all_by_uri and snapshot.all_by_uri[uri] or nil
+                if item then
+                    push_stack {
+                        kind = "thread",
+                        row = row,
+                        indent = indent,
+                        uri = uri,
+                        item = item,
+                        spec = item_config(item),
+                    }
+                end
+            else
+                local draft = parse_draft_line(line)
+                if draft then
+                    draft.kind = "draft"
+                    draft.row = row
+                    draft.section = section
+                    local parent = push_stack(draft)
+                    local parent_cfg = parent and parent.spec
+                    draft.spec, draft.resolve_error = resolve_spec(draft.overrides, parent_cfg, root_spec, latest)
+                    drafts[#drafts + 1] = draft
+                end
             end
-            local group = grouped[uri] or {}
-            if #group >= 2 then return nil, ("line %d duplicates %s"):format(row, uri) end
-            local entry = {
-                row = row,
-                uri = uri,
-                item = item,
-                section = section,
-                title = words(split_title_rest(rest)),
-            }
-            entries[#entries + 1] = entry
-            group[#group + 1] = entry
-            grouped[uri] = group
         end
     end
+
+    if first_error and not lenient then return nil, first_error end
 
     local seen, active_order, forks, originals = {}, {}, {}, {}
     for uri, group in pairs(grouped) do
@@ -1257,7 +1579,7 @@ local function parse(lines, snapshot)
             end
         end
     end
-    return seen, active_order, forks
+    return seen, active_order, forks, drafts
 end
 
 local function fork_block_reason(item)
@@ -1313,9 +1635,134 @@ local function close_settled_item(item, closing)
     end
 end
 
+local function create_drafts(buf, plans, snapshot, title_changed, notify_kept)
+    local state = {
+        rows = {},
+        plans = plans,
+        pending = #plans,
+        sessions = {},
+        aborted = false,
+        finished = false,
+    }
+    for _, plan in ipairs(plans) do
+        state.rows[plan.draft.row] = true
+    end
+    creating[buf] = state
+
+    local function parent_key_for(plan)
+        if plan.parent_plan then return plan.parent_plan.key end
+        local parent = plan.draft.parent
+        if parent and parent.kind == "thread" then return parent.item.key end
+    end
+
+    local function finish()
+        if state.finished then return end
+        state.finished = true
+        if state.aborted then
+            for _, entry in ipairs(state.sessions) do
+                pcall(entry.session.close)
+            end
+            creating[buf] = nil
+            if api.nvim_buf_is_valid(buf) then
+                vim.bo[buf].modified = true
+                if snapshots[buf] then decorate_rows(buf, snapshots[buf]) end
+            end
+            vim.notify("Coterie: could not start " .. tostring(state.failed), vim.log.levels.ERROR)
+            return
+        end
+        update_store(function(store)
+            store.parents = type(store.parents) == "table" and store.parents or {}
+            for _, plan in ipairs(plans) do
+                local info = plan.info or {}
+                local token = info.token or plan.token
+                local spec = plan.spec
+                local session_id = info.session_id
+                local key = canonical_key(token, spec.harness, session_id) or plan.key
+                local aliases = item_aliases(token, spec.harness, session_id)
+                local raw_ids = legacy_ids(session_id)
+                set_mark(store, key, aliases, raw_ids, { title = plan.title ~= "" and plan.title or nil })
+                local parent_key = parent_key_for(plan)
+                if parent_key then
+                    store.parents[key] = parent_key
+                else
+                    store.parents[key] = nil
+                end
+            end
+            return true
+        end)
+        creating[buf] = nil
+        if not api.nvim_buf_is_valid(buf) then return end
+        render(buf, { keep_undo = true })
+        if title_changed then events.emit "inbox_titles_changed" end
+        if notify_kept then notify_kept() end
+    end
+
+    local function fail(plan, message)
+        if state.aborted then return end
+        state.aborted = true
+        state.failed = ("line %d: %s"):format(plan.draft.row, tostring(message or "could not start session"))
+        finish()
+    end
+
+    for _, plan in ipairs(plans) do
+        if state.aborted then break end
+        local spec = plan.spec
+        local session_var
+        local session, err = registry().start_thread {
+            harness = spec.harness,
+            cmd = config.harness_command(spec.harness),
+            cwd = snapshot.root,
+            model = spec.model,
+            effort = spec.effort,
+            title = plan.title ~= "" and plan.title or "(untitled)",
+            show = false,
+            focus = false,
+            strict_config = true,
+            on_ready = function()
+                if state.aborted or state.finished then
+                    if session_var then pcall(session_var.close) end
+                    return
+                end
+                session_var = session_var or plan.session
+                pcall(session_var.render)
+                local ok, info = pcall(session_var.info)
+                plan.info = ok and type(info) == "table" and info or nil
+                plan.token = plan.info and plan.info.token or plan.token
+                state.pending = state.pending - 1
+                if state.pending == 0 then finish() end
+            end,
+            on_error = function(message) fail(plan, message) end,
+        }
+        if state.aborted then
+            if session then pcall(session.close) end
+            break
+        end
+        if not session then
+            fail(plan, err)
+            break
+        end
+        session_var = session
+        plan.session = session
+        local ok, info = pcall(session.info)
+        plan.token = ok and type(info) == "table" and info.token or nil
+        plan.key = plan.token and ("id:" .. plan.token) or nil
+        state.sessions[#state.sessions + 1] = { session = session, plan = plan }
+    end
+    if not state.aborted and not state.finished then
+        if api.nvim_buf_is_valid(buf) then
+            vim.bo[buf].modified = false
+            if snapshots[buf] then decorate_rows(buf, snapshots[buf]) end
+        end
+    end
+end
+
 local function write(buf)
     local snapshot = snapshots[buf]
     if not snapshot then return end
+    if creating[buf] then
+        vim.notify("Coterie: sessions are still starting; wait before writing the inbox again", vim.log.levels.WARN)
+        return
+    end
     if fork_pending[buf] then
         vim.notify(
             "Coterie: fork in progress; wait for it to finish before writing the inbox again",
@@ -1323,8 +1770,29 @@ local function write(buf)
         )
         return
     end
-    local seen, active_order, forks = parse(api.nvim_buf_get_lines(buf, 0, -1, false), snapshot)
+    local seen, active_order, forks, drafts = parse(api.nvim_buf_get_lines(buf, 0, -1, false), snapshot)
     if not seen then return vim.notify("Coterie: " .. tostring(active_order), vim.log.levels.ERROR) end
+    for _, draft in ipairs(drafts or {}) do
+        if draft.resolve_error then
+            return vim.notify(("Coterie: line %d: %s"):format(draft.row, draft.resolve_error), vim.log.levels.ERROR)
+        end
+    end
+    if #(drafts or {}) > 0 and #(forks or {}) > 0 then
+        return vim.notify("Coterie: create and fork in separate writes", vim.log.levels.ERROR)
+    end
+    local plans = {}
+    local plan_by_draft = {}
+    for _, draft in ipairs(drafts or {}) do
+        local parent_plan = draft.parent and draft.parent.kind == "draft" and plan_by_draft[draft.parent] or nil
+        local plan = {
+            draft = draft,
+            spec = draft.spec,
+            title = draft.title,
+            parent_plan = parent_plan,
+        }
+        plan_by_draft[draft] = plan
+        plans[#plans + 1] = plan
+    end
     for _, fork in ipairs(forks or {}) do
         local reason = fork_block_reason(fork.item)
         if reason then
@@ -1399,8 +1867,16 @@ local function write(buf)
                 end
             end
             if forget then
+                local function clear_parent(target)
+                    if type(store.parents) ~= "table" then return end
+                    for _, alias in ipairs(target.aliases or {}) do
+                        store.parents[alias] = nil
+                    end
+                end
+                clear_parent(item)
                 for _, child in ipairs(descendants(item)) do
                     set_mark(store, child.key, child.aliases, child.raw_ids, {})
+                    clear_parent(child)
                 end
             end
             set_mark(store, item.key, item.aliases, item.raw_ids, forget and {} or next_mark)
@@ -1461,6 +1937,11 @@ local function write(buf)
                 vim.log.levels.INFO
             )
         end
+    end
+
+    if #plans > 0 then
+        create_drafts(buf, plans, snapshot, title_changed, notify_kept)
+        return
     end
 
     if forks and #forks > 0 then
@@ -1578,7 +2059,8 @@ schedule_refresh = function()
             if not api.nvim_buf_is_valid(buf) then
                 snapshots[buf] = nil
                 fork_pending[buf] = nil
-            elseif not vim.bo[buf].modified and not fork_pending[buf] then
+                creating[buf] = nil
+            elseif not vim.bo[buf].modified and not fork_pending[buf] and not creating[buf] then
                 render(buf)
             end
         end
@@ -1682,6 +2164,156 @@ api.nvim_create_autocmd("BufEnter", {
     callback = function(ev) mark_seen(api.nvim_buf_get_name(ev.buf)) end,
 })
 
+local function choice_items(choices, kind)
+    local out = {}
+    for _, c in ipairs(choices or {}) do
+        local value = tostring(c.value)
+        local name = c.name and tostring(c.name) or value
+        local abbr = name ~= value and (name .. "  " .. value) or value
+        out[#out + 1] = {
+            word = value,
+            abbr = abbr,
+            menu = kind,
+            info = c.description and tostring(c.description) or value,
+        }
+    end
+    return out
+end
+
+local function resolve_choice_value(choices, wanted)
+    if type(wanted) ~= "string" or wanted == "" then return wanted end
+    local lower = wanted:lower()
+    for _, c in ipairs(choices or {}) do
+        local value = tostring(c.value)
+        local name = c.name and tostring(c.name) or nil
+        if
+            value == wanted
+            or (name and name == wanted)
+            or value:lower() == lower
+            or (name and name:lower() == lower)
+        then
+            return value
+        end
+    end
+    local entries = {}
+    for _, c in ipairs(choices or {}) do
+        entries[#entries + 1] = {
+            c = c,
+            text = tostring(c.name or c.value) .. " " .. tostring(c.value),
+        }
+    end
+    local matched = vim.fn.matchfuzzy(entries, wanted, { key = "text" })
+    return matched[1] and tostring(matched[1].c.value) or wanted
+end
+
+local function draft_parent_config(lines, snapshot, row)
+    local _, _, _, drafts = parse(lines, snapshot, true)
+    for _, d in ipairs(drafts or {}) do
+        if d.row == row then
+            local parent = d.parent
+            if not parent then return nil end
+            if parent.kind == "thread" then return item_config(parent.item) end
+            return parent.spec
+        end
+    end
+end
+
+local function draft_completion(buf, line, col0, base_override)
+    local snapshot = snapshots[buf]
+    local _, body = strip_indent(line)
+    if body == "" or body:match "^#" or body:match "^acp://" then return nil end
+    if body:match "^\\@?[hme]:" then return nil end
+    col0 = math.max(0, math.min(col0 or #line, #line))
+    local start0 = col0
+    while start0 > 0 and not line:sub(start0, start0):match "%s" do
+        start0 = start0 - 1
+    end
+    if start0 >= col0 then return nil end
+    local before = line:sub(start0 + 1, col0)
+    local prefix = before:match "^(@?[hme]:)"
+    if not prefix then return nil end
+    local before_token = line:sub(1, start0)
+    for word in before_token:gmatch "%S+" do
+        if not override_token(word) then return nil end
+    end
+    local token_end = col0
+    while token_end < #line and not line:sub(token_end + 1, token_end + 1):match "%s" do
+        token_end = token_end + 1
+    end
+    local other = {}
+    local pos = 1
+    while true do
+        while pos <= #line and line:sub(pos, pos):match "%s" do
+            pos = pos + 1
+        end
+        if pos > #line then break end
+        local ts = pos
+        while pos <= #line and not line:sub(pos, pos):match "%s" do
+            pos = pos + 1
+        end
+        local te = pos - 1
+        local tok = line:sub(ts, te)
+        local overlaps = (ts - 1) < token_end and te > start0
+        if not overlaps then
+            local k, v = override_token(tok)
+            if not k then break end
+            other[k] = v
+        end
+    end
+    local latest = latest_specs()
+    local root_cfg = latest.all and latest.all.cfg or nil
+    local row = vim.fn.line "."
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    local parent_cfg = draft_parent_config(lines, snapshot, row)
+    local resolved = resolve_spec(other, parent_cfg, root_cfg, latest)
+    local field = prefix:match "([hme]):"
+    local items = {}
+    if field == "h" then
+        local raw = config.configured_harnesses()
+        local installed, missing = {}, {}
+        for _, harness in ipairs(raw) do
+            local item = { value = harness.name, name = harness.name }
+            if vim.fn.executable(harness.cmd[1]) == 1 then
+                installed[#installed + 1] = item
+            else
+                missing[#missing + 1] = item
+            end
+        end
+        for _, list in ipairs { installed, missing } do
+            vim.list_extend(items, choice_items(list, "harness"))
+        end
+    elseif field == "m" then
+        if not resolved then return nil end
+        local choices = registry().harness_choices(resolved.harness).model
+        if not choices then return nil end
+        items = choice_items(choices, "model")
+    elseif field == "e" then
+        if not resolved then return nil end
+        local all = registry().harness_choices(resolved.harness)
+        local model = resolve_choice_value(all.model, resolved.model)
+        if not model then return nil end
+        local choices = registry().harness_choices(resolved.harness, model).effort
+        if not choices then return nil end
+        items = choice_items(choices, "effort")
+    end
+    local query = base_override or before:sub(#prefix + 1)
+    if query ~= "" then
+        local entries = {}
+        for _, item in ipairs(items) do
+            local copy = vim.deepcopy(item)
+            copy.text = item.word .. " " .. tostring(item.abbr or "") .. " " .. tostring(item.menu or "")
+            entries[#entries + 1] = copy
+        end
+        local matched = vim.fn.matchfuzzy(entries, query, { key = "text" })
+        items = {}
+        for _, item in ipairs(matched) do
+            item.text = nil
+            items[#items + 1] = item
+        end
+    end
+    return start0 + #prefix, items
+end
+
 function M.read(buf)
     ensure_hl()
     vim.bo[buf].buftype = "acwrite"
@@ -1739,6 +2371,19 @@ function M.read(buf)
         desc = "coterie: preview session",
     })
 
+    vim.bo[buf].completefunc = function(findstart, base)
+        if findstart == 1 then
+            local line = api.nvim_get_current_line()
+            local col0 = math.max(0, vim.fn.col "." - 1)
+            local start0 = draft_completion(buf, line, col0, nil)
+            return start0 or -3
+        end
+        local line = api.nvim_get_current_line()
+        local col0 = math.max(0, vim.fn.col "." - 1)
+        local _, items = draft_completion(buf, line, col0, base)
+        return { words = items or {}, refresh = "always" }
+    end
+
     render(buf, { initial = true })
 
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
@@ -1747,6 +2392,19 @@ function M.read(buf)
 
     local group = api.nvim_create_augroup("acp_inbox_" .. buf, { clear = true })
     api.nvim_create_autocmd("TextChanged", {
+        group = group,
+        buffer = buf,
+        callback = function()
+            decorate_rows(buf, snapshots[buf])
+            schedule_prune(buf)
+        end,
+    })
+    api.nvim_create_autocmd("TextChangedI", {
+        group = group,
+        buffer = buf,
+        callback = function() decorate_rows(buf, snapshots[buf]) end,
+    })
+    api.nvim_create_autocmd("InsertLeave", {
         group = group,
         buffer = buf,
         callback = function() decorate_rows(buf, snapshots[buf]) end,
@@ -1765,7 +2423,7 @@ function M.read(buf)
         group = group,
         buffer = buf,
         callback = function()
-            if vim.bo[buf].modified or fork_pending[buf] then return end
+            if vim.bo[buf].modified or fork_pending[buf] or creating[buf] then return end
             render(buf)
         end,
     })
@@ -1789,6 +2447,8 @@ function M.read(buf)
             if hover_preview and hover_preview.source_buf == buf then close_hover_preview() end
             snapshots[buf] = nil
             fork_pending[buf] = nil
+            creating[buf] = nil
+            prune_pending[buf] = nil
         end,
     })
 end

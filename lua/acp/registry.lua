@@ -178,10 +178,20 @@ local function session_address(info) return info and (info.name or info.token or
 
 local function remember_harness_options(controller, harness)
     if type(harness) ~= "string" or harness == "" then return end
+    local info = session_info(controller)
     local ok, choices = pcall(controller.config_choices)
-    if ok and type(choices) == "table" and (choices.model or choices.effort) then
-        harness_options_cache[harness] = choices
+    if not ok or type(choices) ~= "table" then return end
+    if not choices.model and not choices.effort then return end
+    local cache = harness_options_cache[harness]
+    if type(cache) ~= "table" then cache = { effort_by_model = {} } end
+    if type(cache.effort_by_model) ~= "table" then cache.effort_by_model = {} end
+    if choices.model then cache.model = choices.model end
+    if choices.effort then
+        cache.effort = choices.effort
+        local model = info and info.model or nil
+        if type(model) == "string" and model ~= "" then cache.effort_by_model[model] = choices.effort end
     end
+    harness_options_cache[harness] = cache
 end
 
 local function session_by_address(address)
@@ -544,6 +554,60 @@ function M.open(opts)
     return session.start(opts)
 end
 
+---Start a background session and return its controller. The caller owns
+---failure cleanup via `session.close()`.
+---@param opts Coterie.StartOptions
+---@return Coterie.Session? session
+---@return string? err
+function M.start_thread(opts)
+    opts = type(opts) == "table" and opts or {}
+    local start_opts = vim.tbl_extend("force", {}, opts)
+    if start_opts.cmd == nil and start_opts.harness then start_opts.cmd = harness_command(start_opts.harness) end
+    if start_opts.cmd == nil then return nil, "unknown harness: " .. tostring(start_opts.harness) end
+    local session = add_session()
+    last = session
+    if start_opts.name then named_sessions[start_opts.name] = session end
+    if not session.start(start_opts) then
+        pcall(session.close)
+        return nil, "could not start " .. tostring(start_opts.harness or "ACP") .. " session"
+    end
+    return session
+end
+
+---Choices known for a harness, and (when available) effort choices for a specific model.
+---@param harness string
+---@param model? string
+---@return { model?: table[], effort?: table[] }
+function M.harness_choices(harness, model)
+    for _, session in ipairs(sessions) do
+        local info = session_info(session)
+        if info and info.harness == harness then remember_harness_options(session, harness) end
+    end
+    local cache = harness_options_cache[harness]
+    local out = { model = cache and cache.model or nil, effort = nil }
+    local wanted_model = type(model) == "string" and model ~= "" and model or nil
+    if wanted_model and cache and type(cache.effort_by_model) == "table" then
+        out.effort = cache.effort_by_model[wanted_model]
+    end
+    if not out.model then
+        local seen, list = {}, {}
+        for _, record in ipairs(history.list()) do
+            if
+                record.harness == harness
+                and type(record.model) == "string"
+                and record.model ~= ""
+                and not seen[record.model]
+            then
+                seen[record.model] = true
+                list[#list + 1] = { value = record.model, name = record.model }
+            end
+        end
+        if #list > 0 then out.model = list end
+    end
+    if not wanted_model and cache then out.effort = cache.effort end
+    return out
+end
+
 local function clip_seed_text(text)
     local max = 262144
     if type(text) ~= "string" or #text <= max then return text end
@@ -739,6 +803,10 @@ local function refresh_agents()
     refresh_pending = true
     vim.schedule(function()
         refresh_pending = false
+        for _, session in ipairs(sessions) do
+            local info = session_info(session)
+            if info then remember_harness_options(session, info.harness) end
+        end
         agents.refresh(sessions)
     end)
 end

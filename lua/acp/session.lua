@@ -5295,67 +5295,44 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function apply_start_config(opts, done)
-        local pending = {}
         local session_id = state.session_id
-        if type(opts.model) == "string" and opts.model ~= "" then
-            local opt = model_option()
-            if opt then
-                local item = H.resolve_option_choice(opt, opts.model)
-                if item then
-                    pending[#pending + 1] = {
-                        id = H.option_id(opt),
-                        value = item.value,
-                        label = "model",
-                    }
-                else
-                    add_system("model not available: " .. opts.model)
-                end
-            else
-                add_system "agent does not advertise a model option"
-            end
-        end
-        if type(opts.effort) == "string" and opts.effort ~= "" then
-            local opt = reasoning_option()
-            if opt then
-                local item = H.resolve_option_choice(opt, opts.effort)
-                if item then
-                    pending[#pending + 1] = {
-                        id = H.option_id(opt),
-                        value = item.value,
-                        label = "effort",
-                    }
-                else
-                    add_system("effort not available: " .. opts.effort)
-                end
-            else
-                add_system "agent does not advertise an effort option"
-            end
-        end
-        local index = 0
-        local function next_step()
-            index = index + 1
-            local item = pending[index]
-            if not item then
-                done()
+        local function fail_config(message, continue)
+            if opts.strict_config and type(opts.on_error) == "function" then
+                opts.on_error(message)
                 return
             end
+            add_system(message)
+            if continue then continue() end
+        end
+        local function set_option(label, opt, wanted, next_step)
+            if type(wanted) ~= "string" or wanted == "" then return next_step() end
+            if not opt then
+                return fail_config(
+                    label == "model" and "agent does not advertise a model option"
+                        or "agent does not advertise an effort option",
+                    next_step
+                )
+            end
+            local item = H.resolve_option_choice(opt, wanted)
+            if not item then return fail_config(label .. " not available: " .. wanted, next_step) end
             local params = {
                 sessionId = session_id,
-                configId = item.id,
+                configId = H.option_id(opt),
                 value = item.value,
             }
             if type(item.value) == "boolean" then params.type = "boolean" end
             request("session/set_config_option", params, function(err, result)
                 if state.session_id ~= session_id then return end
-                if err then
-                    add_system(("set %s error: %s"):format(item.label, H.json_text(err)))
-                elseif type(result) == "table" and type(result.configOptions) == "table" then
+                if err then return fail_config(("set %s error: %s"):format(label, H.json_text(err)), next_step) end
+                if type(result) == "table" and type(result.configOptions) == "table" then
                     state.config_options = result.configOptions
                 end
                 next_step()
             end)
         end
-        next_step()
+        local function effort_step() set_option("effort", reasoning_option(), opts.effort, done) end
+        local function model_step() set_option("model", model_option(), opts.model, effort_step) end
+        model_step()
     end
 
     local function rewind_hook() return config.harness_rewind(state.harness, state.cmd) end
@@ -6051,6 +6028,9 @@ local function new_session(on_wipe, on_sessions)
             state.archived = conversation.restore(thread and thread.segments)
             local snapshot = thread and thread.activeSnapshot
             session_state.reset_transcript(state, snapshot and conversation.restore { { snapshot = snapshot } })
+            if type(opts.title) == "string" and opts.title ~= "" and not opts.resume then
+                state.session_title = opts.title
+            end
         end
         state.prompt_queue = {}
         state.updated_at = os.time()
