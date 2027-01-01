@@ -27,7 +27,7 @@ Coterie uses ACP v1 by default. Set `protocol_version = 2` on harnesses that sup
 - Send, queue, or interrupt without leaving the buffer. Edit an earlier message and `:w` to continue the conversation from there.
 - Agent questions appear as text in the transcript. Answer in place; no popup pulls you out of the buffer.
 - Switch agent or model mid-conversation. When you switch harnesses, the old agent writes a Markdown handoff for the new one, and past sessions can reopen under a different agent.
-- The inbox (`:Coterie inbox`) stays pinned at the top at one third of the screen height. Press `<CR>` on a thread line to open it below the inbox, so both stay visible.
+- The inbox (`:Coterie inbox`) opens in the current window. Press `<CR>` on a thread line to jump to that thread.
 - Fork a thread from `:Coterie inbox` by yanking its line, pasting it, renaming the title, and writing.
 - Settle a finished session with `:C settle`; it moves to the settled section of the inbox and closes.
 - Workers are buffers too: launched in the background, kept out of the inbox, and opened with `gf` from their `acp://` link in the parent chat. Agents can start workers and talk to each other, no extra server needed.

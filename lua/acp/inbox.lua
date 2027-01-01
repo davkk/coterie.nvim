@@ -1171,44 +1171,6 @@ local function folded_headers(buf)
     return out
 end
 
-local function inbox_target_height() return math.max(1, math.floor(vim.o.lines / 3)) end
-
-local function is_normal_window(win) return api.nvim_win_is_valid(win) and api.nvim_win_get_config(win).relative == "" end
-
-local function fit_window(win)
-    if not is_normal_window(win) then return end
-    local tab = api.nvim_win_get_tabpage(win)
-    local pos = api.nvim_win_get_position(win)
-    local left, right = pos[2], pos[2] + api.nvim_win_get_width(win)
-    local stacked = false
-    for _, other in ipairs(api.nvim_tabpage_list_wins(tab)) do
-        if other ~= win and is_normal_window(other) then
-            local opos = api.nvim_win_get_position(other)
-            if opos[2] < right and left < opos[2] + api.nvim_win_get_width(other) then
-                stacked = true
-                break
-            end
-        end
-    end
-    if not stacked then return end
-    local height = inbox_target_height()
-    if api.nvim_win_get_height(win) ~= height then pcall(api.nvim_win_resize, win, -1, height) end
-end
-
-local function fit_inbox_windows()
-    for _, win in ipairs(api.nvim_list_wins()) do
-        local buf = api.nvim_win_get_buf(win)
-        if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_name(buf) == M.name then fit_window(win) end
-    end
-end
-
-local layout_group = api.nvim_create_augroup("acp_inbox_layout", { clear = true })
-api.nvim_create_autocmd("VimResized", { group = layout_group, callback = fit_inbox_windows })
-api.nvim_create_autocmd("WinNew", {
-    group = layout_group,
-    callback = function() vim.schedule(fit_inbox_windows) end,
-})
-
 local function setup_window(win, close_sections)
     if not api.nvim_win_is_valid(win) then return end
     local buf = api.nvim_win_get_buf(win)
@@ -1231,7 +1193,6 @@ local function setup_window(win, close_sections)
             end
         end
     end)
-    fit_window(win)
     update_winbar(buf)
 end
 
@@ -2550,65 +2511,22 @@ function M.read(buf)
                     break
                 end
             end
-            if not thread_buf then thread_buf = vim.fn.bufadd(uri) end
-            if not thread_buf or thread_buf == 0 then return end
-
-            local tab = api.nvim_get_current_tabpage()
-            ---@type integer?
-            local inbox_win
-            inbox_win = api.nvim_get_current_win()
-            if api.nvim_win_get_buf(inbox_win) ~= buf then
-                inbox_win = nil
-                for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-                    if api.nvim_win_is_valid(win) then
-                        inbox_win = win
+            if not thread_buf then return end
+            local target
+            for _, win in ipairs(vim.fn.win_findbuf(thread_buf)) do
+                if api.nvim_win_is_valid(win) then
+                    if api.nvim_win_get_tabpage(win) == api.nvim_get_current_tabpage() then
+                        target = win
                         break
                     end
+                    target = target or win
                 end
             end
-            if not inbox_win then return end
-
-            for _, win in ipairs(vim.fn.win_findbuf(thread_buf)) do
-                if
-                    api.nvim_win_is_valid(win)
-                    and win ~= inbox_win
-                    and api.nvim_win_get_tabpage(win) == tab
-                    and is_normal_window(win)
-                then
-                    api.nvim_set_current_win(win)
-                    fit_window(inbox_win)
-                    return
-                end
-            end
-
-            local ipos = api.nvim_win_get_position(inbox_win)
-            local ileft, iright = ipos[2], ipos[2] + api.nvim_win_get_width(inbox_win)
-            local below, first
-            for _, win in ipairs(api.nvim_tabpage_list_wins(tab)) do
-                if win ~= inbox_win and is_normal_window(win) and not vim.wo[win].winfixbuf then
-                    local wbuf = api.nvim_win_get_buf(win)
-                    if wbuf ~= buf then
-                        local pos = api.nvim_win_get_position(win)
-                        if pos[2] < iright and ileft < pos[2] + api.nvim_win_get_width(win) then
-                            if not first or pos[1] < api.nvim_win_get_position(first)[1] then first = win end
-                            if pos[1] > ipos[1] and (not below or pos[1] < api.nvim_win_get_position(below)[1]) then
-                                below = win
-                            end
-                        end
-                    end
-                end
-            end
-            local target = below or first
             if target then
-                api.nvim_set_current_win(target)
-                api.nvim_win_set_buf(target, thread_buf)
-                fit_window(inbox_win)
-                return
+                vim.fn.win_gotoid(target)
+            else
+                api.nvim_win_set_buf(0, thread_buf)
             end
-
-            api.nvim_set_current_win(inbox_win)
-            vim.cmd("belowright split " .. vim.fn.fnameescape(uri))
-            fit_window(inbox_win)
         end,
     })
 
@@ -2702,25 +2620,13 @@ function M.read(buf)
 end
 
 function M.open()
-    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-        if api.nvim_win_is_valid(win) and api.nvim_buf_get_name(api.nvim_win_get_buf(win)) == M.name then
-            api.nvim_set_current_win(win)
-            fit_window(win)
-            return
-        end
-    end
-    local ok, err = pcall(function() vim.cmd("aboveleft split " .. vim.fn.fnameescape(M.name)) end)
+    local ok, err = pcall(vim.cmd.edit, M.name)
     if not ok then
         vim.notify("Coterie: " .. tostring(err), vim.log.levels.ERROR)
         return
     end
     local buf = api.nvim_get_current_buf()
-    if api.nvim_buf_get_name(buf) == M.name then
-        if not snapshots[buf] then M.read(buf) end
-        local win = api.nvim_get_current_win()
-        local height = inbox_target_height()
-        if api.nvim_win_get_height(win) ~= height then pcall(api.nvim_win_resize, win, -1, height) end
-    end
+    if api.nvim_buf_get_name(buf) == M.name and not snapshots[buf] then M.read(buf) end
 end
 
 return M
