@@ -4,6 +4,28 @@ local M = {}
 
 function M.comment_safe(text) return (text:gsub("(%-%-!?)>", "%1&gt;")) end
 
+local function is_quote_line(line)
+    return line:match "^%s*>" ~= nil or line:match "^%s*[%-%+%*]%s+>" ~= nil or line:match "^%s*%d+[.)]%s+>" ~= nil
+end
+
+-- Attachment cards are not message text. Without a blank line, markdown
+-- parsers treat the card lines as lazy continuation of a trailing blockquote
+-- paragraph and paint the border with the quote highlight.
+function M.needs_attachment_gap(text)
+    if type(text) ~= "string" or text == "" then return false end
+    local lines = vim.split(text, "\n", { plain = true })
+    local last = #lines
+    while last > 0 and lines[last]:match "^%s*$" do
+        last = last - 1
+    end
+    if last == 0 or last < #lines then return false end
+    for i = last, 1, -1 do
+        if lines[i]:match "^%s*$" then break end
+        if is_quote_line(lines[i]) then return true end
+    end
+    return false
+end
+
 local function session_message_header(state, block)
     local peer, direction = agents.linked_session(state, block)
     if peer then
@@ -681,9 +703,15 @@ function M.render_lines(env)
                         end
                     end
                     if #cards > 0 then
+                        local attachment_gap = M.needs_attachment_gap(table.concat(chunk, "\n"))
                         flush_chunk()
                         local card_text, entries = layout_card_group(cards, max_total_w, 0)
-                        add_part({ kind = "markdown_image", seg = seg, line = line_idx }, card_text, entries, false)
+                        add_part(
+                            { kind = "markdown_image", seg = seg, line = line_idx },
+                            card_text,
+                            entries,
+                            attachment_gap
+                        )
                         emitted = true
                     end
                 end
@@ -762,8 +790,9 @@ function M.render_lines(env)
             add_part(block, text)
             local closer = missing_fence(text)
             if closer then add_part("fence", closer, nil, false) end
-            if fallback_text then add_part("attachment", fallback_text, nil, false) end
-            if card_text then add_part("attachment", card_text, entries, false) end
+            local attachment_gap = M.needs_attachment_gap(text)
+            if fallback_text then add_part("attachment", fallback_text, nil, attachment_gap) end
+            if card_text then add_part("attachment", card_text, entries, not fallback_text and attachment_gap) end
             prev_tool = false
         elseif block.kind == "question" then
             local editing = state.inline_edit and state.inline_edit.block == block
@@ -968,15 +997,22 @@ function M.render_lines(env)
         local lines = editing and edit.lines or vim.split(item.text or "", "\n", { plain = true })
         queue_parts[#queue_parts + 1] = { key = item, lines = lines, queue = true, gap = false }
         local fallback_text, card_text, entries = attachment_parts(editing and edit.attachments or item.attachments)
+        local attachment_gap = M.needs_attachment_gap(table.concat(lines, "\n"))
         if fallback_text then
-            queue_parts[#queue_parts + 1] = { key = "attachment", text = fallback_text, gap = false, queue = true }
+            queue_parts[#queue_parts + 1] =
+                { key = "attachment", text = fallback_text, gap = attachment_gap, queue = true }
         end
         if card_text then
             for _, entry in ipairs(entries or {}) do
                 entry.queue_item = item
             end
-            queue_parts[#queue_parts + 1] =
-                { key = "attachment", text = card_text, cards = entries, gap = false, queue = true }
+            queue_parts[#queue_parts + 1] = {
+                key = "attachment",
+                text = card_text,
+                cards = entries,
+                gap = not fallback_text and attachment_gap,
+                queue = true,
+            }
         end
     end
     local pending_lines = {}

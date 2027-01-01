@@ -5,6 +5,7 @@
 - Render agent markdown text (headings, emphasis, fenced code blocks) in the transcript with markdown syntax highlighting.
 - Convert markdown tables into box-drawn aligned tables that fit the window width, without truncating cell content unnecessarily.
 - Show inline edit diffs when `:Coterie diffs on` is active, as fenced `diff` blocks under edit tool calls.
+- Keep attachment cards out of a trailing blockquote paragraph: when a message, queued prompt, draft, or agent text ends in a blockquote, a blank line separates the text from the card so markdown highlighting does not paint the card border as quote text. Plain (non-quote) messages keep the card directly under the text.
 
 ## How to get to it (user POV)
 

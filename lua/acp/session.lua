@@ -3930,7 +3930,16 @@ local function new_session(on_wipe, on_sessions)
     end
 
     local function render_cards(buf, pending_lines, pending_entries, before_write)
-        local _, finish = draft_range(buf)
+        local draft_start, finish = draft_range(buf)
+        if #pending_lines > 0 then
+            local draft_text = table.concat(vim.api.nvim_buf_get_lines(buf, draft_start, finish, false), "\n")
+            if render().needs_attachment_gap(draft_text) then
+                table.insert(pending_lines, 1, "")
+                for _, row in ipairs(pending_entries) do
+                    row.offset = row.offset + 1
+                end
+            end
+        end
         local cards_changed = not vim.deep_equal(pending_lines, vim.api.nvim_buf_get_lines(buf, finish, -1, false))
         if cards_changed then
             before_write()
