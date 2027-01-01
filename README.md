@@ -2,6 +2,10 @@ Chat with a coding agent in a plain Neovim buffer.
 
 ![coterie.nvim demo](demo/assets/coterie-demo.gif)
 
+### Inbox workflow
+
+![coterie.nvim inbox demo](demo/assets/coterie-inbox.gif)
+
 ACP connects an editor to a coding agent; a harness runs an agent over ACP. Coterie keeps the whole conversation in Neovim: no terminal pane, no separate chat window.
 
 ## Setup

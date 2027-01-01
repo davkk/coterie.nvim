@@ -271,7 +271,7 @@ def scenario_tests(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        3400,
+        7000,
         result="45 passed in 0.91s",
     )
     stream_text(
@@ -529,6 +529,7 @@ def handle_request(msg):
             _model = value
         elif config_id == "effort":
             _effort = value
+        pause(700)
         reply(req_id, {"configOptions": config_options()})
     elif method == "session/rewind":
         cursor_id = params.get("cursorId")

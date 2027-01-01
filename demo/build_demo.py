@@ -37,7 +37,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK = Path(os.environ.get("COTERIE_DEMO_WORK", "/tmp/opencode/coterie-demo"))
+BASE_WORK = Path(os.environ.get("COTERIE_DEMO_WORK", "/tmp/opencode/coterie-demo"))
+WORK = BASE_WORK
 ASSETS = ROOT / "demo" / "assets"
 PROJECT = WORK / "project"
 FONT_DIR = ROOT / "demo" / "fonts"
@@ -152,8 +153,7 @@ def prepare_project() -> None:
         path.write_text(content, encoding="utf-8")
 
 
-def build_tape(times: dict[str, float]) -> Tape:
-    tape = Tape()
+def tape_header(tape: Tape) -> None:
     state = WORK / "state"
     data = WORK / "data"
     cache = WORK / "cache"
@@ -206,6 +206,11 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.raw("Show")
 
     tape.t = 0.0
+
+
+def build_tape(times: dict[str, float]) -> Tape:
+    tape = Tape()
+    tape_header(tape)
     tape.sleep(0.9)
     tape.human(":Coterie agent-a", 37)
     tape.sleep(0.25)
@@ -256,7 +261,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.mark("question", times)
     tape.sleep(2.0)
     tape.press("i")
-    tape.type_text("4", 40)
+    tape.type_text(" 4", 40)
     tape.key("Escape")
     tape.sleep(0.55)
     tape.cmd(":w", 60, pre_enter=0.25)
@@ -273,7 +278,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.mark("queue_sent", times)
     tape.sleep(0.15)
     tape.press("G")
-    tape.sleep(3.6)
+    tape.sleep(6.0)
     tape.mark("queue_done", times)
     tape.sleep(0.6)
 
@@ -300,12 +305,12 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.human(":Coterie model pro high", 37)
     tape.sleep(0.25)
     tape.enter_clear()
-    tape.sleep(1.4)
+    tape.sleep(2.4)
     tape.mark("model_done", times)
     tape.human(":Coterie harness agent-b", 37)
     tape.sleep(0.25)
     tape.enter_clear()
-    tape.sleep(2.9)
+    tape.sleep(3.4)
     tape.mark("harness_done", times)
     tape.type_text("/Handoff", 26)
     tape.enter_clear()
@@ -318,6 +323,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.sleep(0.35)
     tape.type_text("K", 45)
     tape.sleep(0.6)
+    tape.cmd(":nohlsearch", 50)
     tape.press("G")
     tape.press("i")
     tape.sleep(0.7)
@@ -345,10 +351,14 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.mark("select_done", times)
     tape.human(":C reply", 37)
     tape.sleep(0.25)
-    tape.enter_clear()
-    tape.sleep(0.8)
+    tape.key("Enter")
+    tape.sleep(1.3)
     tape.mark("reply_done", times)
-    # :C reply returns to the chat draft in insert mode.
+    tape.key("Escape")
+    tape.cmd(":nohlsearch", 50)
+    tape.sleep(0.2)
+    tape.press("i")
+    tape.sleep(0.15)
     tape.human("Document this helper.", 31)
     tape.key("Escape")
     tape.sleep(0.5)
@@ -385,6 +395,7 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.sleep(2.5)
     tape.cmd(":b#", 50)
     tape.sleep(1.0)
+    tape.cmd(":nohlsearch", 50)
     tape.press("G")
     tape.sleep(1.3)
     tape.mark("workers_end", times)
@@ -427,8 +438,111 @@ def build_tape(times: dict[str, float]) -> Tape:
     tape.sleep(0.6)
     tape.type_text("zo", 30)
     tape.sleep(2.4)
+    tape.cmd(":nohlsearch", 50)
     tape.press("j")
     tape.sleep(1.1)
+    tape.mark("end", times)
+    tape.sleep(1.0)
+    return tape
+
+
+def build_tape_inbox(times: dict[str, float]) -> Tape:
+    tape = Tape()
+    tape_header(tape)
+    tape.sleep(0.9)
+    tape.human(":Coterie agent-a", 37)
+    tape.sleep(0.25)
+    tape.enter_clear()
+    tape.sleep(2.0)
+    tape.mark("open_done", times)
+    tape.sleep(0.6)
+    tape.press("i")
+    tape.human("Add a retry helper to lua/http.lua and wire it into the client.", 31)
+    tape.key("Escape")
+    tape.sleep(0.5)
+    tape.cmd(":w", 60, pre_enter=0.25)
+    tape.mark("sent", times)
+    tape.sleep(0.15)
+    tape.press("G")
+    tape.sleep(3.4)
+    tape.mark("reply_done", times)
+    tape.read_scroll(3, 1.0)
+    tape.human(":Coterie inbox", 37)
+    tape.sleep(0.25)
+    tape.enter_clear()
+    tape.sleep(2.0)
+    tape.mark("inbox_open", times)
+    tape.sleep(1.0)
+    tape.type_text("gg", 40)
+    tape.sleep(0.6)
+    tape.type_text("K", 45)
+    tape.sleep(0.35)
+    tape.sleep(2.6)
+    tape.type_text("K", 45)
+    tape.sleep(0.35)
+    tape.type_text("K", 45)
+    tape.sleep(0.6)
+    tape.type_text("yy", 40)
+    tape.sleep(0.4)
+    tape.type_text("p", 40)
+    tape.sleep(0.8)
+    tape.press("A")
+    tape.human(" (copy)", 40)
+    tape.key("Escape")
+    tape.sleep(0.8)
+    tape.cmd(":w", 60, pre_enter=0.25)
+    tape.mark("fork_written", times)
+    tape.sleep(6.2)
+    tape.mark("fork_done", times)
+    tape.press("G")
+    tape.sleep(0.4)
+    tape.press("o")
+    tape.sleep(0.3)
+    tape.human("Fix the flaky retry test", 31)
+    tape.key("Escape")
+    tape.sleep(0.8)
+    tape.cmd(":w", 60, pre_enter=0.25)
+    tape.mark("draft_written", times)
+    tape.sleep(4.6)
+    tape.mark("draft_created", times)
+    tape.type_text("/Retry helper$", 26)
+    tape.enter_clear()
+    tape.sleep(0.6)
+    tape.type_text("dd", 40)
+    tape.sleep(0.4)
+    tape.cmd(":w", 60, pre_enter=0.25)
+    tape.mark("settle_written", times)
+    tape.sleep(2.2)
+    tape.mark("settle_done", times)
+    tape.type_text("/settled", 26)
+    tape.enter_clear()
+    tape.sleep(0.6)
+    tape.type_text("zo", 30)
+    tape.sleep(2.4)
+    tape.cmd(":nohlsearch", 50)
+    tape.type_text("/(copy)", 26)
+    tape.enter_clear()
+    tape.sleep(0.6)
+    tape.cmd(":nohlsearch", 50)
+    tape.key("Enter")
+    tape.sleep(1.2)
+    tape.mark("fork_opened", times)
+    tape.press("G")
+    tape.press("i")
+    tape.sleep(0.7)
+    tape.human("Summarize what changed.", 31)
+    tape.key("Escape")
+    tape.sleep(0.45)
+    tape.cmd(":w", 60, pre_enter=0.25)
+    tape.mark("summary_sent", times)
+    tape.sleep(0.15)
+    tape.press("G")
+    tape.sleep(2.4)
+    tape.mark("summary_done", times)
+    tape.human(":Coterie inbox", 37)
+    tape.sleep(0.25)
+    tape.enter_clear()
+    tape.sleep(2.2)
     tape.mark("end", times)
     tape.sleep(1.0)
     return tape
@@ -492,7 +606,7 @@ def render_final_gif(terminal: Path, final_gif: Path, times: dict[str, float]) -
     total_frames = int(round(total * OUT_FPS))
     print(f"Rendering {total_frames} frames ({total:.2f}s)")
 
-    work_mp4 = WORK / "coterie-demo.mp4"
+    work_mp4 = terminal.parent / "composed.mp4"
     decoder = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-i", str(terminal), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE,
@@ -616,59 +730,54 @@ def recording_fingerprint(tape_lines: list[str]) -> str:
     return digest.hexdigest()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Build the coterie.nvim README demo GIF.")
-    parser.add_argument(
-        "--fresh",
-        action="store_true",
-        help="re-record the VHS terminal even when a cached recording matches the current tape",
-    )
-    args = parser.parse_args()
-    started = time.time()
-
+def build_one(name: str, builder, outfile: str, fresh: bool, started: float) -> None:
+    global WORK, PROJECT
+    WORK = BASE_WORK / name
+    PROJECT = WORK / "project"
     WORK.mkdir(parents=True, exist_ok=True)
     ASSETS.mkdir(exist_ok=True)
     prepare_project()
 
     times: dict[str, float] = {}
-    tape = build_tape(times)
+    tape = builder(times)
     tape_path = WORK / "coterie.tape"
     tape_path.write_text("\n".join(tape.lines) + "\n", encoding="utf-8")
 
     terminal = WORK / "terminal.mp4"
     cache_path = WORK / "terminal.cache.json"
     fingerprint = recording_fingerprint(tape.lines)
-    final_gif = ASSETS / "coterie-demo.gif"
+    final_gif = ASSETS / outfile
 
     output_digest = hashlib.sha256(fingerprint.encode("utf-8"))
     output_digest.update((ROOT / "demo" / "build_demo.py").read_bytes())
     outputs_fp = output_digest.hexdigest()
     outputs_cache = WORK / "outputs.cache.json"
-    if not args.fresh and final_gif.exists() and outputs_cache.exists():
+    if not fresh and final_gif.exists() and outputs_cache.exists():
         try:
             if json.loads(outputs_cache.read_text(encoding="utf-8")).get("fingerprint") == outputs_fp:
-                print("Demo assets are up to date (pass --fresh to rebuild).")
-                return 0
+                print(f"[{name}] Demo assets are up to date (pass --fresh to rebuild).")
+                return
         except (OSError, ValueError):
             pass
 
     cached = False
-    if not args.fresh and terminal.exists() and cache_path.exists():
+    if not fresh and terminal.exists() and cache_path.exists():
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8")).get("fingerprint") == fingerprint
         except (OSError, ValueError):
             cached = False
 
+    demo_started = time.time()
     if cached:
-        print("Reusing cached VHS recording (pass --fresh to re-record)")
+        print(f"[{name}] Reusing cached VHS recording (pass --fresh to re-record)")
     else:
-        for name in ("state", "data", "cache"):
-            scratch = WORK / name
+        for scratch_name in ("state", "data", "cache"):
+            scratch = WORK / scratch_name
             if scratch.exists():
                 shutil.rmtree(scratch)
             scratch.mkdir()
         terminal.unlink(missing_ok=True)
-        print(f"Recording terminal with VHS (tape clock {tape.t:.2f}s)...")
+        print(f"[{name}] Recording terminal with VHS (tape clock {tape.t:.2f}s)...")
         fonts_conf = WORK / "fonts.conf"
         fonts_conf.write_text(
             '<?xml version="1.0"?>\n'
@@ -683,16 +792,29 @@ def main() -> int:
         vhs_env["FONTCONFIG_FILE"] = str(fonts_conf)
         run(["vhs", "-q", str(tape_path)], env=vhs_env)
         cache_path.write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
-    recorded_at = time.time()
-    print(f"Recorded/analysis stage: {recorded_at - started:.1f}s")
+    print(f"[{name}] Recorded/analysis stage: {time.time() - demo_started:.1f}s")
 
     render_final_gif(terminal, final_gif, times)
-    composed_at = time.time()
     outputs_cache.write_text(json.dumps({"fingerprint": outputs_fp}), encoding="utf-8")
-    elapsed = composed_at - started
-    print(f"Wrote {final_gif.relative_to(ROOT)} ({final_gif.stat().st_size / 1024 / 1024:.2f} MB)")
-    print(f"Final duration: {probe_duration(WORK / 'coterie-demo.mp4'):.2f}s")
-    print(f"Total time: {elapsed:.1f}s")
+    print(f"[{name}] Wrote {final_gif.relative_to(ROOT)} ({final_gif.stat().st_size / 1024 / 1024:.2f} MB)")
+    print(f"[{name}] Final duration: {probe_duration(WORK / 'composed.mp4'):.2f}s")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build the coterie.nvim README demo GIFs.")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="re-record the VHS terminal even when a cached recording matches the current tape",
+    )
+    args = parser.parse_args()
+    started = time.time()
+    for name, builder, outfile in (
+        ("coterie-demo", build_tape, "coterie-demo.gif"),
+        ("coterie-inbox-demo", build_tape_inbox, "coterie-inbox.gif"),
+    ):
+        build_one(name, builder, outfile, args.fresh, started)
+    print(f"Total time: {time.time() - started:.1f}s")
     return 0
 
 
