@@ -730,6 +730,7 @@ function M.render_lines(env)
         if task and task:find "%S" then add_part("assignment", balance_markdown_fences(task)) end
     end
     local tool_count_at = {}
+    local folded_tools = {}
     local tool_run = {}
     local summary_only = env.verbosity == "low"
     local visible_count = summary_only and 0 or 2
@@ -738,6 +739,9 @@ function M.render_lines(env)
         local hidden = #tool_run - visible_count
         if hidden > 0 then
             local folded = visible_count > 0 and vim.list_slice(tool_run, 1, hidden) or tool_run
+            for _, folded_block in ipairs(folded) do
+                folded_tools[folded_block] = true
+            end
             tool_count_at[tool_run[1]] = {
                 text = tool_run_summary(folded),
                 hidden = hidden,
@@ -749,12 +753,17 @@ function M.render_lines(env)
         for _, block in ipairs(active_blocks) do
             if
                 block.kind == "tool"
-                and block.status == "completed"
-                and not block.backgrounded
-                and not agents.linked_session(state, block)
-                and not tool_images(block)
-                and not tool_diff(block)
-                and (summary_only or not (block.subagent or is_skill_tool(block)))
+                and (
+                    summary_only
+                    or (
+                        block.status == "completed"
+                        and not block.backgrounded
+                        and not agents.linked_session(state, block)
+                        and not tool_images(block)
+                        and not tool_diff(block)
+                        and not (block.subagent or is_skill_tool(block))
+                    )
+                )
             then
                 tool_run[#tool_run + 1] = block
             else
@@ -934,7 +943,8 @@ function M.render_lines(env)
             local subagent = not summary_only and block.subagent
             local peer = agents.linked_session(state, block)
             local imgs = tool_images(block)
-            local standalone = peer or imgs or subagent or skill
+            local folded = folded_tools[block] ~= nil
+            local standalone = not folded and (peer or imgs or subagent or skill)
             local gap
             if skill and prev_skill then
                 gap = false
@@ -945,6 +955,7 @@ function M.render_lines(env)
             else
                 gap = not prev_tool
             end
+            if folded and not tool_count_at[block] then gap = false end
             local previous = parts[#parts]
             if previous and type(previous.key) == "table" and previous.key.type == "text" then
                 previous.text = previous.text:gsub("[\r\n]%s*$", "")
@@ -987,6 +998,28 @@ function M.render_lines(env)
                     prev_skill = false
                     prev_subagent = false
                 end
+            end
+            if folded then prev_tool = true end
+        end
+    end
+    -- A folded tool can span several lines (diff, image cards), so the fold
+    -- extent is the line count of the parts it hides, not the tool count.
+    local folded_summary
+    for _, part in ipairs(parts) do
+        local key = part.key
+        local kind = type(key) == "table" and key.kind
+        if kind == "tool_summary" then
+            folded_summary = key
+            folded_summary.hidden = 0
+        elseif folded_summary then
+            local owner = key
+            if kind == "tool_diff" or kind == "tool_image" then owner = key.block end
+            if folded_tools[owner] then
+                folded_summary.hidden = folded_summary.hidden
+                    + #vim.split(part.text, "\n", { plain = true })
+                    + (part.gap and 1 or 0)
+            else
+                folded_summary = nil
             end
         end
     end
