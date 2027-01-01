@@ -271,7 +271,7 @@ def scenario_tests(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        5200,
+        3400,
         result="45 passed in 0.91s",
     )
     stream_text(
