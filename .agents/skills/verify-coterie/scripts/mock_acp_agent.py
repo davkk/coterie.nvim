@@ -649,7 +649,18 @@ def handle_request(msg):
         reply(req_id, {"configOptions": config_options()})
     elif method in ("session/load", "session/resume"):
         session_id = params.get("sessionId") or ("mock-" + uuid.uuid4().hex[:8])
-        _sessions.setdefault(session_id, {"cwd": params.get("cwd")})
+        fresh = session_id not in _sessions
+        _sessions.setdefault(session_id, {"cwd": params.get("cwd"), "turns": []})
+        # A fresh process has no in-memory history (e.g. after :restart);
+        # real v1 agents replay it during load, so mirror that from the
+        # recorded turns file when present.
+        if fresh and LOG_PATH:
+            turns_path = f"{LOG_PATH}.{session_id}.json"
+            if os.path.isfile(turns_path):
+                with open(turns_path, encoding="utf-8") as file:
+                    for turn in json.load(file):
+                        for event in turn:
+                            send_update(session_id, event, replay=True)
         reply(req_id, {"sessionId": session_id, "configOptions": config_options()})
     elif method == "session/close":
         reply(req_id, {})
