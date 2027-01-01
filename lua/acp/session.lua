@@ -7437,7 +7437,7 @@ local function new_session(on_wipe, on_sessions)
             if ui.preview and ui.preview.img_id then close_preview() end
         end
         vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = hide_images })
-        vim.api.nvim_create_autocmd("BufWinLeave", {
+        vim.api.nvim_create_autocmd({ "BufWinLeave", "BufLeave" }, {
             group = group,
             buffer = buf,
             callback = function()
@@ -7480,6 +7480,7 @@ local function new_session(on_wipe, on_sessions)
             group = group,
             callback = function(ev)
                 if state.host_win == tonumber(ev.match) then state.host_win = nil end
+                if has_inline_images() then schedule_inline_refresh() end
             end,
         })
         vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
