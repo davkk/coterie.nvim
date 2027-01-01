@@ -1171,6 +1171,8 @@ local function folded_headers(buf)
     return out
 end
 
+local function inbox_target_height() return math.max(1, math.floor(vim.o.lines / 3)) end
+
 local function setup_window(win, close_sections)
     if not api.nvim_win_is_valid(win) then return end
     local buf = api.nvim_win_get_buf(win)
@@ -1184,6 +1186,7 @@ local function setup_window(win, close_sections)
         vim.wo[0][0].foldexpr = FOLDEXPR
         vim.wo[0][0].foldtext = "v:lua.require'acp.inbox'._foldtext()"
         vim.wo[0][0].foldenable = true
+        vim.wo[0][0].winfixheight = true
         if fresh or close_sections then
             vim.wo[0][0].foldlevel = 99
             vim.cmd "silent! normal! zx"
@@ -2619,13 +2622,24 @@ function M.read(buf)
 end
 
 function M.open()
-    local ok, err = pcall(vim.cmd.edit, M.name)
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+        if api.nvim_win_is_valid(win) and api.nvim_buf_get_name(api.nvim_win_get_buf(win)) == M.name then
+            api.nvim_set_current_win(win)
+            return
+        end
+    end
+    local ok, err = pcall(function() vim.cmd("botright split " .. vim.fn.fnameescape(M.name)) end)
     if not ok then
         vim.notify("Coterie: " .. tostring(err), vim.log.levels.ERROR)
         return
     end
     local buf = api.nvim_get_current_buf()
-    if api.nvim_buf_get_name(buf) == M.name and not snapshots[buf] then M.read(buf) end
+    if api.nvim_buf_get_name(buf) == M.name then
+        if not snapshots[buf] then M.read(buf) end
+        local win = api.nvim_get_current_win()
+        local height = inbox_target_height()
+        if api.nvim_win_get_height(win) ~= height then pcall(api.nvim_win_resize, win, -1, height) end
+    end
 end
 
 return M
