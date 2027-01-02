@@ -1306,11 +1306,28 @@ local function capture_views(buf, previous_snapshot)
                     folded_open[name] = snapshot_has_fold_header(previous_snapshot, name)
                         and vim.fn.foldclosed(row) == -1
                 end
+                local closed_uris = {}
+                local row = 1
+                while row <= #lines do
+                    local start = vim.fn.foldclosed(row)
+                    if start ~= -1 then
+                        local start_line = lines[start] or ""
+                        if not folded_section_name(start_line) then
+                            local uri = start_line:match "^%s*(acp://%S+)"
+                            if uri then closed_uris[uri] = true end
+                        end
+                        local finish = vim.fn.foldclosedend(start)
+                        row = math.max(row + 1, (finish or start) + 1)
+                    else
+                        row = row + 1
+                    end
+                end
                 views[win] = {
                     row = pos[1],
                     col = pos[2],
                     uri = line:match "^%s*(acp://%S+)",
                     folded_open = folded_open,
+                    closed_uris = closed_uris,
                 }
             end)
         end
@@ -1332,6 +1349,18 @@ local function restore_views(buf, views, lines, force_close)
         if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
             api.nvim_win_call(win, function()
                 vim.cmd "silent! normal! zx"
+                local close_rows = {}
+                for uri in pairs(view.closed_uris or {}) do
+                    local row = uri_row[uri]
+                    if row then close_rows[#close_rows + 1] = row end
+                end
+                table.sort(close_rows, function(a, b) return a > b end)
+                for _, row in ipairs(close_rows) do
+                    local fold = M._foldexpr(row)
+                    if type(fold) == "string" and fold:sub(1, 1) == ">" then
+                        vim.cmd(("silent! %dfoldclose"):format(row))
+                    end
+                end
                 for name, row in pairs(headers) do
                     if row and row < vim.fn.line "$" then
                         local open = not force_close and view.folded_open and view.folded_open[name]
