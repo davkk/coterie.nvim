@@ -151,6 +151,18 @@ M.specs = {
         },
     },
     {
+        name = "settle_agent",
+        description = "Settle a finished thread: mark it settled in the inbox and close its session. Defaults to the calling session when name is omitted; a calling session settles after its current turn ends.",
+        args = {
+            {
+                name = "name",
+                type = "string",
+                required = false,
+                description = "Session name, address, session ID, or token. Omit to settle the calling session.",
+            },
+        },
+    },
+    {
         name = "stop_agent",
         description = "Stop a running worker and close its buffer.",
         args = {

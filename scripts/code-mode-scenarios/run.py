@@ -28,6 +28,7 @@ EXPECTED_TOOLS = [
     "ask_agent",
     "wait_agent",
     "read_agent",
+    "settle_agent",
     "stop_agent",
 ]
 ALL_SCENARIOS = ["guide-discovery", "collaboration"]

@@ -1316,6 +1316,44 @@ function M.agent_tool(name, args, ctx, respond)
         end
         if #lines == 0 then return tool_result("No agents are running.", false) end
         return tool_result(table.concat(lines, "\n"), false)
+    elseif name == "settle_agent" then
+        local controller, target_info
+        if type(args.name) == "string" and args.name ~= "" then
+            controller, target_info = session_by_address(args.name)
+            if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
+        else
+            controller, target_info = caller_session, caller_info
+            if not controller then return tool_result("Pass a name to settle a session.", true) end
+        end
+        local label = session_address(target_info) or tostring(args.name or "session")
+        local function settle_now()
+            if not require("acp.inbox").settle { session = controller } then
+                return tool_result("Could not settle " .. label .. ".", true)
+            end
+            return tool_result("Settled " .. label .. ".", false)
+        end
+        if controller == caller_session and caller_info and caller_info.turn == "running" then
+            local caller_turn_seq = caller_info.turn_seq
+            local done = false
+            local unsubscribe
+            local function finish()
+                if done then return end
+                done = true
+                if unsubscribe then
+                    unsubscribe()
+                    unsubscribe = nil
+                end
+                vim.schedule(function()
+                    local result = settle_now()
+                    if result.isError then vim.notify("Coterie: " .. result.text, vim.log.levels.WARN) end
+                end)
+            end
+            unsubscribe = events.on("state_changed", function()
+                if not done and caller_turn_ended(controller, caller_turn_seq, true) then finish() end
+            end)
+            return tool_result("Will settle " .. label .. " when the current turn ends.", false)
+        end
+        return settle_now()
     elseif name == "stop_agent" then
         local controller = session_by_address(args.name)
         if not controller then return tool_result("No running agent named " .. tostring(args.name) .. ".", true) end
