@@ -114,7 +114,7 @@ local function show_help()
     vim.notify(
         table.concat({
             "Coterie commands:",
-            ":Coterie                     start a session (harness picker)",
+            ":Coterie                     open the inbox",
             ":Coterie <harness>           start a named harness",
             ":Coterie <harness> <session> resume a session with that harness",
             ":Coterie new [harness|cmd]   new thread in the current window",
@@ -151,7 +151,7 @@ local function run(args)
     end
     if args.range > 0 then return vim.notify("ACP: only :Coterie reply accepts a range", vim.log.levels.WARN) end
     if trimmed == "" then
-        acp.open { focus = true }
+        require("acp.inbox").open()
         return
     end
     local sub, rest = trimmed:match "^(%S+)%s*(.*)$"

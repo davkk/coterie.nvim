@@ -6,7 +6,7 @@ ACP connects an editor to a coding agent; a harness runs an agent over ACP. Cote
 
 ## Setup
 
-Name your agents in `vim.g.coterie`, then open a chat with `:Coterie` and pick one:
+Name your agents in `vim.g.coterie`, then open a chat with `:C new` and pick one:
 
 ```lua
 vim.g.coterie = {
@@ -23,7 +23,7 @@ Coterie uses ACP v1 by default. Set `protocol_version = 2` on harnesses that sup
 - Send, queue, or interrupt without leaving the buffer. Edit an earlier message and `:w` to continue the conversation from there.
 - Agent questions appear as text in the transcript. Answer in place; no popup pulls you out of the buffer.
 - Switch agent or model mid-conversation. When you switch harnesses, the old agent writes a Markdown handoff for the new one, and past sessions can reopen under a different agent.
-- The inbox (`:Coterie inbox`) opens in the current window. Press `<CR>` on a thread line to jump to that thread.
+- The inbox (`:C` or `:Coterie inbox`) opens in the current window. Press `<CR>` on a thread line to jump to that thread.
 - Fork a thread from `:Coterie inbox` by yanking its line, pasting it, renaming the title, and writing.
 - Settle a finished session with `:C settle`; it moves to the settled section of the inbox and closes.
 - Workers are buffers too: launched in the background, kept out of the inbox, and opened with `gf` from their `acp://` link in the parent chat. Agents can start workers and talk to each other, no extra server needed.
