@@ -544,7 +544,7 @@ local function collect_threads(root)
 
     for _, session in ipairs(registry().all_sessions()) do
         local ok, info = pcall(session.info)
-        if ok and type(info) == "table" then
+        if ok and type(info) == "table" and not info.draft then
             local status = sign_kind(agents.status(info))
             local open = info.status ~= "dead" or info.exit_failed
             local child_link = info.read_only or info.parent_token or info.parent_address
@@ -954,6 +954,7 @@ local function build(root)
         if #list == 0 then return end
         if #lines > 0 then add "" end
         add("# " .. name)
+        add ""
         for _, item in ipairs(list) do
             render_item(item, 0, true)
         end
@@ -1223,8 +1224,6 @@ function M._foldexpr(lnum)
     local section = folded_section_name(line)
     if section then return ">1" end
     if line:match "^#%s+" then return "0" end
-    if line:match "^%s*$" then return "0" end
-    local indent = #(line:match "^%s*" or "")
     local folded = false
     for row = lnum - 1, 1, -1 do
         local prev = vim.fn.getline(row)
@@ -1235,6 +1234,8 @@ function M._foldexpr(lnum)
             break
         end
     end
+    if line:match "^%s*$" then return folded and "1" or "0" end
+    local indent = #(line:match "^%s*" or "")
     local base = folded and 1 or 0
     local level = base + math.floor(indent / #INDENT)
     local next_line = vim.fn.getline(lnum + 1)
@@ -1509,6 +1510,7 @@ local function latest_specs()
             ok
             and type(info) == "table"
             and info.harness
+            and not info.draft
             and not info.read_only
             and not info.parent_token
             and not info.parent_address

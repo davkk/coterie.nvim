@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- `:Coterie new [harness|cmd]` opens a new thread in the current window; previous sessions stay alive in hidden buffers.
+- `:Coterie new [harness|cmd]` opens a new local draft thread in the current window; previous sessions stay alive in hidden buffers. Draft threads show `draft = true`, `status = "idle"`, buffer name `coterie://new/<token>`, and start no ACP process until the first prompt is sent.
 - `:Coterie <harness> <session>` resumes a recorded session using that explicit harness (overriding any different or missing harness in history); the second argument has fuzzy session completion over id/title/cwd filtered to that harness.
 - `:Coterie model [model] [effort]`, `:Coterie effort [level]`, `:Coterie diffs [on|off]`, `:Coterie reload` operate on the current session.
 - Session history records sessionId, harness, cwd, model/effort, buffer name, title; `:Coterie resume` lists/restores history sessions (agent supports `session/list`).
@@ -29,7 +29,7 @@
 V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch sess1
 $V send sess1 ':Coterie mock' Enter
-$V wait sess1 'require("acp").info().status == "ready"' 10
+$V wait sess1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
 $V send sess1 'i'
 $V type sess1 'session one'
 $V send sess1 Escape
@@ -37,7 +37,7 @@ $V send sess1 ':w' Enter
 $V wait sess1 'require("acp").info().turn_seq == 1 and not require("acp").info().busy' 10
 $V rpc sess1 'vim.fn.expand("%:t")'
 $V send sess1 ':Coterie new' Enter
-$V wait sess1 'require("acp").info().status == "ready"' 10
+$V wait sess1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
 $V rpc sess1 'vim.inspect(vim.tbl_map(function(s) local i=s.info(); return {id=i.session_id, token=i.token, buf=i.buf, status=i.status} end, require("acp.registry").all_sessions()))'
 $V send sess1 ':Coterie reload' Enter
 ```
@@ -60,5 +60,5 @@ For `:restart`, start a fresh instance (`$V launch restart1`), write `/tmp/coter
 - `:restart` is Neovim 0.13+ built-in; it needs a real TUI/session file. The harness socket path is reused after restart, so `$V rpc restart1 ...` may fail briefly during restart; poll with `sleep` before asserting.
 - `:Coterie resume` uses `vim.ui.select` (blocking UI) when no session id is passed; in a TUI it opens a picker. Either pass a session id (`:Coterie resume <session-id>`) or drive the picker with keys and capture the pane.
 - The mock's `session/list` returns all sessions created in that mock process; after `:Coterie new`, two entries exist. Resuming replays nothing from the mock beyond returning `configOptions`; verify the reattached buffer name/status rather than expecting old transcript text.
-- Buffer names are fixed at creation to `acp://<project>-<id>` (or `acp://<id>` if no project). They do not encode harness, worker name, ACP session id, or process pid, and do not change when those change. History stores `id` and `buffer`; restore matches by buffer name and reuses `id`, so restored sessions keep the same id and buffer name across restarts.
+- Draft buffers are named `coterie://new/<token>` and become `acp://<project>-<id>` (or `acp://<id>` if no project) on the first send. They do not encode harness, worker name, ACP session id, or process pid, and do not change when those change. History stores `id` and `buffer`; restore matches by buffer name and reuses `id`, so restored sessions keep the same id and buffer name across restarts.
 - Hidden session buffers remain loaded/listed; `:bd`/`:bw` closes and stops the session, while closing the window keeps it alive.

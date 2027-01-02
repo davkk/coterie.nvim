@@ -30,10 +30,11 @@ touch "$run/scenarios/v2.supported"
 printf '%s\n' '[{"sleep_ms":1500},{"update":{"sessionUpdate":"agent_message_chunk","messageId":"answer","content":{"type":"text","text":"first done"}}}]' > "$run/scenarios/slow.json"
 drive rpc 'return (function() local cmd=vim.g.coterie.mock; vim.g.coterie={mock=cmd, modern={cmd=cmd, protocol_version=2}} end)()'
 drive send ':Coterie modern' Enter
-drive wait 'require("acp").info().status=="ready" and require("acp").info().protocol_version==2'
+drive wait 'require("acp").info().draft and require("acp").info().status=="idle"'
 drive send ':Coterie model mock-large' Enter
 drive wait 'require("acp").info().model=="mock-large"'
 submit 'first [[mock:slow]]'
+drive wait 'require("acp").info().protocol_version==2'
 drive wait 'require("acp").info().busy'
 submit 'second'
 drive wait 'require("acp").info().queue==1'
@@ -66,7 +67,7 @@ drive wait 'require("acp").info().busy'
 drive send C-c
 drive wait 'not require("acp").info().busy'
 drive send ':Coterie new mock' Enter
-drive wait 'require("acp").info().status=="ready" and require("acp").info().protocol_version==1'
+drive wait 'require("acp").info().draft and require("acp").info().status=="idle"'
 submit 'legacy'
 drive wait 'not require("acp").info().busy and require("acp").last_reply()=="Mock reply: legacy"'
 drive doctor

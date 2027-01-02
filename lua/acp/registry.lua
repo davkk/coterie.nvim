@@ -556,6 +556,7 @@ function M.open(opts)
     local session = add_session()
     last = session
     if opts.name then named_sessions[opts.name] = session end
+    if not opts.resume and not opts.fork and not opts.handoff then return session.prepare(opts) end
     return session.start(opts)
 end
 

@@ -19,7 +19,7 @@
 V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch md1
 $V send md1 ':Coterie mock' Enter
-$V wait md1 'require("acp").info().status == "ready"' 10
+$V wait md1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
 $V send md1 'i'
 $V type md1 '[[mock:markdown]] heading and code'
 $V send md1 Escape

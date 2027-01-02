@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Slash-command completion in the draft composer using the agent's `availableCommands` (`/plan` from the mock), shown in the completion popup (pum).
+- Slash-command completion in the draft composer using the agent's `availableCommands` (`/plan` from the mock), shown in the completion popup (pum), once the session has connected (after the first sent prompt).
 - Skill/file-style completion (`@`/`$`/`/` tokens) and pum positioning as configured in the session buffer. Skill tokens and `acp://` thread links keep their custom highlights (`AcpSkill`, `AcpLink`) in the draft, during inline edits, and on sent user message lines.
 - Draft editing: insert-mode editing, backspace boundaries, multiline drafts (`<C-j>` inside insert), native paste/visual keys (no `<C-v>` override; use `<Plug>(acp-paste-clipboard)` / `<Plug>(acp-paste-image)` to paste clipboard content or an image), native undo (`u`) in draft/inline edit, queued-message recall via `<Plug>(acp-recall-queued)` or `i` on the queued row. Pending steering rows reject edit/recall with a notice until the steer request settles; fallback rows become normal editable queue rows.
 - Image attachments follow the active target: paste on a queued row, or while inline-editing a queued or sent message, to attach the image there. Cancelling an inline edit discards edit-only attachments; `x`/`dd` on a card removes it from the queued or edited message. Visual `d`/`x` over a whole queued message in visual-line, visual-block, or charwise mode (selection covering the full span, or reaching from its text into its cards) deletes the queued item as a whole, text plus attachments; partial text selections keep the lazy inline-edit path. Pending steering rows reject the delete until they settle.
@@ -12,7 +12,7 @@
 
 ## How to get to it (user POV)
 
-1. Start `:Coterie mock` and enter insert mode in the draft.
+1. Start `:Coterie mock`, send a first prompt to connect the session, and return to the draft (`G`).
 2. Type `/` (or `/pl`) and wait for the pum; `<C-n>` completes or advances, `<CR>` accepts. The mock advertises `/plan`.
 3. Inspect buffer-local mappings with `:map <buffer>` or `nvim_buf_get_keymap`; they apply only in the ACP chat buffer.
 4. Type multiline drafts with `<C-j>`, submit with `:w`; use `<Plug>(acp-paste-clipboard)` or `<Plug>(acp-paste-image)` to paste text or an image in the draft. `<C-v>` is left native under the cursor.
@@ -23,9 +23,14 @@
 V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch comp1
 $V send comp1 ':Coterie mock' Enter
-$V wait comp1 'require("acp").info().status == "ready"' 10
+$V wait comp1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
+$V send comp1 'i'
+$V type comp1 'wake'
+$V send comp1 Escape ':w' Enter
+$V wait comp1 'require("acp").info().status == "ready" and not require("acp").info().busy' 10
 $V rpc comp1 'vim.inspect(vim.tbl_map(function(m) return {lhs=m.lhs, rhs=m.rhs, mode=m.mode} end, vim.api.nvim_buf_get_keymap(0, "n")))'
 $V rpc comp1 'vim.inspect(vim.tbl_map(function(m) return {lhs=m.lhs, rhs=m.rhs, mode=m.mode} end, vim.api.nvim_buf_get_keymap(0, "i")))'
+$V send comp1 'G'
 $V send comp1 'i'
 $V type comp1 '/'
 sleep 0.4

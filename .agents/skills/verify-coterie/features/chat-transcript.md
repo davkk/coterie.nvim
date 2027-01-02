@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- Start a chat buffer with a configured ACP harness (`:Coterie mock`).
+- Start a local draft chat buffer with a configured ACP harness (`:Coterie mock`); sending the first prompt starts the ACP connection.
 - Type a draft in the bottom composer and submit it (buffer `:w` / `BufWriteCmd`); the user row becomes read-only transcript.
 - Stream agent text chunks into the transcript and finish the turn on `stopReason`.
 - Render tool calls as folded `<!-- [label] detail [status] -->` rows, expanding/collapsing and showing status changes. The fold summary line uses the same comment style, e.g. `<!-- 12 shell · 10 edit -->`. Medium verbosity keeps the last two completed tool rows visible; low folds every tool row (any status, including diff/image tools) under the summary, showing no tool rows beyond it; high shows all of them.
@@ -24,7 +24,7 @@ V=.agents/skills/verify-coterie/scripts/coterie-verify.sh
 $V launch chat1
 $V doctor chat1
 $V send chat1 ':Coterie mock' Enter
-$V wait chat1 'require("acp").info().status == "ready"' 10
+$V wait chat1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
 $V send chat1 'i'
 $V type chat1 'hello from user'
 $V send chat1 Escape

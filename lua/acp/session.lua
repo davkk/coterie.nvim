@@ -759,7 +759,11 @@ local function new_session(on_wipe, on_sessions)
     }
 
     local closed = false
+    local draft_opts
+    local pending_model
+    local pending_effort
     local transcript_snapshot_name
+    local function is_draft() return draft_opts ~= nil end
     state._on_change = function()
         pcall(require("acp.events").emit, "state_changed", state)
         if state.parent_controller then state.parent_controller.schedule_render() end
@@ -1046,7 +1050,29 @@ local function new_session(on_wipe, on_sessions)
             })
     end
 
-    local function reasoning_label() return H.option_label(reasoning_option()) end
+    local function model_display()
+        local opt = model_option()
+        if opt then return H.option_label(opt) end
+        return pending_model
+    end
+
+    local function effort_display()
+        local opt = reasoning_option()
+        if opt then return H.option_label(opt) end
+        return pending_effort
+    end
+
+    local function model_value()
+        local opt = model_option()
+        if opt and opt.currentValue ~= nil then return opt.currentValue end
+        return pending_model
+    end
+
+    local function effort_value()
+        local opt = reasoning_option()
+        if opt and opt.currentValue ~= nil then return opt.currentValue end
+        return pending_effort
+    end
 
     local function config_choices()
         local function summarize(opt)
@@ -3114,6 +3140,7 @@ local function new_session(on_wipe, on_sessions)
     local function desired_buf_name()
         if state.child_uri then return state.child_uri end
         local token = tostring(state.token or "")
+        if is_draft() then return "coterie://new/" .. token end
         local prefix = state.read_only and "acp://agent/" or "acp://"
         if H.is_opaque_session_id(token) then
             local root = state.root or state.cwd
@@ -3828,7 +3855,7 @@ local function new_session(on_wipe, on_sessions)
     local function winbar_info(width)
         local queued = #state.prompt_queue
         local steered = steering.count(state.prompt_queue)
-        local model = H.option_label(model_option())
+        local model = model_display()
         local agent_name = not state.read_only and state.name or nil
         local title = custom_inbox_title() or state.session_title
         if title and agent_name and title == agent_name then title = nil end
@@ -3842,7 +3869,7 @@ local function new_session(on_wipe, on_sessions)
             harness = harness_name(),
             model = model,
             model_short = model and (model:match ".*/%s*(.+)$" or model),
-            effort = reasoning_label(),
+            effort = effort_display(),
             session_id = history.short_id(state.session_id),
             read_only = state.read_only,
             width = width,
@@ -5883,11 +5910,88 @@ local function new_session(on_wipe, on_sessions)
         end)
     end
 
+    function M.prepare(opts)
+        if closed or transport_job() then return false end
+        opts = opts or {}
+        local cmd = opts.cmd or vim.g.acp_cmd
+        if not cmd and opts.harness then cmd = harness_command(opts.harness) end
+        if type(cmd) == "string" then cmd = vim.fn.split(cmd) end
+        if type(cmd) ~= "table" or #cmd == 0 then
+            local msg = "no ACP harness selected; use :Coterie"
+            if opts.on_error then
+                opts.on_error(msg)
+            else
+                vim.notify("ACP: " .. msg, vim.log.levels.WARN)
+            end
+            return false
+        end
+        draft_opts = vim.tbl_extend("force", {}, opts)
+        draft_opts.cmd = cmd
+        draft_opts.show = false
+        draft_opts.focus = false
+        pending_model = opts.model
+        pending_effort = opts.effort
+        ui.adopt_existing_buf = false
+        state.cmd = cmd
+        state.name = opts.name or state.name
+        state.harness = opts.harness or state.harness
+        state.parent_address = opts.parent_address
+        state.parent_token = opts.parent_token
+        state.read_only = false
+        state.child_uri = nil
+        state.parent_controller = nil
+        state.parent_session_id = nil
+        state.depth = 0
+        state.subagent_error = nil
+        state.replayed = nil
+        state.subagent_capabilities = nil
+        state.subagent_description = nil
+        state.exit_failed = nil
+        set_cwd(opts.cwd)
+        state.session_id = nil
+        state.session_title = type(opts.title) == "string" and opts.title ~= "" and opts.title or nil
+        state.agent_info = nil
+        state.agent_capabilities = nil
+        state.steering_supported = false
+        state.connection = nil
+        state.switching = nil
+        state.handoff = nil
+        state.view = nil
+        state._question_manager = nil
+        clear_all_images()
+        state.conversation = nil
+        state.archived = {}
+        session_state.reset_transcript(state)
+        state.prompt_queue = {}
+        state.updated_at = os.time()
+        state.started_at = os.time()
+        state.verbosity = config.verbosity()
+        state.show_diffs = config.show_edit_diffs()
+        reset_editor()
+        state.conn = "idle"
+        state.turn = "idle"
+        state.editor = "composer"
+        state.status = "idle"
+        state.loading = false
+        state.prompt_in_flight = false
+        state._on_change()
+        if opts.show ~= false then
+            if show_buffer() then
+                M.render()
+                if opts.focus then focus_prompt(false) end
+            end
+        end
+        if not opts.on_init then M.schedule_render() end
+        return true
+    end
+
     ---@param opts? Coterie.StartOptions
     ---@return boolean
     function M.start(opts)
         if closed then return false end
         opts = opts or {}
+        local was_draft = is_draft()
+        if was_draft then opts = vim.tbl_extend("force", {}, draft_opts or {}, opts) end
         if transport_job() then return true end
         if type(opts.id) == "string" and opts.id ~= "" then state.token = opts.id end
         if opts.buffer ~= nil then
@@ -5911,6 +6015,9 @@ local function new_session(on_wipe, on_sessions)
             end
             return false
         end
+        draft_opts = nil
+        pending_model = opts.model
+        pending_effort = opts.effort
         state.cmd = cmd
         state.name = opts.name or state.name
         state.harness = opts.harness or state.harness
@@ -5985,6 +6092,7 @@ local function new_session(on_wipe, on_sessions)
         state.updated_at = os.time()
         state.started_at = os.time()
         reset_editor()
+        if was_draft and state.buf and vim.api.nvim_buf_is_valid(state.buf) then name_buffer() end
         machine().dispatch(state, "start")
         set_activity(nil)
 
@@ -6041,6 +6149,7 @@ local function new_session(on_wipe, on_sessions)
                 apply_start_config(opts, function()
                     machine().dispatch(state, "configure_done")
                     capture_turn_config_baseline()
+                    pending_model, pending_effort = nil, nil
                     M.schedule_render()
                     if type(opts.on_ready) == "function" then pcall(opts.on_ready) end
                     flush_prompts()
@@ -6311,7 +6420,39 @@ local function new_session(on_wipe, on_sessions)
         end)
     end
 
+    local function set_draft_model(value)
+        pending_model = value
+        if draft_opts then draft_opts.model = value end
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
+        M.schedule_render()
+        return true
+    end
+
+    local function set_draft_effort(value)
+        pending_effort = value
+        if draft_opts then draft_opts.effort = value end
+        if state.buf and vim.api.nvim_buf_is_valid(state.buf) then sync_winbar(state.buf) end
+        M.schedule_render()
+        return true
+    end
+
     function M.set_model(model)
+        if is_draft() then
+            local value = type(model) == "string" and vim.trim(model) or ""
+            if value ~= "" then return set_draft_model(value) end
+            local choices = registry().harness_choices(state.harness).model
+            if not choices or #choices == 0 then
+                vim.notify("ACP: no known model choices for " .. tostring(state.harness), vim.log.levels.WARN)
+                return false
+            end
+            vim.ui.select(choices, {
+                prompt = "Model",
+                format_item = function(item) return tostring(item.name or item.value) end,
+            }, function(item)
+                if item then set_draft_model(tostring(item.value)) end
+            end)
+            return true
+        end
         local opt = model_option()
         if not opt then
             vim.notify("ACP: agent does not advertise a model option", vim.log.levels.WARN)
@@ -6404,6 +6545,23 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.set_reasoning(level)
+        if is_draft() then
+            local value = type(level) == "string" and vim.trim(level) or ""
+            if value ~= "" then return set_draft_effort(value) end
+            local choices = registry().harness_choices(state.harness, pending_model).effort
+                or registry().harness_choices(state.harness).effort
+            if not choices or #choices == 0 then
+                vim.notify("ACP: no known effort choices for " .. tostring(state.harness), vim.log.levels.WARN)
+                return false
+            end
+            vim.ui.select(choices, {
+                prompt = "Effort",
+                format_item = function(item) return tostring(item.name or item.value) end,
+            }, function(item)
+                if item then set_draft_effort(tostring(item.value)) end
+            end)
+            return true
+        end
         local opt = reasoning_option()
         if not opt then
             vim.notify("ACP: agent does not advertise an effort option", vim.log.levels.WARN)
@@ -6413,6 +6571,24 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.cycle_reasoning(step)
+        if is_draft() then
+            local choices = registry().harness_choices(state.harness, pending_model).effort
+                or registry().harness_choices(state.harness).effort
+            if not choices or #choices < 2 then
+                vim.notify("ACP: reasoning level cannot be changed", vim.log.levels.WARN)
+                return false
+            end
+            local idx
+            for i, item in ipairs(choices) do
+                if tostring(item.value) == pending_effort then
+                    idx = i
+                    break
+                end
+            end
+            step = step or 1
+            local next_idx = idx and (((idx - 1 + step) % #choices) + 1) or (step < 0 and #choices or 1)
+            return set_draft_effort(tostring(choices[next_idx].value))
+        end
         local opt = reasoning_option()
         if not opt then
             vim.notify("ACP: agent does not advertise a reasoning option", vim.log.levels.WARN)
@@ -6472,7 +6648,7 @@ local function new_session(on_wipe, on_sessions)
             session_id = state.session_id,
             harness = state.harness,
         })
-        if not transport_job() and not M.start { cmd = state.cmd, cwd = state.cwd } then return nil end
+        if not transport_job() and not M.start(draft_opts or { cmd = state.cmd, cwd = state.cwd }) then return nil end
         ---@type Coterie.Prompt
         local item = {
             text = text,
@@ -7147,6 +7323,7 @@ local function new_session(on_wipe, on_sessions)
             title = state.session_title,
             first_prompt = first_user_prompt(),
             read_only = state.read_only,
+            draft = is_draft(),
             parent_token = state.parent_token,
             parent_address = state.parent_address,
             background = background,
@@ -7164,8 +7341,6 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.info()
-        local model_opt = model_option()
-        local effort_opt = reasoning_option()
         local children = 0
         for _, child in pairs(state.children or {}) do
             local info = type(child) == "table" and type(child.agent_info) == "function" and child.agent_info() or nil
@@ -7187,10 +7362,10 @@ local function new_session(on_wipe, on_sessions)
             cwd = state.cwd,
             root = state.root,
             parent_session_id = state.parent_session_id,
-            model = model_opt and model_opt.currentValue or nil,
-            model_label = model_opt and H.option_label(model_opt) or nil,
-            effort = effort_opt and effort_opt.currentValue or nil,
-            effort_label = effort_opt and H.option_label(effort_opt) or nil,
+            model = model_value(),
+            model_label = model_display(),
+            effort = effort_value(),
+            effort_label = effort_display(),
             show_diffs = state.show_diffs,
             verbosity = state.verbosity,
             depth = state.depth or 0,
@@ -7701,7 +7876,8 @@ local function new_session(on_wipe, on_sessions)
     end
 
     function M.complete_model(arglead)
-        local choices = H.option_choices(model_option())
+        local choices = is_draft() and (registry().harness_choices(state.harness).model or {})
+            or H.option_choices(model_option())
         local query = vim.trim(arglead or "")
         if query ~= "" then
             local entries = vim.tbl_map(function(choice)
@@ -7717,7 +7893,20 @@ local function new_session(on_wipe, on_sessions)
         return vim.tbl_map(function(item) return tostring(item.value) end, choices)
     end
 
-    function M.complete_reasoning(arglead) return complete_config_option(reasoning_option(), arglead) end
+    function M.complete_reasoning(arglead)
+        if is_draft() then
+            local choices = registry().harness_choices(state.harness, pending_model).effort
+                or registry().harness_choices(state.harness).effort
+                or {}
+            local out, lead = {}, (arglead or ""):lower()
+            for _, item in ipairs(choices) do
+                local value = tostring(item.value)
+                if value:lower():sub(1, #lead) == lead then out[#out + 1] = value end
+            end
+            return out
+        end
+        return complete_config_option(reasoning_option(), arglead)
+    end
 
     return M
 end

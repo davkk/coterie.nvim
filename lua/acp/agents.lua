@@ -304,7 +304,7 @@ local function entries(sessions, include_idle)
         local buffered = info.buf and api.nvim_buf_is_valid(info.buf)
         local status = M.status(info)
         local active = info.child_uri and (include_idle or info.working or status == "question" or status == "failed")
-        if (buffered or active) and (info.status ~= "dead" or info.exit_failed) then
+        if not info.draft and (buffered or active) and (info.status ~= "dead" or info.exit_failed) then
             local raw_name = custom_inbox_title(info)
                 or info.name
                 or info.title

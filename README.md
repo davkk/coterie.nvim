@@ -19,6 +19,7 @@ Coterie uses ACP v1 by default. Set `protocol_version = 2` on harnesses that sup
 
 ## Features
 
+- New threads open as local draft buffers. Nothing connects to the harness until you send the first prompt; closing a draft without sending leaves no session or history.
 - The transcript is ordinary text: read, search, select, and quote it like code, with the draft in the same buffer.
 - Send, queue, or interrupt without leaving the buffer. Edit an earlier message and `:w` to continue the conversation from there.
 - Agent questions appear as text in the transcript. Answer in place; no popup pulls you out of the buffer.

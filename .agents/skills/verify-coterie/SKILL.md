@@ -34,14 +34,14 @@ It checks the terminal, attached UI, RPC, `:Coterie`, `require("acp")`, the mock
 
 All drives use the same helper (run from the repo root, `$V` as above).
 
-1. Open the chat buffer with the mock harness and wait until the session is ready:
+1. Open a draft chat buffer with the mock harness. No ACP process starts until the first prompt is sent (`draft = true`, `status = "idle"`):
 
    ```bash
    $V send t1 ':Coterie mock' Enter
-   $V wait t1 'require("acp").info().status == "ready"' 10
+   $V wait t1 'require("acp").info().draft and require("acp").info().status == "idle"' 10
    ```
 
-2. Type a prompt in the draft (the buffer opens in normal mode on the draft line; `i` is the buffer's insert mapping), leave insert mode, and submit with the plugin's write command `:w`:
+2. Type a prompt in the draft (the buffer opens in normal mode on the draft line; `i` is the buffer's insert mapping), leave insert mode, and submit with the plugin's write command `:w`. Sending starts the ACP connection and sends the prompt:
 
    ```bash
    $V send t1 'i'

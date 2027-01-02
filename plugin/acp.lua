@@ -114,10 +114,10 @@ local function show_help()
     vim.notify(
         table.concat({
             "Coterie commands:",
-            ":Coterie                     open the inbox",
-            ":Coterie <harness>           start a named harness",
+            ":Coterie                     new draft thread (harness picker)",
+            ":Coterie <harness>           new draft thread with a named harness",
             ":Coterie <harness> <session> resume a session with that harness",
-            ":Coterie new [harness|cmd]   new thread in the current window",
+            ":Coterie new [harness|cmd]   new draft thread in the current window",
             ":Coterie handoff [harness] [note]  continue in a fresh inbox thread",
             ":Coterie resume [session]    resume a session",
             ":Coterie inbox               open the inbox",
