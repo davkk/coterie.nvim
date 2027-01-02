@@ -156,13 +156,15 @@ def cursor_for_turn(session_id, index):
 
 
 def scenario_retry(session_id, prompt_text):
+    lower = prompt_text.lower()
+    default = "default" in lower or "4 attempts" in lower
     tool(
         session_id,
         "read-http",
         "read",
         "read lua/http.lua",
         {"path": "lua/http.lua"},
-        280,
+        180,
         result=(
             "local M = {}\n\n"
             "function M.request(opts)\n"
@@ -177,7 +179,7 @@ def scenario_retry(session_id, prompt_text):
         "edit",
         "edit lua/http.lua",
         {"path": "lua/http.lua"},
-        260,
+        160,
         diff={
             "path": "lua/http.lua",
             "old": "local function request(opts)\n  return do_request(opts)\nend",
@@ -196,20 +198,32 @@ def scenario_retry(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        1800,
+        900,
         result="42 passed in 0.84s",
     )
+    if default:
+        lead = "Updated **retry with backoff**: default **4 attempts**.\n\n"
+    elif "fix" in lower:
+        lead = "Fixed **retry with backoff** in `lua/http.lua`.\n\n"
+    else:
+        lead = "Implemented **retry with backoff** in `lua/http.lua`.\n\n"
+    if "fix" in lower:
+        body = (
+            lead
+            + "- Added `retry(fn, opts)` with exponential backoff and jitter\n"
+            + "- Wired it into `client.request` for 429 and 5xx responses\n"
+            + "- Added tests in `tests/http_spec.lua`: **42 passed**\n\n"
+        )
+    else:
+        body = lead
     stream_text(
         session_id,
-        "Implemented **retry with backoff** in `lua/http.lua`.\n\n"
-        "- Added `retry(fn, opts)` with exponential backoff and jitter\n"
-        "- Wired it into `client.request` for 429 and 5xx responses\n"
-        "- Added tests in `tests/http_spec.lua`: **42 passed**\n\n"
-        "```lua\n"
-        "local res = retry(function()\n"
-        "  return client.request(url)\n"
-        "end, { attempts = 3 })\n"
-        "```\n",
+        body
+        + "```lua\n"
+        + "local res = retry(function()\n"
+        + "  return client.request(url)\n"
+        + "end, { attempts = %s })\n" % ("4" if default else "3")
+        + "```\n",
     )
 
 
@@ -220,7 +234,7 @@ def scenario_tests(session_id, prompt_text):
         "read",
         "read tests/http_spec.lua",
         {"path": "tests/http_spec.lua"},
-        300,
+        200,
         result='describe("request", function()\n  it("retries transient errors", function()\n    ...\n  end)\nend)',
     )
     req_id, ev, box = send_client_request(
@@ -246,14 +260,14 @@ def scenario_tests(session_id, prompt_text):
     )
     response = wait_client_response(req_id, ev, box)
     attempts = (response.get("content") or {}).get("attempts") or 4
-    pause(260)
+    pause(180)
     tool(
         session_id,
         "edit-tests",
         "edit",
         "edit tests/http_spec.lua",
         {"path": "tests/http_spec.lua"},
-        280,
+        200,
         diff={
             "path": "tests/http_spec.lua",
             "old": 'it("retries transient errors", function()\n  assert.equals(3, run_with_retry())\nend)',
@@ -271,7 +285,7 @@ def scenario_tests(session_id, prompt_text):
         "execute",
         "run tests",
         {"command": "make test"},
-        7000,
+        1400,
         result="45 passed in 0.91s",
     )
     stream_text(
