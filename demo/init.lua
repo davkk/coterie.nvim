@@ -13,6 +13,7 @@ vim.opt.laststatus = 3
 vim.opt.fillchars = "eob: "
 vim.opt.shortmess:append "I"
 vim.opt.scrolloff = 3
+vim.keymap.set("n", "<C-l>", "<cmd>nohlsearch<CR>")
 
 local agent = root .. "/demo/demo_acp_agent.py"
 vim.g.coterie = {
