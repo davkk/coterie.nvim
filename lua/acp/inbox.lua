@@ -481,6 +481,15 @@ local function sign_kind(status)
     return "idle"
 end
 
+local function counted_child(info)
+    if type(info) ~= "table" then return false end
+    local status = agents.status(info)
+    if status == "failed" then return false end
+    return not info.read_only or info.working == true or status == "question"
+end
+
+local function hidden_child(child) return child.settled or (child.auto_child and not child.counted) end
+
 local function session_last_text(session)
     if type(session) ~= "table" or type(session.last_agent_text) ~= "function" then return nil end
     local ok, text = pcall(session.last_agent_text)
@@ -574,6 +583,8 @@ local function collect_threads(root)
                     usage = info.usage,
                     visible = info.buf ~= nil and api.nvim_get_current_buf() == info.buf,
                     is_child = child_link ~= nil,
+                    auto_child = child_link ~= nil,
+                    counted = child_link ~= nil and counted_child(info),
                     parent_ref = child_link and (info.parent_token or info.parent_address) or nil,
                 }
                 item.aliases = item_aliases(item.id, item.harness, item.session_id)
@@ -636,6 +647,7 @@ local function collect_threads(root)
                     effort = record.effort,
                     usage = record.usage,
                     is_child = true,
+                    auto_child = true,
                     parent_ref = record.parentAddress,
                 }
                 item.aliases = item_aliases(item.id, item.harness, item.session_id, record)
@@ -689,6 +701,7 @@ local function collect_threads(root)
             end
             if stored_parent then
                 item.is_child = true
+                item.auto_child = item.auto_child == true
                 item.parent_ref = stored_parent
             end
         end
@@ -760,12 +773,12 @@ local function advance_mark(mark, item)
     item.own_status = own
     local aggregate = own
     for _, child in ipairs(item.children or {}) do
-        if not child.settled and STATUS_RANK[child.sign] > STATUS_RANK[aggregate] then aggregate = child.sign end
+        if not hidden_child(child) and STATUS_RANK[child.sign] > STATUS_RANK[aggregate] then aggregate = child.sign end
     end
     item.sign = aggregate
     item.unseen = item.done
     for _, child in ipairs(item.children or {}) do
-        if not child.settled and child.unseen then item.unseen = true end
+        if not hidden_child(child) and child.unseen then item.unseen = true end
     end
     return m
 end
@@ -931,7 +944,9 @@ local function build(root)
         all_by_uri[item.uri] = item
         if depth == 0 then by_uri[item.uri] = item end
         for _, child in ipairs(sort_children(item.children)) do
-            if show_settled_children or not child.settled then render_item(child, depth + 1, show_settled_children) end
+            if show_settled_children or not hidden_child(child) then
+                render_item(child, depth + 1, show_settled_children)
+            end
         end
     end
 
@@ -2125,9 +2140,10 @@ local function write(buf)
         local function process(item, parent_settled)
             local line = seen[item.uri]
             local is_child = item.parent ~= nil
-            -- Settled children under an active parent are hidden. A missing
-            -- line for one of them is not a deletion and must not forget it.
-            if is_child and item.settled and not line and not parent_settled then return end
+            -- Hidden children under an active parent (settled or inactive
+            -- agent rows) have no lines in the buffer. Their absence is not
+            -- a deletion and must not forget or settle them.
+            if is_child and hidden_child(item) and not line and not parent_settled then return end
             local forget = not line and item.settled == true
             if forget then forgotten[#forgotten + 1] = item end
             local existing = get_mark(store, item.aliases, item.raw_ids)
