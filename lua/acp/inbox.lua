@@ -760,12 +760,12 @@ local function advance_mark(mark, item)
     item.own_status = own
     local aggregate = own
     for _, child in ipairs(item.children or {}) do
-        if STATUS_RANK[child.sign] > STATUS_RANK[aggregate] then aggregate = child.sign end
+        if not child.settled and STATUS_RANK[child.sign] > STATUS_RANK[aggregate] then aggregate = child.sign end
     end
     item.sign = aggregate
     item.unseen = item.done
     for _, child in ipairs(item.children or {}) do
-        if child.unseen then item.unseen = true end
+        if not child.settled and child.unseen then item.unseen = true end
     end
     return m
 end
@@ -914,7 +914,7 @@ local function build(root)
         if meta then rows[#lines] = meta end
     end
 
-    local function render_item(item, depth)
+    local function render_item(item, depth, show_settled_children)
         local indent = string.rep(INDENT, depth)
         local title = sanitize(item.rendered_title or "")
         if title == "" then title = "(untitled)" end
@@ -931,7 +931,7 @@ local function build(root)
         all_by_uri[item.uri] = item
         if depth == 0 then by_uri[item.uri] = item end
         for _, child in ipairs(sort_children(item.children)) do
-            render_item(child, depth + 1)
+            if show_settled_children or not child.settled then render_item(child, depth + 1, show_settled_children) end
         end
     end
 
@@ -940,11 +940,11 @@ local function build(root)
         if #lines > 0 then add "" end
         add("# " .. name)
         for _, item in ipairs(list) do
-            render_item(item, 0)
+            render_item(item, 0, true)
         end
     end
     for _, item in ipairs(unsettled) do
-        render_item(item, 0)
+        render_item(item, 0, false)
     end
     add_section("settled", settled_items)
 
@@ -1077,10 +1077,13 @@ local function prune_orphan_children(buf)
     local snapshot = snapshots[buf]
     if not snapshot or not snapshot.all_by_uri then return false end
     local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-    local present = {}
+    local root_present, any_present = {}, {}
     for _, line in ipairs(lines) do
-        local uri = line:match "^acp://%S+"
-        if uri then present[uri] = true end
+        local indent, uri = line:match "^(%s*)(acp://%S+)"
+        if uri then
+            any_present[uri] = true
+            if indent == "" then root_present[uri] = true end
+        end
     end
     local remove = {}
     local any = false
@@ -1088,13 +1091,26 @@ local function prune_orphan_children(buf)
         local indent, uri = line:match "^(%s+)(acp://%S+)"
         if indent and uri then
             local item = snapshot.all_by_uri[uri]
-            local root = item
-            while root and root.parent do
-                root = root.parent
-            end
-            if root and root.uri and not present[root.uri] then
-                remove[row] = true
-                any = true
+            if item then
+                local root = item
+                while root.parent do
+                    root = root.parent
+                end
+                local orphan = root.uri ~= nil and not root_present[root.uri]
+                if not orphan then
+                    local parent = item.parent
+                    while parent do
+                        if parent.uri and not any_present[parent.uri] then
+                            orphan = true
+                            break
+                        end
+                        parent = parent.parent
+                    end
+                end
+                if orphan then
+                    remove[row] = true
+                    any = true
+                end
             end
         end
     end
@@ -1515,6 +1531,7 @@ end
 
 function parse(lines, snapshot, lenient)
     local entries, grouped, drafts = {}, {}, {}
+    local child_entries, child_rows = {}, {}
     local section = "active"
     local stack = {}
     local latest = latest_specs()
@@ -1581,7 +1598,8 @@ function parse(lines, snapshot, lenient)
             elseif uri then
                 local item = snapshot and snapshot.all_by_uri and snapshot.all_by_uri[uri] or nil
                 if item then
-                    push_stack {
+                    local is_root_item = snapshot.by_uri and snapshot.by_uri[uri] == item
+                    local entry = {
                         kind = "thread",
                         row = row,
                         indent = indent,
@@ -1589,6 +1607,24 @@ function parse(lines, snapshot, lenient)
                         item = item,
                         spec = item_config(item),
                     }
+                    push_stack(entry)
+                    if not is_root_item then
+                        if child_rows[uri] then
+                            if not lenient then
+                                first_error = first_error or ("line %d duplicates %s"):format(row, uri)
+                            end
+                        else
+                            local child_entry = {
+                                row = row,
+                                uri = uri,
+                                item = item,
+                                section = section,
+                                title = words(split_title_rest(rest)),
+                            }
+                            child_rows[uri] = child_entry
+                            child_entries[#child_entries + 1] = child_entry
+                        end
+                    end
                 end
             else
                 local draft = parse_draft_line(line)
@@ -1642,6 +1678,12 @@ function parse(lines, snapshot, lenient)
             }
             if entry.section == "active" then active_order[#active_order + 1] = entry.item.key end
         end
+    end
+    for _, entry in ipairs(child_entries) do
+        seen[entry.uri] = {
+            settled = entry.section == "settled",
+            title = entry.title,
+        }
     end
     for _, fork in ipairs(forks) do
         for _, entry in ipairs(entries) do
@@ -2051,8 +2093,12 @@ local function write(buf)
     end
     local title_changed = false
     update_store(function(store)
-        for _, item in ipairs(snapshot.top_items or {}) do
+        local function process(item, parent_settled)
             local line = seen[item.uri]
+            local is_child = item.parent ~= nil
+            -- Settled children under an active parent are hidden. A missing
+            -- line for one of them is not a deletion and must not forget it.
+            if is_child and item.settled and not line and not parent_settled then return end
             local forget = not line and item.settled == true
             if forget then forgotten[#forgotten + 1] = item end
             local existing = get_mark(store, item.aliases, item.raw_ids)
@@ -2069,11 +2115,14 @@ local function write(buf)
                 if ok and type(live_info) == "table" then current_status = sign_kind(agents.status(live_info)) end
             end
             local want_settled = not forget and ((not line) or line.settled)
+            local kept_question_here = false
             if want_settled and current_status == "question" and not item.settled then
                 local label = (line and line.title ~= "" and line.title) or item.rendered_title
                 kept_question[#kept_question + 1] = label
                 want_settled = false
+                kept_question_here = true
             end
+            local just_settled = want_settled and not item.settled
             if want_settled then
                 if not item.settled then
                     next_mark.settled = true
@@ -2120,6 +2169,15 @@ local function write(buf)
                 end
             end
             set_mark(store, item.key, item.aliases, item.raw_ids, forget and {} or next_mark)
+            if not forget and not just_settled and not kept_question_here then
+                local child_parent_settled = next_mark.settled == true
+                for _, child in ipairs(item.children or {}) do
+                    process(child, child_parent_settled)
+                end
+            end
+        end
+        for _, item in ipairs(snapshot.top_items or {}) do
+            process(item, false)
         end
         store.order[snapshot.root] = #active_order > 0 and active_order or nil
         return true
