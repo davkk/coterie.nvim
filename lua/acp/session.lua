@@ -6878,7 +6878,7 @@ local function new_session(on_wipe, on_sessions)
                 source_uri = existing.source_uri,
             }, nil, nil)
         end
-        if not handoff.has_context(state.transcript.blocks, H.system_notification) then
+        if not handoff.has_context(conversation.blocks(state), H.system_notification) then
             return start_connection(nil, nil, nil)
         end
 
