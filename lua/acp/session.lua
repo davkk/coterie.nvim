@@ -4906,36 +4906,44 @@ local function new_session(on_wipe, on_sessions)
             add_system "image preview: invalid PNG"
             return false
         end
-        local width, height = viewport_size()
-        local cw, ch = fit_image_cells(w, h, width * 0.8, height * 0.8)
-        local rows = {}
-        for i = 1, ch do
-            rows[i] = ""
-        end
         local src_win = vim.api.nvim_get_current_win()
-        local opened, buf, win = pcall(vim.lsp.util.open_floating_preview, rows, nil, {
-            width = cw,
-            height = ch,
-            wrap = false,
-            title = title or " image ",
-            close_events = {},
-        })
-        if not opened or not buf or not win then
+        local win_border = vim.o.winborder ~= "" and vim.o.winborder or nil
+        local opts = {
+            relative = "editor",
+            row = 0,
+            col = 0,
+            width = vim.o.columns,
+            height = vim.o.lines,
+            style = "minimal",
+            zindex = (vim.api.nvim_win_get_config(0).zindex or 49) + 1,
+        }
+        if win_border then
+            opts.border = win_border
+            opts.title = title or " image "
+            opts.title_pos = "center"
+        end
+        local buf = vim.api.nvim_create_buf(false, true)
+        local opened, win = pcall(vim.api.nvim_open_win, buf, false, opts)
+        if not opened or not win then
+            pcall(vim.api.nvim_buf_delete, buf, { force = true })
             add_system "image preview could not open"
             return false
         end
         vim.api.nvim_set_option_value("winhighlight", "Normal:NormalFloat", { scope = "local", win = win })
+        vim.wo[win].foldenable = false
+        vim.wo[win].wrap = false
+        vim.wo[win].winfixbuf = true
         local iw = math.max(1, vim.api.nvim_win_get_width(win))
         local ih = math.max(1, vim.api.nvim_win_get_height(win))
         local display_rows = {}
         for i = 1, ih do
             display_rows[i] = ""
         end
-        vim.bo[buf].modifiable = true
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, display_rows)
         vim.bo[buf].modifiable = false
+        vim.bo[buf].bufhidden = "wipe"
         vim.cmd "redraw"
-        local img_w, img_h = fit_image_cells(w, h, math.min(iw, cw), math.min(ih, ch))
+        local img_w, img_h = fit_image_cells(w, h, iw, ih)
         local row_off = math.floor((ih - img_h) / 2)
         local col_off = math.floor((iw - img_w) / 2)
         local sp = vim.fn.screenpos(win, 1, 1)
