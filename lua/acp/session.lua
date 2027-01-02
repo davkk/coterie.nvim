@@ -4182,7 +4182,7 @@ local function new_session(on_wipe, on_sessions)
                 if ok_view and type(view) == "table" and view.topline then
                     local total = vim.api.nvim_buf_line_count(buf)
                     local from_end, rows_below
-                    if view.wlast >= total and view.topline > 1 and view.topline < total then
+                    if view.wlast >= total then
                         from_end = total - view.topline
                         local ok_pos, top_row, last_row = pcall(function()
                             local last_line = vim.api.nvim_buf_get_lines(buf, total - 1, total, false)[1] or ""
@@ -4269,27 +4269,39 @@ local function new_session(on_wipe, on_sessions)
         end
     end
 
-    local function restore_view_anchors(buf, views, pin_tail)
+    local function follows_output(anchor)
+        if not anchor then return false end
+        if anchor.kind == "draft" then return true end
+        if anchor.kind == "inline" then return state.inline_edit ~= nil and state.inline_edit.queue_item ~= nil end
+        return anchor.kind == "region" and anchor.range_kind == "queue"
+    end
+
+    local function restore_view_anchors(buf, views, pin_tail, cursor_anchors)
         if not views then return end
         local count = vim.api.nvim_buf_line_count(buf)
         local insert_mode = vim.api.nvim_get_mode().mode:match "^[iR]" ~= nil
         for win, view in pairs(views) do
             if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+                local follow = follows_output(cursor_anchors and cursor_anchors[win])
+                local restore_tail = ((pin_tail and view.from_end) or follow) and not insert_mode
                 local restored = false
-                if pin_tail and view.from_end and not insert_mode then
-                    local rows_below = view.rows_below or 0
+                if restore_tail then
+                    local rows_below = follow and 0 or (view.rows_below or 0)
                     local ok = pcall(vim.api.nvim_win_call, win, function()
                         local saved = vim.fn.winsaveview()
                         vim.cmd "keepjumps normal! Gzb"
                         if rows_below > 0 then vim.cmd(("keepjumps normal! %d\\<C-e>"):format(rows_below)) end
                         local target = vim.fn.winsaveview().topline
                         vim.fn.winrestview(saved)
+                        local cur_row = vim.api.nvim_win_get_cursor(win)[1]
+                        local height = vim.api.nvim_win_get_height(win)
+                        target = math.max(cur_row - height + 1, math.min(cur_row, target))
                         vim.fn.winrestview { topline = target }
                     end)
                     restored = ok
                 end
                 local row
-                if not restored then
+                if not restored and not follow then
                     if pin_tail and view.from_end then
                         row = count - view.from_end
                     elseif view.anchor then
@@ -4402,7 +4414,7 @@ local function new_session(on_wipe, on_sessions)
         end
         sync_image_rows(buf)
         restore_cursor_anchors(buf, cursor_anchors)
-        restore_view_anchors(buf, view_anchors, width_changed)
+        restore_view_anchors(buf, view_anchors, width_changed, cursor_anchors)
         sync_rule(buf)
         sync_winbar(buf)
         if saved_view and vim.api.nvim_get_current_buf() == buf then
