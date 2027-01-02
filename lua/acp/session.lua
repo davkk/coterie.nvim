@@ -3166,6 +3166,7 @@ local function new_session(on_wipe, on_sessions)
             name = state.name,
             model = H.option_text(model_option()),
             effort = H.option_text(reasoning_option()),
+            usage = state.usage,
             parentAddress = state.parent_address,
             conversation = state.conversation,
             transcript = save_transcript_snapshot(),

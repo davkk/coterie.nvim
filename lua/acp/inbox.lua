@@ -122,6 +122,70 @@ local function item_at_cursor(buf)
     return uri and snapshot.all_by_uri[uri] or nil
 end
 
+local function trim_num(text) return (text:gsub("%.0$", "")) end
+
+local function token_label(n)
+    n = math.floor(n)
+    if n < 1000 then return tostring(n) end
+    if n >= 1000000 then return trim_num(("%.1f"):format(n / 1000000)) .. "M" end
+    return trim_num(("%.1f"):format(n / 1000)) .. "k"
+end
+
+local function context_label(usage)
+    if type(usage) ~= "table" then return nil end
+    local used = math.max(0, tonumber(usage.used) or 0)
+    local size = math.max(0, tonumber(usage.size) or 0)
+    if used <= 0 and size <= 0 then return nil end
+    if size <= 0 then return "context " .. token_label(used) end
+    local pct = used / size * 100
+    local pct_text = pct < 10 and trim_num(("%.1f"):format(pct)) or ("%.0f"):format(pct)
+    return ("context %s%% (%s/%s)"):format(pct_text, token_label(used), token_label(size))
+end
+
+local function meta_scalar(value)
+    if type(value) ~= "string" and type(value) ~= "number" then return nil end
+    local text = sanitize(tostring(value))
+    return text ~= "" and text or nil
+end
+
+local function hover_meta(item)
+    if type(item) ~= "table" then return nil end
+    local info = type(item.info) == "table" and item.info or nil
+    local record = type(item.record) == "table" and item.record or nil
+    local function pick(field, label_field)
+        local value = meta_scalar(item[field])
+        if value then return value end
+        value = label_field and meta_scalar(info and info[label_field]) or nil
+        if value then return value end
+        value = meta_scalar(info and info[field])
+        if value then return value end
+        return meta_scalar(record and record[field])
+    end
+    local parts = {}
+    for _, part in ipairs {
+        pick "harness",
+        pick("model", "model_label"),
+        pick("effort", "effort_label"),
+        context_label(item.usage or (info and info.usage) or (record and record.usage)),
+    } do
+        if part then parts[#parts + 1] = part end
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, SEP)
+end
+
+local function hover_lines(item)
+    local lines = {}
+    local meta = hover_meta(item)
+    local body = preview_lines(item.preview)
+    if meta then
+        lines[#lines + 1] = meta
+        if #body > 0 then lines[#lines + 1] = "" end
+    end
+    vim.list_extend(lines, body)
+    return lines, meta
+end
+
 local function preview_under_cursor(buf)
     local p = hover_preview
     if p then
@@ -135,7 +199,7 @@ local function preview_under_cursor(buf)
     if api.nvim_get_current_buf() ~= buf then return false end
     local item = item_at_cursor(buf)
     if not item then return false end
-    local lines = preview_lines(item.preview)
+    local lines, meta = hover_lines(item)
     if #lines == 0 then return false end
     local title = sanitize(item.rendered_title or "")
     if title == "" then title = "Session" end
@@ -156,6 +220,7 @@ local function preview_under_cursor(buf)
         uri = item.uri,
         preview = item.preview,
         title = item.rendered_title,
+        meta = meta,
         anchor = { pos[1], pos[2] },
     }
     local popts = { buffer = pbuf, nowait = true, silent = true }
@@ -506,6 +571,7 @@ local function collect_threads(root)
                     info = info,
                     model = info.model or info.model_label,
                     effort = info.effort or info.effort_label,
+                    usage = info.usage,
                     visible = info.buf ~= nil and api.nvim_get_current_buf() == info.buf,
                     is_child = child_link ~= nil,
                     parent_ref = child_link and (info.parent_token or info.parent_address) or nil,
@@ -568,6 +634,7 @@ local function collect_threads(root)
                     record = record,
                     model = record.model,
                     effort = record.effort,
+                    usage = record.usage,
                     is_child = true,
                     parent_ref = record.parentAddress,
                 }
@@ -599,6 +666,7 @@ local function collect_threads(root)
                     record = record,
                     model = record.model,
                     effort = record.effort,
+                    usage = record.usage,
                     is_child = false,
                 }
                 item.aliases = item_aliases(item.id, item.harness, item.session_id, record)
@@ -1280,7 +1348,13 @@ local function render(buf, opts)
     local p = hover_preview
     if p and p.source_buf == buf then
         local new_item = snapshot.all_by_uri and p.uri and snapshot.all_by_uri[p.uri]
-        if lines_changed or not new_item or new_item.preview ~= p.preview or new_item.rendered_title ~= p.title then
+        if
+            lines_changed
+            or not new_item
+            or new_item.preview ~= p.preview
+            or new_item.rendered_title ~= p.title
+            or hover_meta(new_item) ~= p.meta
+        then
             close_hover_preview()
         end
     end

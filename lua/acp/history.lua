@@ -12,6 +12,7 @@ local uv = vim.uv or vim.loop
 ---@field name? string
 ---@field model? string
 ---@field effort? string
+---@field usage? table
 ---@field parentAddress? string
 ---@field workerLinks? Coterie.WorkerLink[]
 ---@field conversation? table
@@ -66,6 +67,12 @@ local function normalize(entry)
         end
     end
     local function text(value) return type(value) == "string" and value ~= "" and value or nil end
+    local usage = nil
+    if type(entry.usage) == "table" then
+        local used = math.max(0, math.floor(tonumber(entry.usage.used) or 0))
+        local size = math.max(0, math.floor(tonumber(entry.usage.size) or 0))
+        if used > 0 or size > 0 then usage = { used = used, size = size } end
+    end
     return {
         id = text(entry.id),
         sessionId = id,
@@ -77,6 +84,7 @@ local function normalize(entry)
         name = text(entry.name),
         model = text(entry.model),
         effort = text(entry.effort),
+        usage = usage,
         parentAddress = text(entry.parentAddress),
         workerLinks = type(entry.workerLinks) == "table" and entry.workerLinks or nil,
         conversation = type(entry.conversation) == "table" and entry.conversation or nil,
@@ -148,6 +156,7 @@ local function merge_into(list, entry)
                 name = entry.name or existing.name,
                 model = entry.model or existing.model,
                 effort = entry.effort or existing.effort,
+                usage = entry.usage or existing.usage,
                 parentAddress = entry.parentAddress or existing.parentAddress,
                 workerLinks = entry.workerLinks or existing.workerLinks,
                 conversation = entry.conversation or existing.conversation,
